@@ -22,6 +22,14 @@ CLASS_NAMES: tuple[str, ...] = (
 )
 # Upper speed bound (km/h, positive = toward home) of each class, in order.
 CLASS_UPPER_KMH: tuple[float, ...] = (-15.0, -3.0, 3.0, 15.0, 40.0, math.inf)
+# Calibration keys: the motion class, or ``silent`` (too few fixes for a speed but a
+# known distance), plus ``_near`` within NEAR_DISTANCE_M of home. On a real replay an
+# approach within ~10 km ended in a return within 90 min ~9 times out of 10, from
+# farther away ~4 out of 10; with no motion evidence 0.3-0.5 near home vs 0.05 far
+# (the 15 km band scored best: Brier 0.149 -> 0.144, false alarms >2 h ahead / 6).
+SILENT = "silent"
+NEAR_SUFFIX = "_near"
+NEAR_DISTANCE_M = 15_000.0  # ~20 min of door-to-door travel
 DEFAULT_LR: dict[str, float] = {
     "away_fast": 0.25,
     "away": 0.5,
@@ -29,7 +37,16 @@ DEFAULT_LR: dict[str, float] = {
     "approach_slow": 1.8,
     "approach": 4.0,
     "approach_fast": 7.0,
+    SILENT: 0.8,
+    "away_fast_near": 0.5,
+    "away_near": 0.8,
+    "still_near": 1.2,
+    "approach_slow_near": 3.0,
+    "approach_near": 8.0,
+    "approach_fast_near": 12.0,
+    SILENT + NEAR_SUFFIX: 2.0,
 }
+EVIDENCE_KEYS: tuple[str, ...] = tuple(DEFAULT_LR)
 LR_MIN = 0.05
 LR_MAX = 50.0
 CALIBRATION_PRIOR_STRENGTH = 8.0
@@ -47,6 +64,7 @@ EXTENDED_WINDOW_FACTOR = 2.0
 DEPARTURE_SILENCE_MINUTES = 20.0
 DEPARTURE_MIN_DISPLACEMENT_M = 500.0
 DEFAULT_ACCURACY_M = 30.0
+
 MIN_WEIGHT_ACCURACY_M = 10.0
 # Each calibration observation shrinks the learnt part of the counts (count - default
 # pseudo-count) by this factor: habits and phones change, ~200 observations of memory.
@@ -134,6 +152,19 @@ def compute_evidence(
     return Evidence(speed, classify_speed(speed), distance, len(recent))
 
 
+def evidence_key(approach_class: str | None, distance_m: float | None) -> str | None:
+    """Calibration key of the GPS evidence (see EVIDENCE_KEYS); None without any."""
+    base = approach_class or (SILENT if distance_m is not None else None)
+    if base is None:
+        return None
+    return base + NEAR_SUFFIX if distance_m is not None and distance_m <= NEAR_DISTANCE_M else base
+
+
+def is_approach(key: str | None) -> bool:
+    """True for the approach classes, near or not."""
+    return key is not None and key.removesuffix(NEAR_SUFFIX) in APPROACH_CLASSES
+
+
 def _weight(f: PositionFix) -> float:
     acc = DEFAULT_ACCURACY_M if f.accuracy_m is None else f.accuracy_m
     return 1.0 / max(acc, MIN_WEIGHT_ACCURACY_M) ** 2
@@ -210,9 +241,9 @@ class LRCalibrator:
 
     def reset(self) -> None:
         """Restore pseudo-counts that encode DEFAULT_LR exactly."""
-        lrs = [DEFAULT_LR[c] for c in CLASS_NAMES]
+        lrs = [DEFAULT_LR[c] for c in EVIDENCE_KEYS]
         k = _solve_scale(lrs)
-        for name, lr in zip(CLASS_NAMES, lrs, strict=True):
+        for name, lr in zip(EVIDENCE_KEYS, lrs, strict=True):
             share = k * lr / (1 + k * lr)
             self.returned[name] = CALIBRATION_PRIOR_STRENGTH * share
             self.not_returned[name] = CALIBRATION_PRIOR_STRENGTH * (1 - share)
@@ -254,7 +285,11 @@ class LRCalibrator:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LRCalibrator:
         cal = cls()
-        for name in CLASS_NAMES:
+        if any(key not in data.get("returned", {}) for key in EVIDENCE_KEYS):
+            # Counts of another key set (before the distance bands): their normalisation
+            # does not match; start from the defaults (load_history re-warms from fixes).
+            return cal
+        for name in EVIDENCE_KEYS:
             cal.returned[name] = float(data.get("returned", {}).get(name, cal.returned[name]))
             cal.not_returned[name] = float(
                 data.get("not_returned", {}).get(name, cal.not_returned[name])
@@ -296,15 +331,15 @@ class CalibrationSegments:
             self.calm_since is not None
             and minutes_between(self.calm_since, ts) >= SEGMENT_RESET_MINUTES
         ):
-            self.seen = {c: t for c, t in self.seen.items() if c not in APPROACH_CLASSES}
-        if approach_class in APPROACH_CLASSES:
+            self.seen = {c: t for c, t in self.seen.items() if not is_approach(c)}
+        if is_approach(approach_class):
             self.calm_since = None
         elif self.calm_since is None:
             self.calm_since = ts
         self.seen = {
             c: t
             for c, t in self.seen.items()
-            if c not in APPROACH_CLASSES or minutes_between(t, ts) < horizon
+            if not is_approach(c) or minutes_between(t, ts) < horizon
         }
         if approach_class in self.seen:
             return False

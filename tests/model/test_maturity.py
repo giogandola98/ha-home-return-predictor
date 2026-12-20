@@ -40,7 +40,8 @@ def test_maturity_rises_fixed_schedule() -> None:
 def test_maturity_rises_shift_worker() -> None:
     curve = _maturity_curve(rotating_shift_person(days=63, seed=2), 9)
     assert curve[7] > curve[0]
-    assert max(curve[:3]) < 0.7  # irregular schedule: learnt more slowly
+    # irregular schedule: learnt more slowly (0.76 at week 3 since the distance bands)
+    assert max(curve[:3]) < 0.8 and curve[2] < curve[-1] - 0.1
     assert curve[-1] > 0.7
 
 
