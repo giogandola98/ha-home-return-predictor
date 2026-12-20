@@ -255,13 +255,25 @@ def with_evidence(
     p_bayes: float | None,
     eta_minutes: float | None,
     min_minutes: float | None,
+    horizon_minutes: float | None = None,
 ) -> ArrivalDistribution:
-    """Move the mass added by a GPS approach onto the kinematic ETA; truncate both parts
-    at the physical minimum travel time ``min_minutes``."""
+    """Put the GPS evidence on the habit distribution; truncate at the physical minimum
+    travel time ``min_minutes``.
+
+    With ``horizon_minutes`` (the outcome window of ``p_bayes``): while a GPS approach
+    gives a kinematic ETA, a return within the horizon is a return *by this trip*, so
+    the whole ``p_bayes`` sits on the kinematic ETA and the habits only keep the rest,
+    beyond the horizon. Otherwise only the mass the evidence adds over the habit prior
+    (``p_bayes - prior``) moves onto the ETA (the habit timing stays in the mixture:
+    on the replays it kept the median 40-180 min late during a drive home).
+    """
     m0 = max(min_minutes or 0.0, 0.0)
     values = _truncate(list(dist.values), m0)
     alpha = 0.0
-    if eta_minutes is not None and prior is not None and p_bayes is not None and p_bayes > prior:
+    if eta_minutes is not None and p_bayes is not None and horizon_minutes is not None:
+        alpha = min(max(p_bayes, 0.0), 1.0)
+        values = _truncate(values, max(m0, horizon_minutes))
+    elif eta_minutes is not None and prior is not None and p_bayes is not None and p_bayes > prior:
         alpha = min(max((p_bayes - prior) / max(1.0 - prior, 1e-9), 0.0), 1.0)
     if alpha > 0:
         eta = max(eta_minutes, m0, 1.0)

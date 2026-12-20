@@ -121,3 +121,23 @@ def test_evidence_truncation_and_kinematic_mass() -> None:
     assert moved.cdf(40) > 0.75
     cut = with_evidence(base, prior=0.1, p_bayes=0.1, eta_minutes=None, min_minutes=120)
     assert cut.cdf(120) == 0.0 and cut.quantile(0.5) == pytest.approx(360, abs=10)
+
+
+def test_approach_moves_the_whole_in_horizon_mass_onto_the_eta() -> None:
+    """Driving home: a return within the horizon is this trip, not the habit time."""
+    # habits: half the mass at 80 min (inside the 90-min horizon), half at 8 h
+    base = ArrivalDistribution(tuple(0.0 if x < 80 else (0.5 if x < 480 else 1.0) for x in GRID))
+    old = with_evidence(base, prior=0.5, p_bayes=0.6, eta_minutes=20, min_minutes=None)
+    assert old.quantile(0.5) == pytest.approx(80, abs=5)  # stuck on the habit time
+    new = with_evidence(
+        base, prior=0.5, p_bayes=0.6, eta_minutes=20, min_minutes=None, horizon_minutes=90
+    )
+    assert new.kinematic_mass == pytest.approx(0.6)
+    assert new.quantile(0.5) < 35
+    assert new.cdf(90) == pytest.approx(0.6, abs=0.01)  # P(within horizon) = p_bayes
+    assert new.quantile(0.9) == pytest.approx(480, abs=15)  # the rest keeps the habits
+    # no kinematic ETA: unchanged habits
+    still = with_evidence(
+        base, prior=0.5, p_bayes=0.4, eta_minutes=None, min_minutes=None, horizon_minutes=90
+    )
+    assert still.values == base.values
