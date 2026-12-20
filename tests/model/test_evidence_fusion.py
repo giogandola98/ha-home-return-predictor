@@ -135,7 +135,8 @@ def test_position_and_fused_eta(trained: KernelBayesReturnModel) -> None:
 def test_drive_bys_lower_approach_lr(trained: KernelBayesReturnModel) -> None:
     model = KernelBayesReturnModel.from_dict(trained.to_dict(), CONFIG)
     start = next_weekday(DEFAULT_START + timedelta(days=57), 0)
-    lrs = [model.calibrator.likelihood_ratio("approach_fast")]
+    key = "approach_fast_near"  # drive-bys 400 m from home
+    lrs = [model.calibrator.likelihood_ratio(key)]
     for i in range(10):
         day = start + timedelta(days=i)
         model.observe_transition(PresenceTransition(local(day, 465), False))
@@ -143,11 +144,12 @@ def test_drive_bys_lower_approach_lr(trained: KernelBayesReturnModel) -> None:
         inp = away_input(day, 465, 11 * 60, approach_fixes(now, 400, 50))
         pred = model.predict(inp)
         assert pred.approach_class == "approach_fast"
+        assert pred.evidence_key == key
         assert pred.probability < 0.6  # low prior: no strong false positive
         model.log_prediction(inp, pred)
         model.resolve(local(day, 13 * 60), False)  # horizon passed, still away
         model.observe_transition(PresenceTransition(local(day, 17 * 60 + 45), True))
-        lrs.append(model.calibrator.likelihood_ratio("approach_fast"))
+        lrs.append(model.calibrator.likelihood_ratio(key))
     assert all(b < a for a, b in zip(lrs, lrs[1:], strict=False))
     assert lrs[-1] < 0.6 * lrs[0]
 
@@ -181,8 +183,8 @@ def _feed(model: KernelBayesReturnModel, day: date, left: float, minute: float, 
 def test_drive_by_then_real_return_counts_positive() -> None:
     """Calibration is per approach segment: the real return after a drive-by counts."""
     model = KernelBayesReturnModel(CONFIG)
-    base_r = model.calibrator.returned["approach_fast"]
-    base_n = model.calibrator.not_returned["approach_fast"]
+    base_r = model.calibrator.returned["approach_fast_near"]
+    base_n = model.calibrator.not_returned["approach_fast_near"]
     day = next_weekday(DEFAULT_START, 2)
     model.observe_transition(PresenceTransition(local(day, 465), False))
     for minute in range(10 * 60 + 50, 11 * 60 + 1, 2):  # drive-by: fast approach to 400 m
@@ -191,7 +193,7 @@ def test_drive_by_then_real_return_counts_positive() -> None:
     for minute in range(11 * 60 + 5, 11 * 60 + 40, 5):  # parked again, 10 km away
         _feed(model, day, 465, minute, approach_fixes(local(day, minute), 10_000, 0))
     _feed(model, day, 465, 13 * 60, approach_fixes(local(day, 13 * 60), 10_000, 0))
-    assert model.calibrator.not_returned["approach_fast"] == pytest.approx(
+    assert model.calibrator.not_returned["approach_fast_near"] == pytest.approx(
         base_n + 1, abs=0.05
     )  # drive-by: negative
     for minute in range(17 * 60 + 30, 17 * 60 + 41, 2):  # real return
@@ -199,10 +201,12 @@ def test_drive_by_then_real_return_counts_positive() -> None:
         _feed(model, day, 465, minute, approach_fixes(local(day, minute), dist, 50))
     model.observe_transition(PresenceTransition(local(day, 17 * 60 + 45), True))
     model.resolve(local(day, 17 * 60 + 50), True)  # scored once the stay is confirmed
-    assert model.calibrator.returned["approach_fast"] == pytest.approx(
+    assert model.calibrator.returned["approach_fast_near"] == pytest.approx(
         base_r + 1, abs=0.05
     )  # real return: positive (decayed counts)
-    assert model.calibrator.not_returned["approach_fast"] == pytest.approx(base_n + 1, abs=0.05)
+    assert model.calibrator.not_returned["approach_fast_near"] == pytest.approx(
+        base_n + 1, abs=0.05
+    )
 
 
 def test_calibration_segments_rules() -> None:
@@ -250,3 +254,33 @@ def test_odd_time_return_with_strong_approach(trained: KernelBayesReturnModel) -
     assert min(probs[1:]) >= 0.2
     assert min(probs[1:]) > 3 * old
     assert max(probs) < 0.6
+
+
+def test_evidence_key_bands() -> None:
+    from hrp_core.evidence import EVIDENCE_KEYS, LRCalibrator, evidence_key, is_approach
+
+    assert evidence_key("approach", 20_000) == "approach"
+    assert evidence_key("approach", 3_000) == "approach_near"
+    assert evidence_key(None, 3_000) == "silent_near"
+    assert evidence_key(None, 40_000) == "silent"
+    assert evidence_key(None, None) is None
+    assert is_approach("approach_slow_near") and not is_approach("still_near")
+    assert set(EVIDENCE_KEYS) == set(LRCalibrator().returned)
+    cal = LRCalibrator()
+    assert cal.likelihood_ratio("approach_near") > cal.likelihood_ratio("approach")
+    assert cal.likelihood_ratio("silent_near") > cal.likelihood_ratio("silent")
+    # counts of the old key set (no distance bands) restart from the defaults
+    old = {"returned": {"approach": 30.0}, "not_returned": {"approach": 1.0}}
+    assert not LRCalibrator.from_dict(old).has_observations()
+
+
+def test_near_home_raises_the_probability() -> None:
+    """Same habit prior: a stationary phone 3 km from home weighs more than 40 km away."""
+    model = KernelBayesReturnModel(CONFIG)
+    day = next_weekday(DEFAULT_START, 2)
+    model.observe_transition(PresenceTransition(local(day, 465), False))
+    now = local(day, 11 * 60)
+    near = model.predict(away_input(day, 465, 11 * 60, approach_fixes(now, 3_000, 0)))
+    far = model.predict(away_input(day, 465, 11 * 60, approach_fixes(now, 40_000, 0)))
+    assert near.evidence_key == "still_near" and far.evidence_key == "still"
+    assert near.probability > far.probability

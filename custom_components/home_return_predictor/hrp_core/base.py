@@ -91,6 +91,8 @@ class Prediction:
     distance_m: float | None
     is_home: bool
     prior_effective_samples: float = 0.0
+    # Calibration key of the GPS evidence (motion class or "silent", "_near" home).
+    evidence_key: str | None = None
     reason: dict[str, Any] = field(default_factory=dict)  # machine-readable parts
 
 

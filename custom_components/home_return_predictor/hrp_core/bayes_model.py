@@ -34,6 +34,7 @@ from .evidence import (
     CalibrationSegments,
     LRCalibrator,
     compute_evidence,
+    evidence_key,
 )
 from .fusion import (
     apply_feasibility,
@@ -208,7 +209,7 @@ class KernelBayesReturnModel(ReturnModel):
                     cfg.regression_window_minutes,
                     cfg.max_fix_accuracy_m,
                 )
-                cls = ev.approach_class
+                cls = evidence_key(ev.approach_class, ev.distance_m)
                 if cls is not None and segments.observe(times[j], cls, key, cfg.horizon_minutes):
                     returned = minutes_between(times[j], ep.returned_at) <= cfg.horizon_minutes
                     self.calibrator.update(cls, returned)
@@ -348,10 +349,6 @@ class KernelBayesReturnModel(ReturnModel):
         ev = compute_evidence(
             model_input.fixes, now, cfg.regression_window_minutes, cfg.max_fix_accuracy_m
         )
-        lr = self.calibrator.likelihood_ratio(ev.approach_class)
-        p_bayes = fuse_probability(prior.probability, lr)
-        active = self._serving_model()
-
         pos_min = position_eta_minutes(ev.distance_m, ev.speed_kmh, cfg.horizon_minutes)
         # Physical bound, whatever the horizon: too far to be home before travel_min.
         # A stationary phone reports rarely, so fall back to the last known fix and its age.
@@ -359,6 +356,10 @@ class KernelBayesReturnModel(ReturnModel):
         if feas_distance is None and model_input.last_fix is not None:
             feas_distance = model_input.last_fix.distance_m
             feas_age = max(minutes_between(to_utc(model_input.last_fix.ts), now), 0.0)
+        key = evidence_key(ev.approach_class, feas_distance)
+        lr = self.calibrator.likelihood_ratio(key)
+        p_bayes = fuse_probability(prior.probability, lr)
+        active = self._serving_model()
         travel_min = min_travel_minutes(feas_distance)
         if travel_min is not None:
             travel_min = max(travel_min - feas_age, 0.0)
@@ -402,6 +403,7 @@ class KernelBayesReturnModel(ReturnModel):
             "minutes_away": round(minutes_away, 1),
             "prior": round(prior.probability, 4),
             "approach_class": ev.approach_class,
+            "evidence": key,
             "approach_speed_kmh": round(ev.speed_kmh, 1) if ev.speed_kmh is not None else None,
             "distance_km": round(ev.distance_m / 1000.0, 2) if ev.distance_m is not None else None,
             "lr": round(lr, 3),
@@ -424,6 +426,7 @@ class KernelBayesReturnModel(ReturnModel):
             distance_m=ev.distance_m,
             is_home=False,
             prior_effective_samples=prior.effective_samples,
+            evidence_key=key,
             reason=reason,
         )
 
@@ -508,7 +511,7 @@ class KernelBayesReturnModel(ReturnModel):
         horizon_end = now + timedelta(minutes=self.config.horizon_minutes)
         left_at = to_utc(model_input.left_at) if model_input.left_at else self._away_since
         minutes_away = max(minutes_between(left_at, now), 0.0) if left_at else 0.0
-        cls = prediction.approach_class
+        cls = prediction.evidence_key
         if self._segments.observe(now, cls, _iso(left_at), self.config.horizon_minutes):
             # Calibration observation: first time this class is seen in this
             # absence (still/away) or approach segment (approach classes).

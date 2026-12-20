@@ -85,9 +85,13 @@ For each person the model combines two sources of information.
    instead of becoming extreme.
 2. **GPS evidence.** From recent positions (accuracy worse than 250 m discarded) it
    computes the speed of approach to home and classifies it (moving away, stationary,
-   approaching slowly/fast…). Each class has a **self-calibrating likelihood ratio**:
-   it learns how much "approaching" really means "returning" for that person (someone
-   who often passes near home without coming in lowers the weight of that signal).
+   approaching slowly/fast…), separately within 15 km of home and farther away (plus a
+   "silent" class when the phone reports too rarely for a speed but its distance is
+   known). Each class has a **self-calibrating likelihood ratio**: it learns how much
+   "approaching" (or "parked near home") really means "returning" for that person
+   (someone who often passes near home without coming in lowers the weight of that
+   signal). Upgrading from 0.3.x restarts the calibration from the defaults; the
+   `retrain` service re-warms it from the recorder positions.
 3. **Fusion.** `logit(P) = logit(prior) + log(LR)`, clamped between 1% and 99%. No
    hand-written rules per type of person: clear habits dominate, fuzzy habits leave
    more room for GPS.
