@@ -382,7 +382,7 @@ class KernelBayesReturnModel(ReturnModel):
             # instead of no habit ETA at all.
             dist = with_evidence(
                 habit, prior=prior.probability, p_bayes=p_bayes, eta_minutes=pos_min,
-                min_minutes=travel_min,
+                min_minutes=travel_min, horizon_minutes=cfg.horizon_minutes,
             )  # fmt: skip
             q50, q25, q75 = dist.quantile(0.5), dist.quantile(0.25), dist.quantile(0.75)
             if q50 is not None:
@@ -469,6 +469,7 @@ class KernelBayesReturnModel(ReturnModel):
             p_bayes=reason.get("probability_bayes"),
             eta_minutes=eta_pos,
             min_minutes=reason.get("min_travel_minutes"),
+            horizon_minutes=cfg.horizon_minutes,
         )
 
     def _arrival_model(
