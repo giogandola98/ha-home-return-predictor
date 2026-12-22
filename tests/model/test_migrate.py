@@ -1,4 +1,4 @@
-"""Stored state v1 (v0.4) -> schema v3, and the interim v0.4 runtime adapter."""
+"""Stored state v1 (v0.4) -> schema v3, loaded by ``PersonModel``."""
 
 from __future__ import annotations
 
@@ -10,18 +10,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from hrp_core import KernelBayesReturnModel, ModelConfig, PresenceTransition
+from hrp_core import KernelBayesReturnModel, ModelConfig, ModelInput, PresenceTransition
+from hrp_core.daytype import day_type
 from hrp_core.episodes import EpisodeStore
 from hrp_core.migrate import (
     SCHEMA_V3,
-    day_type,
-    legacy_model_dict,
-    legacy_state,
     migrate_document,
     migrate_person,
     person_block,
-    sync_episode_columns,
 )
+from hrp_core.model import PersonModel
 from hrp_core.types import Episode
 
 TZ = ZoneInfo("Europe/Rome")
@@ -173,19 +171,21 @@ def test_empty_model_dict() -> None:
     assert v3["episodes"]["l"] == [] and v3["presence"]["is_home"] is True
 
 
-# ------------------------------------------------------------------ adapter
+# ------------------------------------------------- migrated person -> PersonModel
 
 
-def _model(v3: dict) -> KernelBayesReturnModel:
-    return KernelBayesReturnModel.from_dict(legacy_model_dict(v3, TZ), ModelConfig(timezone=TZ))
+def _model(v3: dict) -> PersonModel:
+    return PersonModel.from_dict(v3, ModelConfig(timezone=TZ))
 
 
-def test_legacy_model_dict_round_trips_the_v1_model(v1_doc: dict) -> None:
+def test_migrated_person_loads_with_the_v1_episode_lists(v1_doc: dict) -> None:
     doc, _ = migrate_document(v1_doc, TZ)
     v1_model = KernelBayesReturnModel.from_dict(
         v1_doc["persons"]["person.a"]["model"], ModelConfig(timezone=TZ)
     )
     model = _model(doc["persons"]["person.a"])
+    model.predict(ModelInput(now=datetime(2026, 6, 1, tzinfo=UTC), is_home=True, left_at=None))
+    engine = model.engine
 
     def key(eps):
         return [
@@ -193,14 +193,15 @@ def test_legacy_model_dict_round_trips_the_v1_model(v1_doc: dict) -> None:
             for e in eps
         ]
 
-    assert key(model.episodes()) == key(v1_model.episodes())
-    assert key(model.trips()) == key(v1_model.trips())
-    assert model.away_since == v1_model.away_since  # absence in progress, exact
-    assert model._log.resolved == [] and model._log.pending == []
-    assert not model.calibrator.has_observations()
+    assert key(engine.episodes()) == key(v1_model.episodes())
+    assert key(engine.trips()) == key(v1_model.trips())
+    assert model.away_since == v1_model.away_since.replace(microsecond=0)  # absence in progress
+    assert not engine.calibrator.has_observations()  # D2: GPS calibration restarts
+    assert model.records() == []  # rebuilt by the habit replay (rescore)
+    assert model.rescore() > 0 and model.maturity(0.6).scored_absences > 0
 
 
-def test_legacy_model_dict_skips_excluded_and_keeps_holiday_flag() -> None:
+def test_engine_view_skips_excluded_and_keeps_holiday_flag() -> None:
     monday = datetime(2026, 3, 2, 8, 0, tzinfo=TZ)
     store = EpisodeStore()
     store.add(Episode(monday, monday + timedelta(hours=9), "e", "r", "m"))  # holiday
@@ -209,115 +210,46 @@ def test_legacy_model_dict_skips_excluded_and_keeps_holiday_flag() -> None:
     )
     v3 = migrate_person({"model": {}}, TZ)
     v3["episodes"] = store.to_columns()
-    data = legacy_model_dict(v3, TZ)
-    assert len(data["episodes"]) == 1 and data["trips"] == []
-    assert data["episodes"][0]["weekday"] == 0 and data["episodes"][0]["is_holiday"] is True
+    model = _model(v3)
+    model.predict(ModelInput(now=monday + timedelta(days=3), is_home=True, left_at=None))
+    eps = model.engine.episodes()
+    assert len(eps) == 1 and model.engine.trips() == []
+    assert eps[0].weekday == 0 and eps[0].is_holiday is True
 
 
-def test_legacy_model_dict_of_corrupt_columns_is_empty() -> None:
+def test_corrupt_columns_raise_value_error() -> None:
     v3 = migrate_person({"model": {}}, TZ)
     v3["episodes"] = {"v": 1, "l": "broken"}
-    data = legacy_model_dict(v3, TZ)
-    assert data["episodes"] == [] and data["trips"] == []
+    with pytest.raises(ValueError):
+        _model(v3)
 
 
-# ------------------------------------------------------------------ save path
-
-
-def _cols(*rows: tuple[datetime, float, str, str]) -> dict:
-    store = EpisodeStore()
-    for left, hours, kind, src in rows:
-        store.add(Episode(left, left + timedelta(hours=hours), kind, "w", src))
-    return store.to_columns()
-
-
-def _snapshot(model: KernelBayesReturnModel) -> dict:
-    return model.to_dict()
-
-
-def test_sync_appends_new_live_episode_and_keeps_migrated_sources(v1_doc: dict) -> None:
-    doc, _ = migrate_document(v1_doc, TZ)
-    v3 = doc["persons"]["person.b"]
+def test_migrated_pending_arrival_survives_as_absence_block(v1_doc: dict) -> None:
+    v1 = copy.deepcopy(v1_doc["persons"]["person.a"])
+    left = datetime.fromisoformat(v1["model"]["away_since"])
+    arrived = left + timedelta(hours=2)
+    v1["model"].update(
+        is_home=True, away_since=None, arrival=[arrived.isoformat(), left.isoformat(), False]
+    )
+    v3 = migrate_person(v1, TZ)
+    assert v3["absence"]["arrival"] == [int(arrived.timestamp()), int(left.timestamp()), False]
     model = _model(v3)
-    last = max(e.returned_at for e in model.episodes())
-    left = last + timedelta(hours=10)
-    model.observe_transition(PresenceTransition(left, False))
-    model.observe_transition(PresenceTransition(left + timedelta(hours=2), True))
-    cols = sync_episode_columns(v3["episodes"], _snapshot(model), TZ)
-    assert len(cols["l"]) == len(v3["episodes"]["l"]) + 1
-    assert cols["src"] == "m" * len(v3["episodes"]["l"]) + "l"
-    assert cols["l"][-1] == int(left.timestamp())
+    # a quick new departure continues the absence of the v0.4 runtime
+    model.observe_transition(PresenceTransition(arrived + timedelta(minutes=2), False))
+    assert model.away_since == left.replace(microsecond=0)
 
 
-def test_sync_keeps_episodes_the_v04_model_pruned() -> None:
-    t0 = datetime(2026, 1, 5, 8, tzinfo=UTC)
-    stored = _cols((t0, 2, "e", "m"), (t0 + timedelta(days=1), 2, "e", "m"))
-    model = KernelBayesReturnModel(ModelConfig(timezone=TZ))
-    snap = model.to_dict()
-    snap["episodes"] = [  # the first one aged out of the model
-        {
-            "left_at": (t0 + timedelta(days=1)).isoformat(),
-            "returned_at": (t0 + timedelta(days=1, hours=2)).isoformat(),
-            "weekday": 1,
-            "is_holiday": False,
-        }
-    ]
-    cols = sync_episode_columns(stored, snap, TZ)
-    assert cols["l"] == stored["l"] and cols["src"] == "mm"
-
-
-def test_sync_drops_the_fragment_of_a_home_blip() -> None:
-    """A save between the arrival and the blip departure must not leave a fragment."""
-    model = KernelBayesReturnModel(ModelConfig(timezone=TZ))
-    left = datetime(2026, 3, 2, 8, tzinfo=UTC)
-    model.observe_transition(PresenceTransition(left, False))
-    model.observe_transition(PresenceTransition(left + timedelta(hours=3), True))
-    cols = sync_episode_columns(EpisodeStore().to_columns(), model.to_dict(), TZ)
-    assert len(cols["l"]) == 1  # saved while the arrival was pending
-    model.observe_transition(PresenceTransition(left + timedelta(hours=3, minutes=2), False))
-    cols = sync_episode_columns(cols, model.to_dict(), TZ)
-    model.observe_transition(PresenceTransition(left + timedelta(hours=5), True))
-    cols = sync_episode_columns(cols, model.to_dict(), TZ)
-    assert cols["l"] == [int(left.timestamp())]
-    assert cols["r"] == [int((left + timedelta(hours=5)).timestamp())]
-
-
-def test_sync_keeps_excluded_episodes() -> None:
-    t0 = datetime(2026, 1, 5, 8, tzinfo=UTC)
-    stored = _cols((t0, 2, "e", "m"), (t0 + timedelta(days=1), 2, "x", "m"))
-    model = KernelBayesReturnModel.from_dict(
-        legacy_model_dict({"episodes": stored}, TZ), ModelConfig(timezone=TZ)
-    )
-    cols = sync_episode_columns(stored, model.to_dict(), TZ)
-    assert cols["k"] == "ex" and cols["ok"] == "-e"
-
-
-def test_sync_drops_the_blip_fragment_when_the_model_is_otherwise_empty_and_restarts() -> None:
-    """Review repro: a fragment saved before the blip must not come back after a restart."""
-    config = ModelConfig(timezone=TZ)
-    model = KernelBayesReturnModel(config)
-    left = datetime(2026, 3, 2, 8, tzinfo=UTC)
-    model.observe_transition(PresenceTransition(left, False))
-    model.observe_transition(PresenceTransition(left + timedelta(hours=3), True))
-    cols = sync_episode_columns(EpisodeStore().to_columns(), model.to_dict(), TZ)
-    model.observe_transition(PresenceTransition(left + timedelta(hours=3, minutes=2), False))
-    snap = model.to_dict()
-    cols = sync_episode_columns(cols, snap, TZ)
-    assert cols["l"] == []  # the absence is open again: no closed episode for it
-    # restart
-    person = person_block(
+def test_no_legacy_block_is_written(v1_doc: dict) -> None:
+    doc, _ = migrate_document(v1_doc, TZ)
+    for person in doc["persons"].values():
+        assert "legacy" not in person
+        assert set(person) == {"mode", "presence", "bootstrapped", "episodes", "absence"}
+    block = person_block(
         mode="auto",
-        is_home=False,
-        left_at=int(left.timestamp()),
+        is_home=None,
+        left_at=None,
         event_left_at=None,
-        bootstrapped=True,
-        episodes=cols,
-        legacy=legacy_state(snap),
+        bootstrapped=False,
+        model=PersonModel(ModelConfig(timezone=TZ)).to_dict(),
     )
-    restarted = KernelBayesReturnModel.from_dict(legacy_model_dict(person, TZ), config)
-    assert restarted.episodes() == []
-    assert restarted.away_since == left
-    restarted.observe_transition(PresenceTransition(left + timedelta(hours=5), True))
-    cols = sync_episode_columns(cols, restarted.to_dict(), TZ)
-    assert cols["l"] == [int(left.timestamp())]
-    assert cols["r"] == [int((left + timedelta(hours=5)).timestamp())]
+    assert "legacy" not in block and json.dumps(block)

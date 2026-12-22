@@ -12,39 +12,27 @@ Migration (:func:`migrate_document`, called once from ``HRPStore``):
 - ``mode``, ``is_home``, ``left_at``, ``event_left_at`` and ``bootstrapped`` are
   carried over (presence timestamps as epoch seconds, sub-second part kept).
 - The prediction log and the GPS calibration counts are dropped (a warning says
-  how many log entries).
+  how many log entries). The v0.4 model's presence state (absence start, its
+  holiday flag, the arrival waiting for the home-blip rule) becomes the person's
+  ``absence`` block (see ``model.PersonModel``). No ``scores`` block: the habit
+  replay rebuilds the score records at the first load.
 - A person whose block or model is unreadable gets a warning and an empty person
   (``bootstrapped`` false so the recorder history is read again); the others are
   unaffected. Every stored person is migrated, configured or not.
-
-Interim adapter (TODO(Task 9): remove): until ``PersonModel`` replaces the v0.4
-``KernelBayesReturnModel``, the coordinator rebuilds the v0.4 model dict from a v3
-person (:func:`legacy_model_dict`) and writes the model's episode lists back into
-the episode columns (:func:`sync_episode_columns`). The transient v0.4 presence
-state (absence start, pending arrival for the home-blip rule) lives in the
-person's ``legacy`` block so a restart keeps it.
 
 Standard library only.
 """
 
 from __future__ import annotations
 
-from bisect import bisect_left
 from datetime import UTC, datetime, tzinfo
 from typing import Any
 
-from .episodes import MAX_EPISODES, MERGE_TOLERANCE, EpisodeStore
-from .types import DayType, Episode, EpisodeSource
+from .daytype import day_type
+from .episodes import MAX_EPISODES, EpisodeStore
+from .types import Episode, EpisodeSource
 
 SCHEMA_V3 = 3
-LEGACY_KEY = "legacy"  # TODO(Task 9): remove (v0.4 runtime bridge)
-_LEGACY_STATE_VERSION = 2  # KernelBayesReturnModel.STATE_VERSION
-
-
-def day_type(left_at: datetime, tz: tzinfo | None, is_holiday: bool = False) -> DayType:
-    """``r`` (rest) on a local Saturday/Sunday or a holiday, else ``w`` (work)."""
-    local = left_at.astimezone(tz) if tz is not None else left_at
-    return "r" if is_holiday or local.weekday() >= 5 else "w"
 
 
 # ----------------------------------------------------------------------- helpers
@@ -87,11 +75,6 @@ def _iso_epoch(value: Any) -> float | int | None:
         return None
 
 
-def _epoch_iso(value: Any) -> str | None:
-    parsed = from_epoch(value)
-    return parsed.isoformat() if parsed is not None else None
-
-
 def _model_episodes(
     model: dict[str, Any], tz: tzinfo | None, source: EpisodeSource
 ) -> tuple[list[Episode], int]:
@@ -131,19 +114,24 @@ def _log_entries(model: dict[str, Any]) -> int:
     return total
 
 
-def legacy_state(model: dict[str, Any]) -> dict[str, Any]:
-    """Transient presence state of a v0.4 model dict (TODO(Task 9): remove)."""
+def absence_state(model: dict[str, Any]) -> dict[str, Any]:
+    """``absence`` block (``PersonModel``) from the presence state of a v0.4 model dict."""
+
+    def whole(value: Any) -> int | None:
+        epoch = _iso_epoch(value)
+        return int(epoch) if epoch is not None else None
+
     arrival = model.get("arrival")
     packed = None
     if isinstance(arrival, list | tuple) and len(arrival) == 3:
-        arrived, left = _iso_epoch(arrival[0]), _iso_epoch(arrival[1])
+        arrived, left = whole(arrival[0]), whole(arrival[1])
         if arrived is not None and left is not None:
             packed = [arrived, left, bool(arrival[2])]
     is_home = model.get("is_home")
     return {
         "is_home": is_home if isinstance(is_home, bool) else None,
-        "away_since": _iso_epoch(model.get("away_since")),
-        "away_is_holiday": bool(model.get("away_is_holiday", False)),
+        "since": whole(model.get("away_since")),
+        "holiday": bool(model.get("away_is_holiday", False)),
         "arrival": packed,
     }
 
@@ -155,19 +143,15 @@ def person_block(
     left_at: float | int | None,
     event_left_at: float | int | None,
     bootstrapped: bool,
-    episodes: dict[str, Any],
-    legacy: dict[str, Any] | None = None,
+    model: dict[str, Any],
 ) -> dict[str, Any]:
-    """One schema-v3 person block (spec §4.3) plus the interim ``legacy`` block."""
-    block: dict[str, Any] = {
+    """One schema-v3 person block (spec §4.3): runtime fields + ``PersonModel.to_dict()``."""
+    return {
         "mode": mode,
         "presence": {"is_home": is_home, "left_at": left_at, "event_left_at": event_left_at},
         "bootstrapped": bootstrapped,
-        "episodes": episodes,
+        **model,
     }
-    if legacy is not None:
-        block[LEGACY_KEY] = legacy
-    return block
 
 
 # --------------------------------------------------------------------- migration
@@ -196,7 +180,7 @@ def migrate_person(
 
     model = v1.get("model")
     episodes: list[Episode] = []
-    legacy: dict[str, Any] = legacy_state({})
+    absence: dict[str, Any] = absence_state({})
     if model is None or model == {}:
         bootstrapped = False  # v0.4 bootstraps a person without a stored model
     elif not isinstance(model, dict):
@@ -220,7 +204,7 @@ def migrate_person(
                 f"{person_id}: dropped {dropped} prediction log entries and the GPS "
                 "calibration counts (not carried over to schema v3)"
             )
-        legacy = legacy_state(model)
+        absence = absence_state(model)
 
     return person_block(
         mode=v1.get("mode"),
@@ -228,8 +212,7 @@ def migrate_person(
         left_at=presence["left_at"],
         event_left_at=presence["event_left_at"],
         bootstrapped=bootstrapped,
-        episodes=EpisodeStore(episodes).to_columns(),
-        legacy=legacy,
+        model={"episodes": EpisodeStore(episodes).to_columns(), "absence": absence},
     )
 
 
@@ -246,121 +229,3 @@ def migrate_document(v1: Any, tz: tzinfo | None) -> tuple[dict[str, Any], list[s
         for pid, block in persons.items()
     }
     return {"schema": SCHEMA_V3, "persons": out}, warnings
-
-
-# ------------------------------------------------- interim v0.4 runtime adapter
-# TODO(Task 9): remove everything below together with bayes_model.py.
-
-
-def legacy_model_dict(v3_person: dict[str, Any], tz: tzinfo | None = None) -> dict[str, Any]:
-    """v0.4 ``KernelBayesReturnModel.to_dict()`` shape rebuilt from a v3 person.
-
-    ``e`` -> episodes, ``t`` -> trips, ``x`` skipped; empty prediction log and
-    default GPS calibration (both absent). Weekday in ``tz`` (UTC when None); the
-    holiday flag is ``dt == "r"`` on a Monday-Friday departure. Unreadable
-    columns give empty lists. TODO(Task 9): remove.
-    """
-    try:
-        store = EpisodeStore.from_columns(v3_person.get("episodes"))
-    except ValueError:
-        store = EpisodeStore()
-    lists: dict[str, list[dict[str, Any]]] = {"e": [], "t": []}
-    for ep in store.all():
-        if ep.kind not in lists:
-            continue
-        weekday = ep.left_at.astimezone(tz or UTC).weekday()
-        lists[ep.kind].append(
-            {
-                "left_at": ep.left_at.isoformat(),
-                "returned_at": ep.returned_at.isoformat(),
-                "weekday": weekday,
-                "is_holiday": ep.day_type == "r" and weekday < 5,
-            }
-        )
-    legacy = v3_person.get(LEGACY_KEY)
-    if not isinstance(legacy, dict):  # derive from the presence block
-        presence = v3_person.get("presence") or {}
-        is_home = presence.get("is_home")
-        legacy = {
-            "is_home": is_home,
-            "away_since": presence.get("left_at") if is_home is False else None,
-        }
-    arrival = legacy.get("arrival")
-    arrival_iso = None
-    if isinstance(arrival, list) and len(arrival) == 3:
-        arrived, left = _epoch_iso(arrival[0]), _epoch_iso(arrival[1])
-        if arrived is not None and left is not None:
-            arrival_iso = [arrived, left, bool(arrival[2])]
-    is_home = legacy.get("is_home")
-    return {
-        "version": _LEGACY_STATE_VERSION,
-        "episodes": lists["e"],
-        "trips": lists["t"],
-        "is_home": is_home if isinstance(is_home, bool) else None,
-        "away_since": _epoch_iso(legacy.get("away_since")),
-        "away_is_holiday": bool(legacy.get("away_is_holiday", False)),
-        "arrival": arrival_iso,
-    }
-
-
-def sync_episode_columns(
-    columns: dict[str, Any], snapshot: dict[str, Any], tz: tzinfo | None
-) -> dict[str, Any]:
-    """Write the v0.4 model's episode lists back into the permanent columns.
-
-    The v0.4 model only ever (a) appends closed absences, (b) drops the newest
-    one again on a home blip, (c) replaces its whole window from the recorder on
-    a retrain, and (d) prunes a prefix by age. So the model's lists are the truth
-    from their oldest departure on, and the stored episodes before it (pruned
-    by the model, or older than its window) are kept. Stored episodes matching a
-    model episode keep their day type and source; new ones get source ``l``.
-    Excluded (``x``) episodes are always kept; a stored row departing at the
-    snapshot's open absence (``away_since``) is dropped. A reset clears the columns
-    in the coordinator. Returns normalised columns (sorted, capped). TODO(Task 9): remove.
-    """
-    try:
-        old = EpisodeStore.from_columns(columns).to_columns()
-    except ValueError:
-        old = EpisodeStore().to_columns()
-    fresh, _bad = _model_episodes(snapshot, tz, "l")
-    # An absence in progress is never a closed episode: a row starting at it is the
-    # fragment of a home blip saved before the blip departure. Drop it even when
-    # the model holds no other episode (it would come back after a restart).
-    open_start: int | None = None
-    if snapshot.get("is_home") is False:
-        try:
-            away = _parse_iso(snapshot.get("away_since"))
-        except ValueError:
-            away = None
-        open_start = int(away.timestamp()) if away is not None else None
-    n = len(old["l"])
-    orig = old.get("ok", "-" * n)
-    rows = list(zip(old["l"], old["r"], old["k"], old["dt"], old["src"], orig, strict=True))
-    rows = [row for row in rows if row[2] == "x" or row[0] != open_start]
-    if not fresh and len(rows) == n:
-        return old
-    tol = int(MERGE_TOLERANCE.total_seconds())
-    if fresh:
-        cutoff = min(int(e.left_at.timestamp()) for e in fresh) - tol
-    else:
-        cutoff = max((row[0] for row in rows), default=0) + 1  # keep every stored row
-    known = {(row[0], row[1], row[2]): (row[3], row[4]) for row in rows if row[2] != "x"}
-    excluded = sorted(row[0] for row in rows if row[2] == "x")
-    out = [row for row in rows if row[2] == "x" or row[0] < cutoff]
-    for ep in fresh:
-        left, ret = int(ep.left_at.timestamp()), int(ep.returned_at.timestamp())
-        i = bisect_left(excluded, left - tol)
-        if i < len(excluded) and excluded[i] <= left + tol:
-            continue  # the user excluded this absence
-        dt, src = known.get((left, ret, ep.kind), (ep.day_type, ep.source))
-        out.append((left, ret, ep.kind, dt, src, "-"))
-    cols: dict[str, Any] = {
-        "v": old["v"],
-        "l": [row[0] for row in out],
-        "r": [row[1] for row in out],
-        "k": "".join(row[2] for row in out),
-        "dt": "".join(row[3] for row in out),
-        "src": "".join(row[4] for row in out),
-        "ok": "".join(row[5] for row in out),
-    }
-    return EpisodeStore.from_columns(cols).to_columns()

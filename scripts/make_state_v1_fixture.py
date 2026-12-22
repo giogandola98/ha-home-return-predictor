@@ -10,9 +10,13 @@ Home Assistant ``Store`` envelope (major version 1). Synthetic person ids only.
 - ``person.b``: a short rotating-shift history, at home; not configured in the
   integration test (persons no longer configured must be migrated too).
 
-Usage::
+The generator needs the v0.4 model (its prediction log was removed in 0.5.0), so it
+runs from a checkout of the last 0.4 release; the fixture itself is frozen::
 
-    python scripts/make_state_v1_fixture.py
+    git worktree add /tmp/hrp-0.4.1 v0.4.1
+    cp scripts/make_state_v1_fixture.py /tmp/hrp-0.4.1/scripts/
+    (cd /tmp/hrp-0.4.1 && python scripts/make_state_v1_fixture.py)
+    cp /tmp/hrp-0.4.1/tests/model/fixtures/state_v1.json tests/model/fixtures/
 """
 
 from __future__ import annotations
@@ -26,7 +30,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components" / "home_return_predictor"))
 
 from hrp_core import KernelBayesReturnModel, ModelConfig, PresenceTransition  # noqa: E402
-from hrp_core.legacy_maturity import MAX_RESOLVED  # noqa: E402
+
+try:  # v0.4 only (see the module docstring)
+    from hrp_core.maturity import MAX_RESOLVED  # type: ignore[attr-defined]  # noqa: E402
+except ImportError:
+    raise SystemExit("run this script from a v0.4.1 checkout (see its docstring)") from None
 from hrp_core.synthetic import (  # noqa: E402
     DEFAULT_START,
     DEFAULT_TZ,
