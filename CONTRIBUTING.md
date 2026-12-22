@@ -79,6 +79,10 @@ User-facing text lives in `custom_components/home_return_predictor/strings.json`
 Never post raw diagnostics, logs, screenshots or fixtures containing locations, addresses, device names that identify people, IP addresses or tokens. Attach only the redacted file from the integration's `export_diagnostics` service (coordinates are redacted). Even redacted exports describe when people are home; skim them before posting, and never post raw GPS tracks, `person.*` histories or addresses.
 Test fixtures must be synthetic; no real personal data.
 
+## AI-assisted contributions
+
+AI tools are welcome, with disclosure and the same quality bar: see the [AI policy](AI_POLICY.md).
+
 ## Licence
 
 By contributing you agree that your contribution is licensed under the repository's [MIT licence](LICENSE).
