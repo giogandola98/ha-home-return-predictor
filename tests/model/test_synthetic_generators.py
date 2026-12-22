@@ -256,6 +256,18 @@ def test_dst_and_midnight_scenarios() -> None:
     assert len(night_out) == 1
     assert night_out[0].left_at.astimezone(dst.tz).utcoffset() == timedelta(hours=1)
     assert night_out[0].returned_at.astimezone(dst.tz).utcoffset() == timedelta(hours=2)
+    # and the autumn switch: the night out of Sat 24 -> Sun 25 October (03:00 -> 02:00)
+    autumn = [
+        a
+        for a in dst.absences
+        if a.left_at.astimezone(dst.tz).date() == date(2026, 10, 24)
+        and a.returned_at.astimezone(dst.tz).date() == date(2026, 10, 25)
+    ]
+    assert len(autumn) == 1
+    assert autumn[0].left_at.astimezone(dst.tz).utcoffset() == timedelta(hours=2)
+    assert autumn[0].returned_at.astimezone(dst.tz).utcoffset() == timedelta(hours=1)
+    # local 22:00 -> 05:00 lasts 8 real hours across the 25-hour day
+    assert autumn[0].returned_at - autumn[0].left_at == timedelta(hours=8)
     mid = SCENARIOS["across_midnight"](1)
     crossing = [
         a

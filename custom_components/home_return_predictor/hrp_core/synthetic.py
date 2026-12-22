@@ -571,7 +571,9 @@ def replay_online(
 # Seeded synthetic people for the evaluation harness; every entry is ``seed -> Timeline``.
 
 SCENARIO_DAYS = 120
-_DST_START = date(2026, 2, 23)  # window covers the 2026-03-29 CET -> CEST switch (Europe/Rome)
+# The window covers both 2026 switches in Europe/Rome: 03-29 CET -> CEST, 10-25 CEST -> CET.
+_DST_START = date(2026, 2, 23)
+_DST_DAYS = 250
 
 
 def _day_of(i: int, start: date = DEFAULT_START) -> date:
@@ -719,15 +721,19 @@ def _evening_worker(seed: int) -> Timeline:
 
 
 def _dst_change(seed: int) -> Timeline:
-    # the night out of Sat 28 -> Sun 29 March spans the switch (02:00 -> 03:00 local)
-    night_out = Absence(
-        _local(date(2026, 3, 28), 22 * 60, DEFAULT_TZ),
-        _local(date(2026, 3, 29), 5 * 60, DEFAULT_TZ),
-        "errand",
-        6.0,
-    )
-    base = fixed_schedule_person(100, seed, start=_DST_START)
-    return _rebuild(base, [*base.absences, night_out], seed + 1, "android")
+    # Nights out of Sat 28 -> Sun 29 March (02:00 -> 03:00 local, a 23-hour day) and of
+    # Sat 24 -> Sun 25 October (03:00 -> 02:00, a 25-hour day) span both switches.
+    nights = [
+        Absence(
+            _local(sat, 22 * 60, DEFAULT_TZ),
+            _local(sat + timedelta(days=1), 5 * 60, DEFAULT_TZ),
+            "errand",
+            6.0,
+        )
+        for sat in (date(2026, 3, 28), date(2026, 10, 24))
+    ]
+    base = fixed_schedule_person(_DST_DAYS, seed, start=_DST_START)
+    return _rebuild(base, [*base.absences, *nights], seed + 1, "android")
 
 
 # Share of the couple's evening/weekend *outings* made together (``couple(together_share=)``).
@@ -764,6 +770,8 @@ SCENARIOS: dict[str, Callable[[int], Timeline]] = {
     "tracker_outage_14d": lambda seed: _silent_window(seed, keep_truth=True),
     "departure_shift": lambda seed: _shifted(seed, leave_h=3.0, return_h=3.0),
     "return_shift": lambda seed: _shifted(seed, leave_h=0.0, return_h=2.5),
+    # no_gps / ios_sparse_gps / android_dense_gps share office's absences: the habit-only
+    # ``evaluation.replay`` scores them identically; the GPS fusion replay comes in Phase 3.
     "no_gps": _no_gps,
     "ios_sparse_gps": lambda seed: iphone_fixes(fixed_schedule_person(SCENARIO_DAYS, seed), seed),
     "android_dense_gps": lambda seed: fixed_schedule_person(SCENARIO_DAYS, seed),

@@ -34,6 +34,7 @@ from hrp_core.evaluation import (  # noqa: E402
     DEFAULT_HORIZON_MIN,
     DEFAULT_STEP_MIN,
     DEFAULT_THRESHOLD,
+    DEFAULT_TRIP_HOURS,
     DEFAULT_WARMUP,
     EpisodeResult,
     Metrics,
@@ -64,14 +65,16 @@ def table(title: str, results: Sequence[EpisodeResult], threshold: float) -> dic
     print(f"\n== {title}  ({any_m.n_episodes} absences, {any_m.n_entries} predictions)")
     print(
         f"{'predictor':<12} {'brier':>7} {'BSS_dur':>8} {'BSS_clim':>8} {'brier_ep':>8} "
-        f"{'logloss':>7} {'murphy':>7} {'hits':>5} {'false':>5} {'cover':>6} {'lead':>6}"
+        f"{'logloss':>7} {'murphy':>7} {'hits':>5} {'false':>5} {'prec':>5} {'cover':>6} "
+        f"{'lead':>6}"
     )
     for name, m in metrics.items():
         print(
             f"{name:<12} {_fmt(m.brier):>7} {_fmt(brier_skill(m, ref_d), 3):>8} "
             f"{_fmt(brier_skill(m, ref_c), 3):>8} {_fmt(m.brier_episode):>8} "
             f"{_fmt(m.logloss, 3):>7} {_fmt(m.murphy_reliability):>7} {m.hits:>5} "
-            f"{m.false_alarms:>5} {_fmt(m.coverage, 3):>6} {_fmt(m.median_lead, 0):>6}"
+            f"{m.false_alarms:>5} {_fmt(m.alarm_precision, 2):>5} {_fmt(m.coverage, 3):>6} "
+            f"{_fmt(m.median_lead, 0):>6}"
         )
     return metrics
 
@@ -87,12 +90,19 @@ def reliability(m: Metrics) -> None:
     )
 
 
-def _replay(absences, tz: tzinfo | None, args: argparse.Namespace) -> list[EpisodeResult]:
+def _replay(
+    absences, tz: tzinfo | None, args: argparse.Namespace, trip_hours: float = DEFAULT_TRIP_HOURS
+) -> list[EpisodeResult]:
     predictors = baseline_predictors(
-        legacy_prior, tz=tz, horizon_min=args.horizon, step_min=args.step
+        legacy_prior, tz=tz, horizon_min=args.horizon, step_min=args.step, trip_hours=trip_hours
     )
     return replay(
-        absences, predictors, warmup=args.warmup, step_min=args.step, horizon_min=args.horizon
+        absences,
+        predictors,
+        warmup=args.warmup,
+        step_min=args.step,
+        horizon_min=args.horizon,
+        trip_hours=trip_hours,
     )
 
 
@@ -121,10 +131,11 @@ def run_scenarios(args: argparse.Namespace) -> list[EpisodeResult]:
 
 def run_storage(args: argparse.Namespace) -> list[EpisodeResult]:
     tz = args.tzinfo
-    print(f"timezone: {tz}")
+    trip_hours = DEFAULT_TRIP_HOURS if args.trip_hours is None else args.trip_hours
+    print(f"timezone: {tz}, trip_hours: {trip_hours:g}")
     pooled: list[EpisodeResult] = []
     for person, absences in load_storage(args.storage).items():
-        results = _replay(absences, tz, args)
+        results = _replay(absences, tz, args, trip_hours)
         if not any(r.scored for r in results):
             print(f"\n== {person}: {len(absences)} absences, not enough after the warm-up")
             continue
@@ -143,6 +154,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     src.add_argument("--storage", type=Path, help="storage export (JSON)")
     parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
     parser.add_argument("--tz", help="IANA timezone of the storage data (default: local)")
+    parser.add_argument(
+        "--trip-hours",
+        type=float,
+        help=f"storage: absences longer than this are trips (default {DEFAULT_TRIP_HOURS:g})",
+    )
     parser.add_argument("--warmup", type=int, default=DEFAULT_WARMUP)
     parser.add_argument("--step", type=float, default=DEFAULT_STEP_MIN)
     parser.add_argument("--horizon", type=float, default=DEFAULT_HORIZON_MIN)
@@ -163,6 +179,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.jobs = os.cpu_count() or 1
 
     started = time.monotonic()
+    if args.scenario:
+        ignored = [
+            flag
+            for flag, v in (("--tz", args.tz), ("--trip-hours", args.trip_hours))
+            if v is not None
+        ]
+        if ignored:
+            print(
+                f"warning: {', '.join(ignored)} ignored with --scenario "
+                "(scenarios carry their own timezone and the default trip threshold)",
+                file=sys.stderr,
+            )
     if args.storage:
         try:
             args.tzinfo = resolve_timezone(args.tz)

@@ -115,11 +115,22 @@ def replay(
             outcomes.append(minutes_between(t, ep.returned_at) <= horizon_min)
             t += step
         preds = {
-            name: tuple(float(fn(history, ep.left_at, now)) for now in times)
+            name: tuple(_checked(name, fn(history, ep.left_at, now), now) for now in times)
             for name, fn in predictors.items()
         }
         results.append(EpisodeResult(ep, scored, tuple(times), tuple(outcomes), preds))
     return results
+
+
+def _checked(name: str, value: Any, now: datetime) -> float:
+    """``value`` as a probability; ValueError unless it is a finite float in [0, 1]."""
+    try:
+        p = float(value)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"predictor {name!r} returned {value!r} at {now.isoformat()}") from err
+    if not (math.isfinite(p) and 0.0 <= p <= 1.0):
+        raise ValueError(f"predictor {name!r} returned {p!r} at {now.isoformat()}, not in [0, 1]")
+    return p
 
 
 def observed_absences(timeline: Any, config: ModelConfig) -> list[Episode]:
@@ -157,6 +168,7 @@ class Metrics:
     false_alarms: int  # runs of p >= threshold with no return within their horizon
     coverage: float  # hits / scored absences
     median_lead: float | None  # minutes from the start of the hitting alarm to the return
+    alarm_precision: float | None  # share of entries with p >= threshold whose outcome is 1
     reliability: tuple[ReliabilityBin, ...]
     murphy_reliability: float  # reliability term of the Murphy decomposition
 
@@ -264,6 +276,7 @@ def summarize(
         ep_brier.append(sum((p - y) ** 2 for p, y in ep_pairs) / len(ep_pairs))
         ep_logloss.append(sum(_logloss(p, y) for p, y in ep_pairs) / len(ep_pairs))
     n = len(pairs)
+    alarm_outcomes = [y for p, y in pairs if p >= threshold]
     table = reliability_table(pairs)
     murphy = (
         sum(
@@ -287,6 +300,7 @@ def summarize(
         false_alarms=false_alarms,
         coverage=hits / n_eps if n_eps else math.nan,
         median_lead=_median(leads),
+        alarm_precision=sum(alarm_outcomes) / len(alarm_outcomes) if alarm_outcomes else None,
         reliability=table,
         murphy_reliability=murphy,
     )
@@ -310,7 +324,9 @@ class _HistoryCache:
     """Remembers what a predictor derived from the last history it was given.
 
     Keyed on the identity of the (immutable) history sequence plus ``extra`` values:
-    ``replay`` hands the same tuple to every step of one absence.
+    ``replay`` hands the same tuple to every step of one absence. The empty history
+    ``()`` is a shared singleton, so a cached value that depends on the absence must
+    also key on ``left_at`` (pass it in ``extra``).
     """
 
     def __init__(self, build: Callable[..., Any]) -> None:

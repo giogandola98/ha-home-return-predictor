@@ -347,3 +347,32 @@ def test_resolve_timezone_sources(monkeypatch: pytest.MonkeyPatch) -> None:
         resolve_timezone("Not/AZone", environ={})
     monkeypatch.setattr(evaluation, "_localtime_zone_name", lambda: "America/New_York")
     assert str(resolve_timezone(None, environ={})) == "America/New_York"
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -0.01, 1.01])
+def test_replay_rejects_probabilities_outside_the_unit_interval(bad: float) -> None:
+    with pytest.raises(ValueError, match=r"'bad'.*2026-01-2"):
+        replay(_daily(16), {"ok": lambda h, left, now: 0.5, "bad": lambda h, left, now: bad})
+
+
+def test_alarm_precision() -> None:
+    ep = _daily(1)[0]
+    times = tuple(ep.left_at + timedelta(minutes=10 * k) for k in range(1, 5))
+    res = EpisodeResult(
+        ep, True, times, (False, False, True, True), {"x": (0.7, 0.1, 0.9, 0.6), "low": (0.0,) * 4}
+    )
+    assert summarize([res], "x", 0.6).alarm_precision == pytest.approx(2 / 3)
+    assert summarize([res], "low", 0.6).alarm_precision is None
+    results = replay(_daily(25), {"one": lambda h, left, now: 1.0}, warmup=15)
+    m = summarize(results, "one", 0.6)
+    positives = sum(sum(r.outcomes) for r in results if r.scored)
+    assert m.alarm_precision == pytest.approx(positives / m.n_entries)
+
+
+def test_evaluate_script_trip_hours_and_scenario_warnings(tmp_path: Path) -> None:
+    st = _run("--storage", str(_storage(tmp_path)), "--tz", "Europe/Rome", "--trip-hours", "100")
+    assert st.returncode == 0, st.stderr
+    assert "trip_hours: 100" in st.stdout
+    sc = _run("--scenario", "sparse", "--seeds", "1", "--tz", "UTC", "--trip-hours", "48")
+    assert sc.returncode == 0, sc.stderr
+    assert "--tz" in sc.stderr and "--trip-hours" in sc.stderr and "ignored" in sc.stderr
