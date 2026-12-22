@@ -16,8 +16,10 @@ from hrp_core.migrate import (
     SCHEMA_V3,
     day_type,
     legacy_model_dict,
+    legacy_state,
     migrate_document,
     migrate_person,
+    person_block,
     sync_episode_columns,
 )
 from hrp_core.types import Episode
@@ -288,3 +290,34 @@ def test_sync_keeps_excluded_episodes() -> None:
     )
     cols = sync_episode_columns(stored, model.to_dict(), TZ)
     assert cols["k"] == "ex" and cols["ok"] == "-e"
+
+
+def test_sync_drops_the_blip_fragment_when_the_model_is_otherwise_empty_and_restarts() -> None:
+    """Review repro: a fragment saved before the blip must not come back after a restart."""
+    config = ModelConfig(timezone=TZ)
+    model = KernelBayesReturnModel(config)
+    left = datetime(2026, 3, 2, 8, tzinfo=UTC)
+    model.observe_transition(PresenceTransition(left, False))
+    model.observe_transition(PresenceTransition(left + timedelta(hours=3), True))
+    cols = sync_episode_columns(EpisodeStore().to_columns(), model.to_dict(), TZ)
+    model.observe_transition(PresenceTransition(left + timedelta(hours=3, minutes=2), False))
+    snap = model.to_dict()
+    cols = sync_episode_columns(cols, snap, TZ)
+    assert cols["l"] == []  # the absence is open again: no closed episode for it
+    # restart
+    person = person_block(
+        mode="auto",
+        is_home=False,
+        left_at=int(left.timestamp()),
+        event_left_at=None,
+        bootstrapped=True,
+        episodes=cols,
+        legacy=legacy_state(snap),
+    )
+    restarted = KernelBayesReturnModel.from_dict(legacy_model_dict(person, TZ), config)
+    assert restarted.episodes() == []
+    assert restarted.away_since == left
+    restarted.observe_transition(PresenceTransition(left + timedelta(hours=5), True))
+    cols = sync_episode_columns(cols, restarted.to_dict(), TZ)
+    assert cols["l"] == [int(left.timestamp())]
+    assert cols["r"] == [int((left + timedelta(hours=5)).timestamp())]

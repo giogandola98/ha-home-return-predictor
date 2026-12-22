@@ -314,24 +314,39 @@ def sync_episode_columns(
     from their oldest departure on, and the stored episodes before it (pruned
     by the model, or older than its window) are kept. Stored episodes matching a
     model episode keep their day type and source; new ones get source ``l``.
-    Excluded (``x``) episodes are always kept. A reset clears the columns in the
-    coordinator. Returns normalised columns (sorted, capped). TODO(Task 9): remove.
+    Excluded (``x``) episodes are always kept; a stored row departing at the
+    snapshot's open absence (``away_since``) is dropped. A reset clears the columns
+    in the coordinator. Returns normalised columns (sorted, capped). TODO(Task 9): remove.
     """
     try:
         old = EpisodeStore.from_columns(columns).to_columns()
     except ValueError:
         old = EpisodeStore().to_columns()
     fresh, _bad = _model_episodes(snapshot, tz, "l")
-    if not fresh:
-        return old
+    # An absence in progress is never a closed episode: a row starting at it is the
+    # fragment of a home blip saved before the blip departure. Drop it even when
+    # the model holds no other episode (it would come back after a restart).
+    open_start: int | None = None
+    if snapshot.get("is_home") is False:
+        try:
+            away = _parse_iso(snapshot.get("away_since"))
+        except ValueError:
+            away = None
+        open_start = int(away.timestamp()) if away is not None else None
     n = len(old["l"])
     orig = old.get("ok", "-" * n)
     rows = list(zip(old["l"], old["r"], old["k"], old["dt"], old["src"], orig, strict=True))
+    rows = [row for row in rows if row[2] == "x" or row[0] != open_start]
+    if not fresh and len(rows) == n:
+        return old
     tol = int(MERGE_TOLERANCE.total_seconds())
-    cutoff = min(int(e.left_at.timestamp()) for e in fresh)
+    if fresh:
+        cutoff = min(int(e.left_at.timestamp()) for e in fresh) - tol
+    else:
+        cutoff = max((row[0] for row in rows), default=0) + 1  # keep every stored row
     known = {(row[0], row[1], row[2]): (row[3], row[4]) for row in rows if row[2] != "x"}
     excluded = sorted(row[0] for row in rows if row[2] == "x")
-    out = [row for row in rows if row[2] == "x" or row[0] < cutoff - tol]
+    out = [row for row in rows if row[2] == "x" or row[0] < cutoff]
     for ep in fresh:
         left, ret = int(ep.left_at.timestamp()), int(ep.returned_at.timestamp())
         i = bisect_left(excluded, left - tol)

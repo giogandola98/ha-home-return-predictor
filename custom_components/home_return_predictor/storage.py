@@ -20,7 +20,8 @@ Major version 1 (schema 1, v0.4: ``persons.<id>.model`` = the v0.4 model dict) i
 migrated by ``hrp_core.migrate``. Before migrating, the original file is copied
 once to ``<store file>.v1.bak``: to roll back to v0.4, stop Home Assistant,
 replace the store file with that backup and reinstall v0.4 (v0.4 refuses to load
-a major-2 store).
+a major-2 store). A later upgrade keeps the first backup and never overwrites
+it, so copy it away before rolling back a second time.
 """
 
 from __future__ import annotations
@@ -82,9 +83,17 @@ class HRPStore(Store[StoredData]):
             return old_data
         # 1 -> 2: schema 1 (v0.4) -> schema v3. Back up first; a failed backup
         # must not leave the integration without its data.
+        backup = self.path + BACKUP_SUFFIX
         try:
             if await self.hass.async_add_executor_job(_write_backup, self.path):
-                _LOGGER.info("Backed up %s to %s%s", self.key, self.path, BACKUP_SUFFIX)
+                _LOGGER.info("Backed up %s to %s", self.key, backup)
+            else:
+                _LOGGER.warning(
+                    "Backup %s already exists (from an earlier upgrade); kept it and did "
+                    "not back up the current %s",
+                    backup,
+                    self.key,
+                )
         except OSError as err:
             _LOGGER.warning(
                 "Could not back up %s before migrating it to schema v3: %s", self.path, err

@@ -151,13 +151,18 @@ async def test_v1_store_migrates_with_backup_and_absence_in_progress_closes_once
 
 
 async def test_existing_backup_is_not_overwritten(
-    hass: HomeAssistant, v1_on_disk: Path, hass_storage: dict[str, Any]
+    hass: HomeAssistant,
+    v1_on_disk: Path,
+    hass_storage: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     backup = v1_on_disk.with_name(v1_on_disk.name + ".v1.bak")
     backup.write_bytes(b"earlier backup")
     hass.states.async_set(A, "home", person_attrs("A"))
-    await _setup(hass)
+    with caplog.at_level(logging.WARNING):
+        await _setup(hass)
     assert backup.read_bytes() == b"earlier backup"
+    assert f"Backup {backup} already exists" in caplog.text
     assert hass_storage[KEY]["version"] == 2
 
 
