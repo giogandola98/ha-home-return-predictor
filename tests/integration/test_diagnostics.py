@@ -20,19 +20,15 @@ async def test_diagnostics(hass: HomeAssistant, loaded_entry: MockConfigEntry) -
     assert set(data["persons"]) == {ALICE, BOB}
     alice = data["persons"][ALICE]
     assert alice["mode"] == "auto"
-    assert alice["episodes"] == 0
+    assert alice["episodes"] == {"e": 0, "t": 0, "x": 0}
     assert alice["maturity"]["maturity"] >= 0
+    assert alice["maturity"]["scored_absences"] == 0
     assert alice["last_prediction"]["is_home"] is True
-    assert isinstance(alice["prediction_log"], list)
+    assert alice["score_records"] == [] and alice["open_landmarks"] == 0
+    assert "prediction_log" not in alice  # the v0.4 log is gone (0.5.0)
+    assert set(alice["gps_calibration"]) == {"counts", "pending"}
     assert data["house"]["occupied"] is True
     assert alice["last_prediction"]["reason"]["latitude"] == "**REDACTED**"
     assert alice["active_model"] == "kernel_bayes"
-    assert alice["maturity"]["active_model"] == "kernel_bayes"
-    assert "candidate_brier" in alice["maturity"]
-    assert data["challenger"] == {
-        "requested": False,
-        "enabled": False,
-        "numpy_available": data["challenger"]["numpy_available"],
-        "sklearn_available": data["challenger"]["numpy_available"],
-        "training": [],
-    }
+    assert data["storage_schema"] == 3
+    assert "challenger" not in data

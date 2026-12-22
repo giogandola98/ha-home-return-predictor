@@ -89,7 +89,9 @@ async def test_house_arrival_sensors(
     assert attrs["source"] in ("habit", "gps")
     assert set(attrs["persons"]) == {ALICE, BOB}
     assert attrs["persons"][ALICE]["q50"] < attrs["persons"][BOB]["q50"]
-    assert attrs["mode"] == "learning" and attrs["advisory"] is True
+    # 0.5.0: maturity is scored on the stored episodes, so 40 regular days of history
+    # are enough to go live (the v0.4 log-based maturity started at 0: learning).
+    assert attrs["mode"] == "live" and attrs["advisory"] is False
 
     absence = hass.states.get(ABSENCE)
     assert 4.0 < float(absence.state) < 6.0  # median remaining empty time (hours)

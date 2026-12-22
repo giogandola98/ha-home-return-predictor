@@ -1,4 +1,4 @@
-"""Model lifecycle: purity, persistence, logging, at-home behaviour."""
+"""Engine lifecycle: purity, persistence, GPS observations, at-home behaviour."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from model_helpers import CONFIG, approach_fixes, away_input, local, next_weekda
 from hrp_core import (
     KernelBayesReturnModel,
     ModelInput,
+    PersonModel,
     PresenceTransition,
     ReturnModel,
     create_model,
@@ -38,13 +39,16 @@ def online_model() -> KernelBayesReturnModel:
         left_at=last,
         fixes=approach_fixes(last + timedelta(minutes=20), 3000, -40),
     )
-    model.log_prediction(inp, model.predict(inp))
+    model.observe_gps(inp, model.predict(inp))
     return model
 
 
 def test_factory_and_contract() -> None:
     model = create_model(CONFIG)
-    assert isinstance(model, ReturnModel) and isinstance(model, KernelBayesReturnModel)
+    assert isinstance(model, PersonModel)
+    assert isinstance(model.engine, ReturnModel) and isinstance(
+        model.engine, KernelBayesReturnModel
+    )
 
 
 def _inputs() -> list[ModelInput]:
@@ -64,8 +68,7 @@ def test_json_round_trip_gives_identical_predictions(online_model: KernelBayesRe
     assert json.dumps(restored.to_dict()) == payload
     for inp in _inputs():
         assert restored.predict(inp) == online_model.predict(inp)
-    now = local(next_weekday(DEFAULT_START + timedelta(days=50), 2), 0)
-    assert restored.maturity(now) == online_model.maturity(now)
+    assert restored._calib_pending == online_model._calib_pending
 
 
 def test_from_empty_dict() -> None:
@@ -86,29 +89,26 @@ def test_at_home_prediction() -> None:
     assert pred.probability == 1.0 and pred.prior_probability is None and pred.eta is None
     assert pred.is_home
     assert (
-        model.log_prediction(
+        model.observe_gps(
             ModelInput(now=local(DEFAULT_START, 600), is_home=True, left_at=None), pred
         )
         is False
     )
 
 
-def test_log_rate_limit_and_resolution() -> None:
+def test_gps_observation_once_per_class_and_resolution() -> None:
     model = KernelBayesReturnModel(CONFIG)
     day = DEFAULT_START
     model.observe_transition(PresenceTransition(local(day, 480), False))
-    logged = []
-    for minute in (490, 495, 499, 500, 505, 512, 520):
-        inp = away_input(day, 480, minute)
-        logged.append(model.log_prediction(inp, model.predict(inp)))
-    assert logged == [True, False, False, True, False, True, False]
-    assert model.resolve(local(day, 560), False) == 0  # horizons not elapsed yet
+    queued = []
+    for minute in (490, 495, 499, 500):
+        inp = away_input(day, 480, minute, approach_fixes(local(day, minute), 30_000, 0.0))
+        queued.append(model.observe_gps(inp, model.predict(inp)))
+    assert queued == [True, False, False, False]  # "still" counts once per absence
+    assert model.resolve(local(day, 560), False) == 0  # horizon not elapsed yet
+    before = model.calibrator.to_dict()
     assert model.resolve(local(day, 585), False) == 1  # 490 + 90 elapsed -> no return
-    model.observe_transition(PresenceTransition(local(day, 595), True))
-    model.resolve(local(day, 600), True)  # arrival scored once the stay is confirmed
-    report = model.maturity(local(day, 600))
-    assert report.resolved_predictions == 3 and report.episodes == 1
-    assert report.maturity == 0.0  # fewer than 30 resolved predictions
+    assert model.calibrator.to_dict() != before and model._calib_pending == []
 
 
 def test_reason_keys(online_model: KernelBayesReturnModel) -> None:

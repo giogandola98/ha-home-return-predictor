@@ -555,7 +555,7 @@ def replay_online(
                 fixes=timeline.recent_fixes(t, lookback, ab.left_at),
             )
             pred = model.predict(inp)
-            logged = model.log_prediction(inp, pred)
+            logged = model.observe_gps(inp, pred)
             model.resolve(t, False)
             truth = (ab.returned_at - t).total_seconds() / 60.0 <= horizon_minutes
             yield StepRecord(t, pred, truth, logged)

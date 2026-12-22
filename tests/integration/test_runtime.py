@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import threading
 from collections.abc import Generator
@@ -38,7 +39,7 @@ from custom_components.home_return_predictor.history import (
     _load_history_chunked,
     states_to_history,
 )
-from custom_components.home_return_predictor.hrp_core import KernelBayesReturnModel
+from custom_components.home_return_predictor.hrp_core import PersonModel
 from custom_components.home_return_predictor.hrp_core.base import (
     ModelConfig,
     Prediction,
@@ -89,13 +90,13 @@ async def test_model_calls_run_in_executor(
 ) -> None:
     """Live observe_transition runs in a worker thread, not in the event loop."""
     threads: list[bool] = []
-    original = KernelBayesReturnModel.observe_transition
+    original = PersonModel.observe_transition
 
-    def _observe(self: KernelBayesReturnModel, *args: Any, **kwargs: Any) -> Any:
+    def _observe(self: PersonModel, *args: Any, **kwargs: Any) -> Any:
         threads.append(threading.current_thread() is threading.main_thread())
         return original(self, *args, **kwargs)
 
-    with patch.object(KernelBayesReturnModel, "observe_transition", _observe):
+    with patch.object(PersonModel, "observe_transition", _observe):
         assert await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
         coordinator = config_entry.runtime_data
@@ -120,13 +121,13 @@ async def test_setup_catch_up_observed_in_executor(
     }
     hass.states.async_set(ALICE, "not_home", person_attrs("Alice", _offset(5_000)))
     calls: list[bool] = []
-    original = KernelBayesReturnModel.observe_transition
+    original = PersonModel.observe_transition
 
-    def _observe(self: KernelBayesReturnModel, *args: Any, **kwargs: Any) -> Any:
+    def _observe(self: PersonModel, *args: Any, **kwargs: Any) -> Any:
         calls.append(threading.current_thread() is threading.main_thread())
         return original(self, *args, **kwargs)
 
-    with patch.object(KernelBayesReturnModel, "observe_transition", _observe):
+    with patch.object(PersonModel, "observe_transition", _observe):
         assert await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
     assert calls == [False]
@@ -258,7 +259,7 @@ async def test_return_event_not_refired_after_restart(
     assert await hass.config_entries.async_reload(loaded_entry.entry_id)
     await hass.async_block_till_done()
     stored = hass_storage[f"{DOMAIN}.{loaded_entry.entry_id}"]["data"]["persons"][BOB]
-    assert stored["event_left_at"] == left_at.isoformat()
+    assert stored["presence"]["event_left_at"] == left_at.timestamp()
     coordinator = loaded_entry.runtime_data
     assert coordinator.persons[BOB].event_left_at == left_at
     await coordinator.async_refresh()
@@ -307,14 +308,14 @@ async def test_unload_awaits_pending_observation(
     key = f"{DOMAIN}.{loaded_entry.entry_id}"
     started = threading.Event()
     release = threading.Event()
-    original = KernelBayesReturnModel.observe_transition
+    original = PersonModel.observe_transition
 
-    def _observe(self: KernelBayesReturnModel, *args: Any, **kwargs: Any) -> Any:
+    def _observe(self: PersonModel, *args: Any, **kwargs: Any) -> Any:
         started.set()
         release.wait(5)
         return original(self, *args, **kwargs)
 
-    with patch.object(KernelBayesReturnModel, "observe_transition", _observe):
+    with patch.object(PersonModel, "observe_transition", _observe):
         # No coordinates: no fix-triggered refresh, only the observation.
         hass.states.async_set(ALICE, "not_home", {"friendly_name": "Alice"})
         for _ in range(200):
@@ -336,8 +337,9 @@ async def test_unload_awaits_pending_observation(
             await hass.async_block_till_done()
         update.assert_not_called()  # no refresh (and no later save) after the final save
         schedule_save.assert_not_called()
-    model = hass_storage[key]["data"]["persons"][ALICE]["model"]
-    assert model["is_home"] is False and model["away_since"] is not None
+    person = hass_storage[key]["data"]["persons"][ALICE]
+    assert "legacy" not in person
+    assert person["absence"]["is_home"] is False and person["absence"]["since"] is not None
 
 
 # --------------------------------------------------------------------------- H5 / H6
@@ -393,7 +395,7 @@ async def test_unknown_person_excluded(
     """A person never seen with a known state is neither home nor away."""
     hass.states.async_set(BOB, "unknown", {"friendly_name": "Bob"})
     hass.states.async_set(ALICE, "not_home", person_attrs("Alice", _offset(5_000)))
-    with patch.object(KernelBayesReturnModel, "log_prediction", autospec=True) as log:
+    with patch.object(PersonModel, "observe_gps", autospec=True) as log:
         log.return_value = False
         assert await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
@@ -620,7 +622,7 @@ async def test_home_blip_continues_absence(
     await _leave(hass, ALICE, "Alice")
     runtime = coordinator.persons[ALICE]
     assert runtime.left_at == left_at
-    assert await coordinator.async_episode_count(ALICE) == 0
+    assert (await coordinator.async_episode_counts(ALICE))["e"] == 0
     await coordinator.async_refresh()
     reason = coordinator.data.persons[ALICE].prediction.reason
     assert reason["minutes_away"] == pytest.approx(182, abs=1)
@@ -674,7 +676,19 @@ async def test_removed_person_keeps_stored_model(
     key = f"{DOMAIN}.{loaded_entry.entry_id}"
     assert await hass.config_entries.async_unload(loaded_entry.entry_id)
     await hass.async_block_till_done()
-    carol = {"model": {"episodes": []}, "mode": "live", "is_home": True, "bootstrapped": True}
+    carol = {
+        "mode": "live",
+        "presence": {"is_home": True, "left_at": None, "event_left_at": None},
+        "bootstrapped": True,
+        "episodes": {
+            "v": 1,
+            "l": [1_800_000_000],
+            "r": [1_800_003_600],
+            "k": "e",
+            "dt": "w",
+            "src": "m",
+        },
+    }
     hass_storage[key]["data"]["persons"]["person.carol"] = carol
     assert await hass.config_entries.async_setup(loaded_entry.entry_id)
     await hass.async_block_till_done()
@@ -686,24 +700,127 @@ async def test_removed_person_keeps_stored_model(
     assert set(persons) == {ALICE, BOB, "person.carol"}
 
 
-async def test_horizon_change_refreshes_stored_snapshot(
+async def test_horizon_change_keeps_scored_absences(
     hass: HomeAssistant,
     setup_home: None,
     config_entry: MockConfigEntry,
     hass_storage: dict[str, Any],
 ) -> None:
-    """A snapshot learnt with another horizon is rewritten with the configured one."""
-    old = KernelBayesReturnModel(ModelConfig(horizon_minutes=60.0)).to_dict()
-    hass_storage[f"{DOMAIN}.{config_entry.entry_id}"] = {
-        "version": 1,
+    """Scores learnt with another horizon are replayed for the configured one, not reset."""
+    model = PersonModel(ModelConfig(horizon_minutes=60.0, timezone=dt_util.get_default_time_zone()))
+    now = dt_util.utcnow()
+    transitions = []
+    for day in range(40, 0, -1):
+        left = now - timedelta(days=day, hours=2)
+        transitions += [
+            PresenceTransition(left, False),
+            PresenceTransition(left + timedelta(hours=8), True),
+        ]
+    model.load_history(transitions)
+    assert model.to_dict()["scores"]["h"] == 60.0 and model.records()
+    block = {
+        "mode": "auto",
+        "presence": {"is_home": True, "left_at": None, "event_left_at": None},
+        "bootstrapped": True,
+        **model.to_dict(),
+    }
+    key = f"{DOMAIN}.{config_entry.entry_id}"
+    hass_storage[key] = {
+        "version": 2,
         "minor_version": 1,
-        "key": f"{DOMAIN}.{config_entry.entry_id}",
-        "data": {
-            "schema": 1,
-            "persons": {ALICE: {"model": old, "is_home": True, "bootstrapped": True}},
-        },
+        "key": key,
+        "data": {"schema": 3, "persons": {ALICE: block}},
     }
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
-    snapshot = config_entry.runtime_data.persons[ALICE].snapshot
-    assert snapshot["horizon_minutes"] == 90.0
+    runtime = config_entry.runtime_data.persons[ALICE]
+    assert runtime.snapshot["scores"]["h"] == 90.0
+    assert runtime.snapshot["scores"]["i"]
+    attrs = hass.states.get("sensor.alice_model_maturity").attributes
+    assert attrs["scored_absences"] > 0
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass_storage[key]["data"]["persons"][ALICE]["scores"]["h"] == 90.0
+
+
+async def test_restart_mid_absence_gives_one_episode_with_landmarks_of_both_halves(
+    hass: HomeAssistant,
+    setup_home: None,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Unload and set up again between departure and arrival: one episode, one record
+    whose served bytes hold the landmarks sampled before and after the restart."""
+    from custom_components.home_return_predictor.hrp_core.model import MISSING
+
+    async def _minutes(n: int) -> None:
+        # Explicit refreshes: the timer-driven cadence of the test harness jitters.
+        for _ in range(n // 2):
+            freezer.tick(timedelta(minutes=2))
+            async_fire_time_changed(hass, dt_util.utcnow())
+            await hass.async_block_till_done()
+            await config_entry.runtime_data.async_refresh()
+
+    freezer.move_to("2026-03-02 08:00:00+00:00")
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    await _leave(hass, ALICE, "Alice")
+    left = config_entry.runtime_data.persons[ALICE].model.away_since
+    await _minutes(62)  # landmarks 1-6
+    before = config_entry.runtime_data.persons[ALICE].model.open_buffer()
+    assert len(before) == 6 and MISSING not in before
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    freezer.tick(timedelta(minutes=30))  # HA down: landmarks 7 and 8 are never sampled
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    model = config_entry.runtime_data.persons[ALICE].model
+    assert model.away_since == left  # the same absence goes on
+    assert model.open_buffer()[: len(before)] == before  # restored from the store
+    await _minutes(60)
+    after = model.open_buffer()
+    assert after[: len(before)] == before
+    gap = [i for i, b in enumerate(after) if b == MISSING]
+    assert gap == [6, 7] and len(after) == 15  # landmarks 7-8 missed while down
+
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    await _minutes(10)  # the stay is confirmed: the absence closes
+    await config_entry.runtime_data.async_refresh()
+    assert model.episode_counts() == {"e": 1, "t": 0, "x": 0}
+    episode = model.store.all()[0]
+    assert episode.left_at == left and episode.source == "l"
+    (record,) = model.records()
+    assert record.index == int(left.timestamp())
+    served = record.served
+    assert served is not None and len(served) == record.n >= len(after)
+    for i, byte in enumerate(after):
+        # live landmarks from both halves; the gap takes the habit replay
+        assert served[i] == (record.habit[i] if byte == MISSING else byte)
+
+
+async def test_cancelled_model_job_keeps_the_lock_until_the_job_finished(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    import asyncio
+    import threading
+
+    coordinator = loaded_entry.runtime_data
+    runtime = coordinator.persons[ALICE]
+    started, release = threading.Event(), threading.Event()
+
+    def job() -> str:
+        started.set()
+        release.wait(5)
+        return "done"
+
+    task = hass.async_create_task(coordinator._async_model_job(runtime, job))
+    await hass.async_add_executor_job(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert runtime.lock.locked()  # the job still runs in its thread
+    release.set()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert task.cancelled() and not runtime.lock.locked()

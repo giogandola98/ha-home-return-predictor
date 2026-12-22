@@ -90,8 +90,8 @@ For each person the model combines two sources of information.
    known). Each class has a **self-calibrating likelihood ratio**: it learns how much
    "approaching" (or "parked near home") really means "returning" for that person
    (someone who often passes near home without coming in lowers the weight of that
-   signal). Upgrading from 0.3.x restarts the calibration from the defaults; the
-   `retrain` service re-warms it from the recorder positions.
+   signal). Upgrading to 0.5.0 restarts the calibration from the defaults and
+   re-learns it by itself from the recorder positions on the first start.
 3. **Fusion.** `logit(P) = logit(prior) + log(LR)`, clamped between 1% and 99%. No
    hand-written rules per type of person: clear habits dominate, fuzzy habits leave
    more room for GPS.
@@ -111,17 +111,40 @@ These are two different numbers and should be read together.
 | **Probability** | "How likely is it that they return within 90 minutes, right now?" | `sensor.<p>_return_probability` |
 | **Maturity** | "How far can I trust these probabilities, in general?" | `sensor.<p>_model_maturity` |
 
-Maturity grows with:
+Since 0.5.0 maturity is measured on the **stored absences themselves**, not on a log of
+the predictions the model happened to make while Home Assistant was running:
 
-- **amount of data**: number of absences (recency-weighted);
-- **demonstrated skill on returns**: the model logs its own predictions and later
-  compares them with what actually happened, **per return**: the share of real
-  returns that the signal `p ≥ 0.5` caught within the horizon before the arrival
-  (`return_recall`), minus half the false-alarm runs per return
-  (`false_alarms_per_return`); full skill at 0.8, defined after 5 returns. The
-  **Brier score** and its *skill score* against a duration-only baseline are still
-  reported as attributes but no longer drive the maturity: with one log entry every
-  10 minutes, a few long absences used to dominate it (maturity stuck around 20%).
+- every absence that ends is **replayed**: the habit model, given only the absences
+  that had ended before it started, predicts the return every 10 minutes after the
+  departure (the *landmarks*); the probabilities actually shown live are kept next to
+  it, and fill the score where they exist;
+- the signal is "on" from the first landmark with `p ≥` return threshold (default
+  60%) until `p` drops below the threshold minus 5 points. The absence is a **hit** if
+  an "on" run reaches into the horizon before the arrival. **Every** "on" run that ends
+  before that window counts as **one false alarm**, and a hit whose run started at
+  least two horizons before the arrival (`returning` on for hours too early) costs one
+  more false alarm (at most one such charge per absence);
+- **maturity** = the 20th percentile of Beta(1 + hits, 3 + false alarms) over the
+  **last 60 scorable absences** (routine absences that ended; trips and excluded
+  absences do not count). It is a cautious lower bound: 10 clean returns give
+  0.70, 30 give 0.88, 60 give 0.93 (0.92 with one false alarm), and one more absence
+  moves it by a few points at most.
+
+Nothing is counted twice and gaps do not hurt: a holiday, a week ill at home or a
+tracker outage leaves maturity unchanged (no absences, nothing to score), and a restart
+of Home Assistant in the middle of an absence keeps that single absence.
+
+Attributes of `sensor.<p>_model_maturity` (the state is maturity × 100):
+
+| Attribute | Meaning |
+|---|---|
+| `scored_absences`, `hits`, `false_alarms` | The window the maturity is computed on |
+| `coverage` | `hits / scored_absences` (v0.4 name `return_recall` kept, same value) |
+| `observed_days` | Local days with at least one routine departure (whole history) |
+| `median_lead_minutes` | Median time between the signal coming on and the arrival, over the hits |
+| `brier_skill` | Brier skill of the habit model against a duration-only baseline, per landmark (also as `brier_skill_score`; `brier_score`, `baseline_brier_score` are the two Brier scores) |
+| `episodes` | Routine absences stored |
+| `effective_episodes`, `resolved_predictions`, `false_alarms_per_return` | v0.4 names, kept: scored absences, scored landmarks, false alarms per hit |
 
 A 90% probability with 20% maturity is a guess; with 85% maturity it is a prediction
 you can act on.
@@ -136,7 +159,7 @@ Each person has a `select.<p>_mode`:
 |---|---|
 | `learning` | Everything is computed and published (including `returning`), but with attribute `advisory: true`. Meant for observing without acting. |
 | `live` | Fully operational predictions, `advisory: false`. |
-| `auto` (default) | Switches to live when maturity exceeds the threshold (default 70%) and back to learning if it drops below threshold − 10 points (**hysteresis**: no flip-flopping). Since the return-based maturity (state v2) it may reach live sooner than before: choose `learning` explicitly if you prefer to keep observing. |
+| `auto` (default) | Switches to live when maturity exceeds the threshold (default 70%) and back to learning if it drops below threshold − 10 points (**hysteresis**: no flip-flopping). Since 0.5.0 maturity is scored on the stored absences, so after an upgrade it may differ from before (see [the release notes](docs/release-0.5.0.md)): choose `learning` explicitly if you prefer to keep observing. |
 
 The house sensors have `mode: live` only if every away person (they all feed
 `away_probability`, `candidates` and the next ETA) is live; with nobody away, if at
@@ -180,6 +203,12 @@ Copy `custom_components/home_return_predictor/` to
 Requirements: Home Assistant 2026.1 or later, `recorder` enabled, `person` entities
 with trackers (ideally the Companion app with GPS).
 
+**Upgrading from 0.4.x to 0.5.0**: the store is migrated on the first start and the
+original file is kept as `<config>/.storage/home_return_predictor.<entry id>.v1.bak`
+(`.v1.bak.2`, … on later upgrades). Maturity is recomputed from the stored absences
+and may differ from before. See the
+[0.5.0 release notes](docs/release-0.5.0.md) for what changes and how to roll back.
+
 ---
 
 ## Configuration and options
@@ -212,7 +241,7 @@ For each person `<p>`:
 | `binary_sensor.<p>_returning` | binary | On when the probability exceeds the threshold. Attributes: `probability`, `eta`, `mode`, `advisory`, `reason`, `active_model` |
 | `sensor.<p>_return_probability` | % | Probability of returning within the horizon (100 when at home) |
 | `sensor.<p>_return_eta` | timestamp | Estimated ETA (published while the person is away) |
-| `sensor.<p>_model_maturity` | % | Maturity. Attributes: `episodes`, `return_recall`, `false_alarms_per_return`, `brier_score`, `baseline_brier_score`, `brier_skill_score`, `active_model`, `candidate_brier`, `challenger_enabled`, `numpy_available` (`sklearn_available`: deprecated alias) |
+| `sensor.<p>_model_maturity` | % | Maturity (see [Probability and maturity](#probability-and-maturity)). Attributes: `coverage`, `hits`, `false_alarms`, `scored_absences`, `observed_days`, `median_lead_minutes`, `brier_skill`, `episodes`, `active_model`, `selected_mode`, `effective_mode` and the v0.4 names `return_recall`, `false_alarms_per_return`, `effective_episodes`, `resolved_predictions`, `brier_score`, `baseline_brier_score`, `brier_skill_score` |
 | `sensor.<p>_return_reason` | text | Human-readable explanation of the current estimate |
 | `select.<p>_mode` | select | `auto` / `learning` / `live` |
 
@@ -535,10 +564,11 @@ What to look at in `sensor.<p>_model_maturity` and the other sensors:
 - **`episodes`**: number of absences used. After the history import it should already
   be > 0; if it is 0, check that the person has recorder history and that the home
   zone is correct.
-- **`brier_score` vs `baseline_brier_score`**: the first must drop below the second.
-  While they are similar the model does not beat "the average" and stays in learning.
-- **`brier_skill_score`**: > 0 means the model adds information; at 0.5 the skill
-  contribution to maturity is maxed out.
+- **`scored_absences`, `hits`, `false_alarms`**: what the maturity is computed on.
+  After the history import the absences already found in the recorder are scored, so
+  maturity is defined from the first day.
+- **`brier_score` vs `baseline_brier_score`**: the first should be below the second
+  (`brier_skill` > 0: the habits add information over "how long absences last").
 - **`sensor.<p>_return_reason`**: explains the estimate compactly, e.g.
   `left 06:10 (morning); approaching 45 km/h, 12.3 km; habit P 0.42, GPS LR 4.0`.
   It is the quickest way to understand odd predictions.
@@ -565,7 +595,7 @@ version 2 **one engine serves** (`active_model` is always `kernel_bayes`):
 - saved states of earlier releases load unchanged (episodes, trips, GPS calibration and
   prediction log kept); their stacker / selection / challenger blocks are dropped;
 - `candidate_brier`, `challenger_enabled`, `numpy_available` / `sklearn_available`
-  stay as attributes for compatibility.
+  were kept as attributes until 0.4.1 and are removed in 0.5.0.
 
 ---
 
@@ -633,7 +663,7 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
   source (e.g. an `input_boolean` or a group) to include them.
 - Other models: all Home Assistant code talks to the model through the abstract
   `ReturnModel` interface (`hrp_core/base.py`: `load_history`,
-  `observe_transition`, `predict`, `log_prediction`, `resolve`, `maturity`,
-  `to_dict`/`from_dict`); in the future other backends (e.g. survival models or other
-  ML libraries) can be added as new implementations or as additional challengers,
-  without touching entities and blueprints.
+  `observe_transition`, `predict`, `observe_gps`, `resolve`, `to_dict`/`from_dict`),
+  wrapped per person by `hrp_core.model.PersonModel` (episode store, scores,
+  maturity); in the future other backends (e.g. survival models or other ML libraries)
+  can be added as new implementations without touching entities and blueprints.

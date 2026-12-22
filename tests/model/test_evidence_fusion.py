@@ -151,7 +151,7 @@ def test_drive_bys_lower_approach_lr(trained: KernelBayesReturnModel) -> None:
         assert pred.approach_class == "approach_fast"
         assert pred.evidence_key == key
         assert pred.probability < 0.6  # low prior: no strong false positive
-        model.log_prediction(inp, pred)
+        model.observe_gps(inp, pred)
         model.resolve(local(day, 13 * 60), False)  # horizon passed, still away
         model.observe_transition(PresenceTransition(local(day, 17 * 60 + 45), True))
         lrs.append(model.calibrator.likelihood_ratio(key))
@@ -181,7 +181,7 @@ def test_logit_helpers() -> None:
 
 def _feed(model: KernelBayesReturnModel, day: date, left: float, minute: float, fixes) -> None:  # type: ignore[no-untyped-def]
     inp = away_input(day, left, minute, fixes)
-    model.log_prediction(inp, model.predict(inp))
+    model.observe_gps(inp, model.predict(inp))
     model.resolve(local(day, minute), False)
 
 

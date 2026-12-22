@@ -1,0 +1,323 @@
+"""Store migration v1 (schema 1) -> major 2 (schema v3) through a real setup."""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.home_return_predictor.const import (
+    CONF_HOME_ZONE,
+    CONF_PERSONS,
+    DOMAIN,
+    STORAGE_VERSION,
+)
+
+from .conftest import HOME_LAT, HOME_LON, person_attrs
+
+FIXTURE = Path(__file__).resolve().parents[1] / "model" / "fixtures" / "state_v1.json"
+ENTRY_ID = "fixture_entry"
+KEY = f"{DOMAIN}.{ENTRY_ID}"
+A, B = "person.a", "person.b"  # person.b is stored but no longer configured
+AWAY_LAT = HOME_LAT + 0.2
+
+
+@pytest.fixture
+def v1_bytes() -> bytes:
+    return FIXTURE.read_bytes()
+
+
+@pytest.fixture
+async def v1_on_disk(
+    hass: HomeAssistant, tmp_path: Path, hass_storage: dict[str, Any], v1_bytes: bytes
+) -> Path:
+    """The v1 store file on disk; the test harness's Store loads the same document."""
+    await hass.config.async_set_time_zone("Europe/Rome")
+    hass.config.config_dir = str(tmp_path)
+    path = tmp_path / ".storage" / KEY
+    path.parent.mkdir(parents=True)
+    path.write_bytes(v1_bytes)
+    hass_storage[KEY] = json.loads(v1_bytes)
+    return path
+
+
+@pytest.fixture
+def v1_left_at(v1_bytes: bytes) -> datetime:
+    data = json.loads(v1_bytes)["data"]["persons"][A]
+    assert data["is_home"] is False
+    return datetime.fromisoformat(data["left_at"])
+
+
+async def _setup(hass: HomeAssistant) -> MockConfigEntry:
+    hass.config.latitude = HOME_LAT
+    hass.config.longitude = HOME_LON
+    hass.config.radius = 100
+    assert await async_setup_component(hass, "zone", {})
+    await hass.async_block_till_done()
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        title="Home Return Predictor",
+        unique_id=DOMAIN,
+        data={CONF_PERSONS: [A], CONF_HOME_ZONE: "zone.home"},
+        options={},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _set(hass: HomeAssistant, home: bool) -> None:
+    lat = HOME_LAT if home else AWAY_LAT
+    hass.states.async_set(A, "home" if home else "not_home", person_attrs("A", lat, HOME_LON))
+    await hass.async_block_till_done()
+
+
+def _a_columns(hass_storage: dict[str, Any]) -> dict[str, Any]:
+    return hass_storage[KEY]["data"]["persons"][A]["episodes"]
+
+
+async def test_v1_store_migrates_with_backup_and_absence_in_progress_closes_once(
+    hass: HomeAssistant,
+    v1_on_disk: Path,
+    v1_bytes: bytes,
+    v1_left_at: datetime,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    freezer.move_to(v1_left_at + timedelta(hours=1))
+    hass.states.async_set(A, "not_home", person_attrs("A", AWAY_LAT, HOME_LON))
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+
+    # backup: byte-identical sibling of the store file
+    backup = v1_on_disk.with_name(v1_on_disk.name + ".v1.bak")
+    assert backup.read_bytes() == v1_bytes
+    # the store is major version 2, the document schema v3
+    assert STORAGE_VERSION == 2
+    assert coordinator.storage._store.version == 2
+    saved = hass_storage[KEY]
+    assert saved["version"] == 2
+    assert saved["data"]["schema"] == 3
+    assert set(saved["data"]["persons"]) == {A, B}  # unconfigured person migrated
+    assert "model" not in saved["data"]["persons"][A]
+    migrated = len(_a_columns(hass_storage)["l"])
+    v1_model = json.loads(v1_bytes)["data"]["persons"][A]["model"]
+    assert migrated == len(v1_model["episodes"]) + len(v1_model["trips"])
+
+    runtime = coordinator.persons[A]
+    assert runtime.is_home is False and runtime.left_at == v1_left_at
+    assert runtime.model.episode_counts()["e"] == len(v1_model["episodes"])
+    assert runtime.model.away_since == v1_left_at.replace(microsecond=0)  # whole seconds
+    assert runtime.model.maturity(0.6).scored_absences > 0  # A13: maturity defined
+
+    # comes home: the absence that started before the upgrade closes
+    freezer.tick(timedelta(hours=2))
+    await _set(hass, home=True)
+    await coordinator.async_refresh()
+    await coordinator.storage.async_save(coordinator._store_data())
+    # saved mid-blip: the arrival waits for the home-blip rule, nothing closed yet
+    assert len(_a_columns(hass_storage)["l"]) == migrated
+    assert hass_storage[KEY]["data"]["persons"][A]["absence"]["arrival"] is not None
+
+    # home blip: leaves again after 2 minutes, back for good later
+    freezer.tick(timedelta(minutes=2))
+    await _set(hass, home=False)
+    freezer.tick(timedelta(hours=1))
+    await _set(hass, home=True)
+    freezer.tick(timedelta(minutes=10))
+    await coordinator.async_refresh()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    cols = _a_columns(hass_storage)
+    start = int(v1_left_at.timestamp())
+    assert len(cols["l"]) == migrated + 1
+    i = cols["l"].index(start)
+    assert cols["l"].count(start) == 1
+    back = v1_left_at + timedelta(hours=4, minutes=2)
+    assert cols["r"][i] == int(back.timestamp())
+    assert cols["k"][i] == "e" and cols["src"][i] == "l"
+    assert cols["src"].count("m") == migrated
+    persons = hass_storage[KEY]["data"]["persons"]
+    assert persons[B]["mode"] == "live" and len(persons[B]["episodes"]["l"]) > 0
+
+
+async def test_existing_backup_is_not_overwritten_a_numbered_one_is_written(
+    hass: HomeAssistant,
+    v1_on_disk: Path,
+    v1_bytes: bytes,
+    hass_storage: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Phase 2 review (M5): a second upgrade backs up to ``.v1.bak.2`` (was: skipped)."""
+    backup = v1_on_disk.with_name(v1_on_disk.name + ".v1.bak")
+    backup.write_bytes(b"earlier backup")
+    hass.states.async_set(A, "home", person_attrs("A"))
+    with caplog.at_level(logging.INFO):
+        await _setup(hass)
+    assert backup.read_bytes() == b"earlier backup"
+    second = v1_on_disk.with_name(v1_on_disk.name + ".v1.bak.2")
+    assert second.read_bytes() == v1_bytes
+    assert str(second) in caplog.text
+    assert hass_storage[KEY]["version"] == 2
+
+
+async def test_failed_backup_logs_and_still_migrates(
+    hass: HomeAssistant,
+    v1_on_disk: Path,
+    hass_storage: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    hass.states.async_set(A, "home", person_attrs("A"))
+    with (
+        caplog.at_level(logging.WARNING),
+        patch(
+            "custom_components.home_return_predictor.storage._write_backup",
+            side_effect=OSError("disk full"),
+        ),
+    ):
+        entry = await _setup(hass)
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert any(
+        "disk full" in r.getMessage() and "not be possible" in r.getMessage() for r in errors
+    )
+    assert not v1_on_disk.with_name(v1_on_disk.name + ".v1.bak").exists()
+    assert hass_storage[KEY]["version"] == 2
+    assert hass_storage[KEY]["data"]["schema"] == 3
+    assert entry.runtime_data.persons[A].model.episode_counts()["e"] > 0
+
+
+async def test_migration_warns_about_the_dropped_log(
+    hass: HomeAssistant, v1_on_disk: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    hass.states.async_set(A, "home", person_attrs("A"))
+    with caplog.at_level(logging.WARNING):
+        await _setup(hass)
+    assert "dropped 3000 prediction log entries" in caplog.text
+
+
+async def test_v3_store_is_not_migrated_again(
+    hass: HomeAssistant, tmp_path: Path, hass_storage: dict[str, Any]
+) -> None:
+    hass.config.config_dir = str(tmp_path)
+    hass_storage[KEY] = {
+        "version": 2,
+        "minor_version": 1,
+        "key": KEY,
+        "data": {
+            "schema": 3,
+            "persons": {
+                A: {
+                    "mode": "live",
+                    "presence": {"is_home": True, "left_at": None, "event_left_at": None},
+                    "bootstrapped": True,
+                    "episodes": {"v": 1, "l": [], "r": [], "k": "", "dt": "", "src": ""},
+                }
+            },
+        },
+    }
+    hass.states.async_set(A, "home", person_attrs("A"))
+    entry = await _setup(hass)
+    assert entry.runtime_data.persons[A].mode == "live"
+    assert not (tmp_path / ".storage" / f"{KEY}.v1.bak").exists()
+
+
+async def test_migrated_person_warms_gps_counts_from_the_recorder_without_retrain(
+    hass: HomeAssistant,
+    v1_on_disk: Path,
+    v1_left_at: datetime,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """D2 drops the v0.4 counts; setup bootstraps the person (bootstrapped stays true)
+    and the recorder fixes warm the fresh counts (spec §4.3 step 4)."""
+    from custom_components.home_return_predictor.hrp_core.synthetic import (
+        fixed_schedule_person,
+    )
+
+    timeline = fixed_schedule_person(days=110, seed=3)  # the fixture's person.a
+    recorded = (
+        [t for t in timeline.transitions if t.ts < v1_left_at],
+        [f for f in timeline.fixes if f.ts < v1_left_at],
+    )
+    assert recorded[1]
+    freezer.move_to(v1_left_at + timedelta(hours=1))
+    hass.states.async_set(A, "not_home", person_attrs("A", AWAY_LAT, HOME_LON))
+    with patch(
+        "custom_components.home_return_predictor.coordinator.async_load_person_history",
+        return_value=recorded,
+    ) as history:
+        entry = await _setup(hass)
+        await hass.async_block_till_done()
+    history.assert_called()  # bootstrap queued at setup, no retrain service call
+    model = entry.runtime_data.persons[A].model
+    assert model.engine.calibrator.has_observations()
+    assert not model.gps_warm_pending
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    gps = hass_storage[KEY]["data"]["persons"][A]["gps"]
+    assert gps["warm"] is False and gps["lr"]
+
+
+async def test_unreadable_episodes_are_kept_in_quarantine_across_saves(
+    hass: HomeAssistant, hass_storage: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    raw = {
+        "mode": "live",
+        "presence": {"is_home": True, "left_at": None, "event_left_at": None},
+        "bootstrapped": True,
+        "episodes": {"v": 1, "l": [1, 2], "r": [3], "k": "e", "dt": "w", "src": "l"},
+    }
+    hass_storage[KEY] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": KEY,
+        "data": {"schema": 3, "persons": {A: raw}},
+    }
+    hass.states.async_set(A, "home", person_attrs("A"))
+    with caplog.at_level(logging.ERROR):
+        entry = await _setup(hass)
+    assert "unreadable" in caplog.text
+    assert entry.runtime_data.persons[A].model.episode_counts() == {"e": 0, "t": 0, "x": 0}
+    await entry.runtime_data.storage.async_save(entry.runtime_data._store_data())
+    data = hass_storage[KEY]["data"]
+    assert data["quarantine"][A] == [raw]
+    assert data["persons"][A]["episodes"]["l"] == []  # the person starts over
+    # a restart keeps the quarantined block (and does not add the fresh one)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await entry.runtime_data.storage.async_save(entry.runtime_data._store_data())
+    assert hass_storage[KEY]["data"]["quarantine"][A] == [raw]
+
+
+async def test_malformed_gps_block_does_not_fail_the_setup(
+    hass: HomeAssistant, v1_on_disk: Path, hass_storage: dict[str, Any]
+) -> None:
+    """An AttributeError while reading the counts used to fail the entry setup."""
+    from custom_components.home_return_predictor.hrp_core.evidence import EVIDENCE_KEYS
+
+    hass.states.async_set(A, "home", person_attrs("A"))
+    entry = await _setup(hass)
+    episodes = entry.runtime_data.persons[A].model.episode_counts()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    person = hass_storage[KEY]["data"]["persons"][A]
+    person["gps"] = {"lr": {"returned": list(EVIDENCE_KEYS)}, "h": 90.0, "warm": False}
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    model = entry.runtime_data.persons[A].model
+    assert model.episode_counts() == episodes
+    assert "quarantine" not in hass_storage[KEY]["data"]

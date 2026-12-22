@@ -1,12 +1,12 @@
-"""A holiday (trip of days) neither ages the habits nor floods the prediction log."""
+"""A holiday (trip of days) neither ages the habits nor changes the scores."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from model_helpers import CONFIG, approach_fixes, away_input, local
+from model_helpers import CONFIG, approach_fixes, away_input, drive_person, local
 
-from hrp_core import KernelBayesReturnModel, ModelConfig, PresenceTransition
+from hrp_core import KernelBayesReturnModel, ModelConfig, PersonModel, PresenceTransition
 from hrp_core.prior import active_age_days, episode_keys, trip_seconds
 from hrp_core.synthetic import DEFAULT_START, fixed_schedule_person, replay_online, trip
 
@@ -39,32 +39,20 @@ def test_episode_keys_shift_by_later_trips() -> None:
             assert shift == 0.0
 
 
-def _maturity_around_holiday(holiday_days: float) -> tuple[float, float, KernelBayesReturnModel]:
-    base = fixed_schedule_person(days=84 + int(holiday_days), seed=5)
+def test_holiday_keeps_maturity_and_scores() -> None:
+    base = fixed_schedule_person(days=84 + 14, seed=5)
     leave = local(DEFAULT_START, 0) + timedelta(days=63, hours=9)
-    timeline = trip(base, leave, days=holiday_days)
-    model = KernelBayesReturnModel(CONFIG)
-    before: list[float] = []
-    for _ in replay_online(model, timeline, until=leave - timedelta(hours=1)):
-        pass
-    before.append(model.maturity(leave - timedelta(hours=1)).maturity)
-    for _ in replay_online(model, timeline):
-        pass
-    holiday = model.trips()[-1]
-    after = model.maturity(holiday.returned_at + timedelta(hours=1)).maturity
-    return before[0], after, model
-
-
-def test_holiday_keeps_maturity_and_log() -> None:
-    before, after, model = _maturity_around_holiday(14)
-    holiday = model.trips()[-1]
-    assert holiday.duration_minutes > 13 * 1440
-    # The holiday is not scored: no logged prediction falls inside it.
-    log = model._log.resolved  # noqa: SLF001
-    assert log
-    assert not [e for e in log if holiday.left_at <= e.ts <= holiday.returned_at]
-    # ...and the habits did not get two weeks older.
-    assert after >= 0.9 * before
+    timeline = trip(base, leave, days=14)
+    model = PersonModel(CONFIG)
+    closes = drive_person(model, timeline)
+    holiday = next(ep for ep, _ in closes if ep.kind == "t")
+    assert holiday.duration > timedelta(days=13)
+    before = [r for ep, r in closes if ep.returned_at < holiday.left_at][-1]
+    at_return = next(r for ep, r in closes if ep == holiday)
+    # The holiday is not scored and nothing aged: the maturity is unchanged.
+    assert at_return == before
+    index = int(holiday.left_at.timestamp())
+    assert index not in {r.index for r in model.records()}
 
 
 def test_prune_ignores_trip_time() -> None:
@@ -104,11 +92,9 @@ def test_no_calibration_on_trip() -> None:
         model = KernelBayesReturnModel(CONFIG)
         model.observe_transition(PresenceTransition(local(DEFAULT_START, 9 * 60), False))
         inp = _trip_input(hours * 60)
-        before = list(model._log.pending)  # noqa: SLF001
-        logged = model.log_prediction(inp, model.predict(inp))
+        logged = model.observe_gps(inp, model.predict(inp))
         if is_trip:
             assert not model._calib_pending  # noqa: SLF001
             assert logged is False
-            assert model._log.pending == before  # noqa: SLF001
         else:
             assert model._calib_pending  # noqa: SLF001 - positive control

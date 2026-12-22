@@ -36,6 +36,7 @@ DEFAULT_ARRIVAL_QUANTILE: Final = 0.25
 SHORT_ABSENCE_HOURS: Final = 4.0
 LONG_ABSENCE_HOURS: Final = 14.0
 MATURITY_HYSTERESIS: Final = 0.1
+# Mirrored by hrp_core.model.OFF_HYSTERESIS (maturity alarm runs): keep them equal.
 RETURNING_OFF_HYSTERESIS: Final = 0.05  # returning stays on until p < threshold - this
 HOUSE_ETA_MIN_PROBABILITY: Final = 0.25  # away persons considered for the house ETA
 
@@ -57,7 +58,7 @@ SERVICE_RESET: Final = "reset"
 SERVICE_EXPORT_DIAGNOSTICS: Final = "export_diagnostics"
 
 # Storage
-STORAGE_VERSION: Final = 1
+STORAGE_VERSION: Final = 2  # major; 2 = document schema v3 (spec §4.3)
 STORAGE_KEY_PREFIX: Final = DOMAIN
 
 # Entity keys (translation_key == key; unique_id = f"{entry_id}_{person_slug}_{key}")
@@ -83,7 +84,7 @@ HISTORY_FIX_MIN_INTERVAL_S: Final = 60  # history fixes downsampled to 1 per min
 SAVE_DELAY_SECONDS: Final = 600  # coalesce saves; final write on unload / HA stop
 FIX_WINDOW_MINUTES: Final = 30
 MAX_FIX_ACCURACY_M: Final = 250.0
-DIAGNOSTICS_LOG_ENTRIES: Final = 50
+DIAGNOSTICS_SCORE_RECORDS: Final = 60  # the maturity window
 
 # Service fields
 ATTR_PERSON: Final = "person"

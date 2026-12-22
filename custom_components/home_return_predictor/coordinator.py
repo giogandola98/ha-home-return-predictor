@@ -6,6 +6,13 @@ Concurrency rules:
   ``PersonRuntime.lock`` (the model is never used concurrently);
 * lock order is always ``HRPCoordinator._lock`` (updates/observations/retrain)
   then ``PersonRuntime.lock``; nothing holds a person lock for long work.
+
+Persistence: each person is a ``PersonModel`` (permanent episode store, scores,
+maturity); its JSON blocks are snapshotted in the executor whenever the model moved.
+The store is written only on durable changes (presence transitions, a closed
+absence, retrain, mode/option changes) and every ``BUFFER_FLUSH_MINUTES`` for the
+open-absence buffer (landmark probabilities, pending GPS observations): at most
+about 60 writes on a day away.
 """
 
 from __future__ import annotations
@@ -29,7 +36,10 @@ from homeassistant.core import (
     State,
     callback,
 )
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_interval,
+)
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -72,19 +82,25 @@ from .history import (
     state_is_home,
     state_to_fix,
 )
-from .hrp_core import KernelBayesReturnModel, create_model
+from .hrp_core import create_model
 from .hrp_core.arrival import ArrivalDistribution, first_arrival
 from .hrp_core.base import (
-    MaturityReport,
     ModelConfig,
     ModelInput,
     PositionFix,
     Prediction,
     PresenceTransition,
-    ReturnModel,
 )
-from .hrp_core.maturity import decode_entries
-from .storage import STORAGE_SCHEMA, HRPStorage, StoredData
+from .hrp_core.maturity import MaturityReport
+from .hrp_core.migrate import from_epoch, person_block, to_epoch
+from .hrp_core.model import PersonModel
+from .storage import (
+    QUARANTINE_KEY,
+    QUARANTINE_MAX_BLOCKS,
+    STORAGE_SCHEMA,
+    HRPStorage,
+    StoredData,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -92,6 +108,7 @@ type HRPConfigEntry = ConfigEntry[HRPCoordinator]
 
 REASON_STATE_UNKNOWN = "state unknown"
 OBSERVE_FLUSH_TIMEOUT = 10.0  # seconds to wait for pending observations on unload
+BUFFER_FLUSH_MINUTES = 30  # the open-absence buffer is persisted at most this often
 
 
 @dataclass
@@ -100,7 +117,7 @@ class PersonRuntime:
 
     entity_id: str
     slug: str
-    model: ReturnModel  # KernelBayesReturnModel
+    model: PersonModel
     mode: str = MODE_AUTO
     effective_mode: str | None = None
     is_home: bool | None = None
@@ -110,8 +127,9 @@ class PersonRuntime:
     last_fix: PositionFix | None = None  # survives pruning; cleared when home
     trackers: tuple[str, ...] = ()
     returning: bool = False
-    snapshot: dict[str, Any] | None = None  # last JSON-safe model state
-    dirty: bool = True  # model changed since the last snapshot
+    snapshot: dict[str, Any] | None = None  # last PersonModel.to_dict() (executor)
+    snapshot_version: int = -1  # model.version of the snapshot
+    snapshot_buffer: int = -1  # model.buffer_version of the snapshot
     bootstrapped: bool = False  # recorder history merged at least once (persisted)
     last_error: str | None = None  # last per-person update error (logged once)
     below_since: datetime | None = None  # not returning since (re-arms the event)
@@ -229,7 +247,8 @@ class _Computed:
 
     prediction: Prediction | None
     maturity: MaturityReport
-    snapshot_changed: bool
+    durable: bool  # episodes/presence/scores changed: persist soon
+    buffered: bool  # only the open-absence buffer changed: persist on the timer
     arrival: ArrivalDistribution | None = None
 
 
@@ -326,8 +345,12 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # it moved since the last scheduled save.
         self._data_version = 0
         self._saved_version = 0
+        # The open-absence buffer changed since the last save (flushed on a timer).
+        self._buffer_dirty = False
+        self._unsub_flush: CALLBACK_TYPE | None = None
         # Stored data of persons no longer configured: kept so re-adding restores them.
         self._stored_other_persons: dict[str, Any] = {}
+        self._quarantine: dict[str, list[Any]] = {}  # unreadable person blocks, kept
 
     # ------------------------------------------------------------------ helpers
 
@@ -366,9 +389,22 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._data_version += 1
 
     async def _async_model_job(self, runtime: PersonRuntime, func: Any, *args: Any) -> Any:
-        """Run one model call in the executor under the person lock."""
+        """Run one model call in the executor under the person lock.
+
+        A cancelled caller (unload, shutdown) must not release the lock while the job
+        still mutates the model in its thread: the lock is held until it finished.
+        """
         async with runtime.lock:
-            return await self.hass.async_add_executor_job(func, *args)
+            future = self.hass.async_add_executor_job(func, *args)
+            try:
+                return await asyncio.shield(future)
+            except asyncio.CancelledError:
+                while not future.done():
+                    try:
+                        await asyncio.wait([future])
+                    except asyncio.CancelledError:
+                        continue
+                raise
 
     # ------------------------------------------------------------------ setup
 
@@ -381,47 +417,63 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._stored_other_persons = {
             pid: pdata for pid, pdata in stored_persons.items() if pid not in self.person_ids
         }
+        quarantine = stored.get(QUARANTINE_KEY)
+        self._quarantine = {
+            pid: list(blocks)
+            for pid, blocks in (quarantine.items() if isinstance(quarantine, dict) else ())
+            if isinstance(blocks, list)
+        }
         to_bootstrap: list[str] = []
         for person_id in self.person_ids:
-            pdata: dict[str, Any] = stored_persons.get(person_id) or {}
-            model: ReturnModel | None = None
-            if pdata.get("model"):
+            pdata = stored_persons.get(person_id)
+            if not isinstance(pdata, dict):
+                pdata = {}
+            presence = pdata.get("presence")
+            if not isinstance(presence, dict):
+                presence = {}
+            model: PersonModel | None = None
+            if pdata:
                 try:
                     model = await self.hass.async_add_executor_job(
-                        KernelBayesReturnModel.from_dict, pdata["model"], self.model_config
+                        _load_model, pdata, self.model_config
                     )
-                except (KeyError, TypeError, ValueError) as err:
-                    _LOGGER.warning("Discarding unreadable model of %s: %s", person_id, err)
+                except (KeyError, TypeError, ValueError, AttributeError) as err:
+                    # Never let the next save overwrite the permanent history: the raw
+                    # block is kept under ``quarantine`` (preserved on every save).
+                    blocks = self._quarantine.setdefault(person_id, [])
+                    blocks.append(pdata)
+                    del blocks[:-QUARANTINE_MAX_BLOCKS]
+                    self._mark_changed()
+                    _LOGGER.error(
+                        "Stored episodes of %s are unreadable (%s): starting over from the "
+                        "recorder history; the stored block is kept under %r in the store",
+                        person_id,
+                        err,
+                        QUARANTINE_KEY,
+                    )
+            is_home = presence.get("is_home")
             runtime = PersonRuntime(
                 entity_id=person_id,
                 slug=person_id.split(".", 1)[1],
                 model=model or create_model(self.model_config),
                 mode=pdata.get("mode") if pdata.get("mode") in MODES else MODE_AUTO,
-                is_home=pdata.get("is_home"),
-                left_at=_parse_dt(pdata.get("left_at")),
-                event_left_at=_parse_dt(pdata.get("event_left_at")),
+                is_home=is_home if isinstance(is_home, bool) else None,
+                left_at=from_epoch(presence.get("left_at")),
+                event_left_at=from_epoch(presence.get("event_left_at")),
                 bootstrapped=bool(pdata.get("bootstrapped")),
             )
+            # The stored scores may need a replay (migration, horizon change): saved.
+            if model is not None and model.version:
+                self._mark_changed()
+            await self._async_model_job(runtime, _take_snapshot, runtime)
             # Bootstrap until it has really succeeded once: a failed or interrupted first
             # bootstrap must not leave the person on an empty model forever. Re-merging is
             # safe (episodes are de-duplicated by departure time).
-            if model is None or not runtime.bootstrapped:
+            # A person without learnt GPS counts (migrated from v0.4: no ``gps`` block,
+            # D2) is bootstrapped too: the recorder-only merge is idempotent and warms
+            # the fresh counts from the recorded fixes (spec §4.3 step 4).
+            if model is None or not runtime.bootstrapped or runtime.model.gps_warm_pending:
                 to_bootstrap.append(person_id)
-            if model is not None:
-                runtime.snapshot = pdata["model"]
-                # Learnt with another horizon: from_dict discarded the scoring state.
-                stored_horizon = pdata["model"].get("horizon_minutes")
-                runtime.dirty = stored_horizon is not None and float(stored_horizon) != (
-                    self.model_config.horizon_minutes
-                )
-                if runtime.dirty:
-                    _LOGGER.info(
-                        "Horizon of %s changed (%s -> %s min): prediction log and learnt "
-                        "fusion reset, habits kept",
-                        person_id,
-                        stored_horizon,
-                        self.model_config.horizon_minutes,
-                    )
             self.persons[person_id] = runtime
             state = self.hass.states.get(person_id)
             runtime.trackers = self._trackers_of(state)
@@ -435,6 +487,9 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._async_subscribe()
         self._unsub_stop = self.hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_handle_stop
+        )
+        self._unsub_flush = async_track_time_interval(
+            self.hass, self._async_flush_buffer, timedelta(minutes=BUFFER_FLUSH_MINUTES)
         )
         # Attribute kept for compatibility (the retired challenger needed numpy).
         self.numpy_available = await self.hass.async_add_executor_job(_numpy_installed)
@@ -473,6 +528,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         if self._unsub_stop:
             self._unsub_stop()
             self._unsub_stop = None
+        if self._unsub_flush:
+            self._unsub_flush()
+            self._unsub_flush = None
+
+    @callback
+    def _async_flush_buffer(self, _now: datetime) -> None:
+        """Timer: persist the open-absence buffers if they moved."""
+        if self._buffer_dirty:
+            self._schedule_save(force=True)
 
     async def _async_handle_stop(self, _event: Event) -> None:
         """Home Assistant stops: refresh changed snapshots; Store writes on final write."""
@@ -569,7 +633,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
 
     @staticmethod
     def _observe(
-        model: ReturnModel, transition: PresenceTransition, holiday: bool
+        model: PersonModel, transition: PresenceTransition, holiday: bool
     ) -> datetime | None:
         """Feed a presence change (executor); returns the model's absence start."""
         model.observe_transition(transition, holiday)
@@ -581,7 +645,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         away_since = await self._async_model_job(
             runtime, self._observe, runtime.model, transition, holiday
         )
-        runtime.dirty = True
+        self._mark_changed()
         if (
             not transition.is_home
             and away_since is not None
@@ -595,31 +659,40 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
     # ------------------------------------------------------------------ update
 
     def _compute(self, runtime: PersonRuntime, model_input: ModelInput | None) -> _Computed:
-        """Run the model (executor, under runtime.lock). ``None`` input = state unknown."""
+        """Run the model (executor, under runtime.lock). ``None`` input = state unknown.
+
+        While away, the served probability is recorded at each 10-min landmark of the
+        absence (``PersonModel.observe_landmark``); the score record is built when the
+        absence closes.
+        """
         model = runtime.model
         now = model_input.now if model_input is not None else dt_util.utcnow()
         prediction: Prediction | None = None
         arrival: ArrivalDistribution | None = None
-        changed = runtime.dirty or runtime.snapshot is None
         if model_input is not None:
-            resolved = model.resolve(model_input.now, model_input.is_home)
+            model.resolve(model_input.now, model_input.is_home)
             prediction = model.predict(model_input)
-            logged = model.log_prediction(model_input, prediction)
-            changed = changed or bool(resolved) or logged
+            model.observe_gps(model_input, prediction)
             if not model_input.is_home:
+                model.observe_landmark(now, prediction.probability)
                 arrival = model.arrival(model_input, prediction)
-        maturity = model.maturity(now)
-        if changed:
-            runtime.snapshot = model.to_dict()
-            runtime.dirty = False
-        return _Computed(prediction, maturity, changed, arrival)
+        maturity = model.maturity(self.return_threshold)
+        durable = model.version != runtime.snapshot_version
+        buffered = model.buffer_version != runtime.snapshot_buffer
+        if durable or buffered:
+            _take_snapshot(runtime)
+        return _Computed(prediction, maturity, durable, buffered, arrival)
 
     @staticmethod
     def _snapshot(runtime: PersonRuntime) -> bool:
         """Refresh the snapshot of a changed model (executor, under runtime.lock)."""
-        if runtime.dirty or runtime.snapshot is None:
-            runtime.snapshot = runtime.model.to_dict()
-            runtime.dirty = False
+        model = runtime.model
+        if (
+            runtime.snapshot is None
+            or model.version != runtime.snapshot_version
+            or model.buffer_version != runtime.snapshot_buffer
+        ):
+            _take_snapshot(runtime)
             return True
         return False
 
@@ -630,9 +703,11 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             if await self._async_model_job(runtime, self._snapshot, runtime):
                 self._mark_changed()
 
-    def _reset_model(self, runtime: PersonRuntime) -> None:
+    @staticmethod
+    def _reset_model(runtime: PersonRuntime) -> None:
         """Reset a model (executor, under runtime.lock)."""
         runtime.model.reset()
+        _take_snapshot(runtime)
 
     def _effective_mode(self, runtime: PersonRuntime, maturity: float) -> str:
         if runtime.mode != MODE_AUTO:
@@ -687,8 +762,10 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 if runtime.last_error is not None:
                     _LOGGER.info("Prediction for %s works again", person_id)
                     runtime.last_error = None
-                if computed.snapshot_changed:
+                if computed.durable:
                     self._mark_changed()
+                elif computed.buffered:
+                    self._buffer_dirty = True
                 prediction = computed.prediction
                 if prediction is not None:
                     self.last_predictions[person_id] = prediction
@@ -846,15 +923,18 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
     def _store_data(self) -> StoredData:
         persons: dict[str, Any] = dict(self._stored_other_persons)
         for pid, rt in self.persons.items():
-            persons[pid] = {
-                "model": rt.snapshot,
-                "mode": rt.mode,
-                "is_home": rt.is_home,
-                "left_at": rt.left_at.isoformat() if rt.left_at else None,
-                "event_left_at": rt.event_left_at.isoformat() if rt.event_left_at else None,
-                "bootstrapped": rt.bootstrapped,
-            }
-        return {"schema": STORAGE_SCHEMA, "persons": persons}
+            persons[pid] = person_block(
+                mode=rt.mode,
+                is_home=rt.is_home,
+                left_at=to_epoch(rt.left_at),
+                event_left_at=to_epoch(rt.event_left_at),
+                bootstrapped=rt.bootstrapped,
+                model=rt.snapshot or {},
+            )
+        data: StoredData = {"schema": STORAGE_SCHEMA, "persons": persons}
+        if self._quarantine:
+            data[QUARANTINE_KEY] = self._quarantine
+        return data
 
     @callback
     def _schedule_save(self, force: bool = False) -> None:
@@ -862,6 +942,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         if not force and self._data_version == self._saved_version:
             return
         self._saved_version = self._data_version
+        self._buffer_dirty = False
         # data_func runs at write time, so later changes are included as well.
         self.storage.async_schedule_save(self._store_data)
 
@@ -883,7 +964,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             runtime.last_fix = None
             runtime.returning = False
             runtime.effective_mode = None
-            runtime.dirty = True
+            self._mark_changed()
+        self._schedule_save()
         await self.async_refresh()
 
     async def async_retrain(
@@ -908,7 +990,10 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                     await self._async_model_job(
                         runtime, runtime.model.load_history, transitions, fixes, holidays
                     )
-                    runtime.dirty = True
+                    self._mark_changed()
+                elif runtime.model.gps_warm_pending:  # nothing recorded to learn from
+                    await self._async_model_job(runtime, runtime.model.gps_warm_done)
+                    self._mark_changed()
                 last = transitions[-1] if transitions else None
                 if (
                     last is not None
@@ -930,21 +1015,34 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._schedule_save()
         await self.async_request_refresh()
 
-    def prediction_log(self, person_id: str, limit: int) -> list[dict[str, Any]]:
-        """Return the last ``limit`` prediction log entries (resolved and pending)."""
-        snapshot = self.persons[person_id].snapshot or {}
-        log = snapshot.get("log")
-        if not isinstance(log, dict):
-            return []
-        entries = [*decode_entries(log.get("resolved")), *decode_entries(log.get("pending"))]
-        entries.sort(key=lambda e: e.ts)
-        return [e.to_dict() for e in entries[-limit:]]
-
-    async def async_episode_count(self, person_id: str) -> int:
-        """Number of stored episodes (model call under the person lock)."""
+    async def async_episode_counts(self, person_id: str) -> dict[str, int]:
+        """Stored episodes by kind (model call under the person lock)."""
         runtime = self.persons[person_id]
-        return len(await self._async_model_job(runtime, runtime.model.episodes))
+        return await self._async_model_job(runtime, runtime.model.episode_counts)
+
+    async def async_score_records(self, person_id: str) -> list[Any]:
+        """Score records of the maturity window, oldest first (under the person lock)."""
+        runtime = self.persons[person_id]
+        return await self._async_model_job(runtime, runtime.model.records)
 
 
-def _parse_dt(value: Any) -> datetime | None:
-    return dt_util.parse_datetime(value) if isinstance(value, str) and value else None
+def _load_model(pdata: dict[str, Any], config: ModelConfig) -> PersonModel:
+    """``PersonModel`` of a stored v3 person, score records rebuilt if needed (executor).
+
+    The habit replay runs only for the records missing from the maturity window
+    (after the migration or a horizon change): a few seconds at most, never the
+    whole history.
+    """
+    if "episodes" not in pdata:
+        return PersonModel(config)
+    model = PersonModel.from_dict(pdata, config)
+    model.rescore()
+    return model
+
+
+def _take_snapshot(runtime: PersonRuntime) -> None:
+    """Snapshot the model's JSON blocks (executor, under runtime.lock)."""
+    model = runtime.model
+    runtime.snapshot = model.to_dict()
+    runtime.snapshot_version = model.version
+    runtime.snapshot_buffer = model.buffer_version

@@ -29,7 +29,6 @@ class ModelConfig:
     trip_absence_hours: float = 36.0
     max_fix_accuracy_m: float = 250.0
     regression_window_minutes: float = 10.0
-    prediction_log_interval_minutes: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -96,25 +95,6 @@ class Prediction:
     reason: dict[str, Any] = field(default_factory=dict)  # machine-readable parts
 
 
-@dataclass
-class MaturityReport:
-    """How well the model knows this person."""
-
-    maturity: float  # 0..1
-    effective_episodes: float
-    episodes: int
-    resolved_predictions: int
-    brier_score: float | None
-    baseline_brier_score: float | None  # duration-only survival baseline
-    brier_skill_score: float | None
-    fusion: str = "bayes"  # compat alias of active_model
-    active_model: str = "kernel_bayes"  # the only engine since state v2
-    candidate_brier: dict[str, float | None] = field(default_factory=dict)  # last holdout
-    # Return-based skill behind the maturity (maturity.return_skill)
-    return_recall: float | None = None
-    false_alarms_per_return: float | None = None
-
-
 class ReturnModel(ABC):
     """Abstract per-person return predictor.
 
@@ -124,12 +104,15 @@ class ReturnModel(ABC):
       2. ``observe_transition`` on every person home/away change (cheap: heavier
          refits are deferred to ``resolve``).
       3. ``predict`` every update interval (pure).
-      4. ``log_prediction`` after predict (the model rate-limits and later
-         resolves the entry against the real outcome; it also feeds the GPS
-         likelihood calibration).
-      5. ``resolve`` periodically, so entries whose horizon has elapsed while the
-         person is still away are scored as "no return".
+      4. ``observe_gps`` after predict (queues GPS calibration observations,
+         resolved later against the real outcome).
+      5. ``resolve`` periodically, so observations whose horizon has elapsed while
+         the person is still away are scored as "no return".
       6. ``to_dict`` / ``from_dict`` for persistence (JSON-safe).
+
+    The integration drives ``model.PersonModel``, which owns the permanent episode
+    store, the scores and the maturity, and uses this contract's implementation as
+    its prediction engine.
     """
 
     @abstractmethod
@@ -144,7 +127,7 @@ class ReturnModel(ABC):
 
         Default: union of stored and rebuilt episodes/trips (a stored episode whose
         departure is within 10 minutes of a rebuilt one is replaced by the rebuilt
-        one); calibration counts and the prediction log are kept, and the GPS
+        one); calibration counts are kept, and the GPS
         calibration is warmed from ``fixes`` only if it has no observations yet.
         ``replace=True``: forget stored episodes and rebuild everything (incl. the
         GPS calibration) from the given history.
@@ -171,16 +154,12 @@ class ReturnModel(ABC):
         return None
 
     @abstractmethod
-    def log_prediction(self, model_input: ModelInput, prediction: Prediction) -> bool:
-        """Store the prediction for later scoring; returns True if it was logged."""
+    def observe_gps(self, model_input: ModelInput, prediction: Prediction) -> bool:
+        """Queue a GPS calibration observation; returns True if one was queued."""
 
     @abstractmethod
     def resolve(self, now: datetime, is_home: bool) -> int:
-        """Score pending predictions whose outcome is known; returns count resolved."""
-
-    @abstractmethod
-    def maturity(self, now: datetime) -> MaturityReport:
-        """Return the maturity report."""
+        """Resolve pending observations whose outcome is known; returns the count."""
 
     @abstractmethod
     def episodes(self) -> list[AbsenceEpisode]:

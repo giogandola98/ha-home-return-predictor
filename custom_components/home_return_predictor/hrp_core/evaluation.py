@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from .alarms import alarm_runs
 from .base import AbsenceEpisode, ModelConfig
 from .episodes import build_episodes, minutes_between
 
@@ -115,14 +116,16 @@ def replay(
             outcomes.append(minutes_between(t, ep.returned_at) <= horizon_min)
             t += step
         preds = {
-            name: tuple(_checked(name, fn(history, ep.left_at, now), now) for now in times)
+            name: tuple(
+                checked_probability(name, fn(history, ep.left_at, now), now) for now in times
+            )
             for name, fn in predictors.items()
         }
         results.append(EpisodeResult(ep, scored, tuple(times), tuple(outcomes), preds))
     return results
 
 
-def _checked(name: str, value: Any, now: datetime) -> float:
+def checked_probability(name: str, value: Any, now: datetime) -> float:
     """``value`` as a probability; ValueError unless it is a finite float in [0, 1]."""
     try:
         p = float(value)
@@ -191,41 +194,17 @@ def _alarms(
 ) -> tuple[bool, int, float | None]:
     """(caught, false alarm runs, lead minutes) of one absence.
 
-    An alarm is a run of consecutive entries with p >= threshold. A run holding an
-    entry whose outcome is positive catches the return (lead = run start -> return);
-    a run without one is a false alarm (same rule as ``maturity.return_skill``).
+    Delegates to ``alarms.alarm_runs``, the single alarm rule (runs with the default
+    off-hysteresis; a run holding an entry whose outcome is positive catches the
+    return, one without is a false alarm).
     """
-    caught, false_runs, lead = False, 0, None
-    run_start: datetime | None = None
-    run_pos = False
-    for t, y, p in zip(result.times, result.outcomes, probs, strict=True):
-        if p >= threshold:
-            if run_start is None:
-                run_start, run_pos = t, False
-            run_pos = run_pos or y
-        elif run_start is not None:
-            caught, false_runs, lead = _close_run(
-                caught, false_runs, lead, run_start, run_pos, result
-            )
-            run_start = None
-    if run_start is not None:
-        caught, false_runs, lead = _close_run(caught, false_runs, lead, run_start, run_pos, result)
-    return caught, false_runs, lead
-
-
-def _close_run(
-    caught: bool,
-    false_runs: int,
-    lead: float | None,
-    start: datetime,
-    has_pos: bool,
-    result: EpisodeResult,
-) -> tuple[bool, int, float | None]:
-    if not has_pos:
-        return caught, false_runs + 1, lead
-    if not caught:
-        return True, false_runs, minutes_between(start, result.episode.returned_at)
-    return caught, false_runs, lead
+    res = alarm_runs(
+        probs,
+        [int(y) for y in result.outcomes],
+        threshold,
+        minutes_to_return=[minutes_between(t, result.episode.returned_at) for t in result.times],
+    )
+    return res.hit, res.false_alarms, res.lead_min
 
 
 def reliability_table(
@@ -392,6 +371,16 @@ class DurationOnly:
 
     def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
         short, every = self._cache.get(history)
+        return self.from_pools(short, every, left_at, now)
+
+    def from_pools(
+        self, short: Sequence[float], every: Sequence[float], left_at: datetime, now: datetime
+    ) -> float:
+        """The prediction from sorted duration pools (as ``_durations`` builds them).
+
+        Lets a caller that grows the history one episode at a time keep the pools
+        sorted itself (``scoring.replay_scores``) instead of re-sorting per episode.
+        """
         d = max(minutes_between(left_at, now), 0.0)
         long_absence = d > LONG_ABSENCE_MINUTES
         pool = every if long_absence else short
@@ -401,7 +390,7 @@ class DurationOnly:
         return (hi - lo + PSEUDO_WEIGHT * target) / (len(pool) - lo + PSEUDO_WEIGHT)
 
 
-class LegacyPrior:
+class HabitPrior:
     """The v0.4 habit prior (frozen copy passed in as ``prior_module``), habits only.
 
     Mirrors the v0.4 model: episodes and trips keyed separately, weekday of the
@@ -581,7 +570,7 @@ def baseline_predictors(
             horizon_min=horizon_min, step_min=step_min, trip_hours=trip_hours
         ),
         "duration": DurationOnly(horizon_min=horizon_min, trip_hours=trip_hours),
-        "v0.4": LegacyPrior(
+        "v0.4": HabitPrior(
             prior_module,
             tz=tz,
             horizon_min=horizon_min,
