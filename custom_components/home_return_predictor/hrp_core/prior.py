@@ -89,18 +89,49 @@ class PriorResult:
 class EpisodeKey:
     """Precomputed per-episode quantities used by the prior (cacheable)."""
 
-    left_ts: float  # POSIX seconds
+    # POSIX seconds of the departure, moved later by the time spent on trips since then:
+    # the habit clock stops while away for days (only used for the recency decay)
+    left_ts: float
     duration: float  # minutes
     tod: float  # local minute of day of departure
     weekday: int
     is_holiday: bool
 
 
-def episode_keys(episodes: Sequence[AbsenceEpisode], tz: tzinfo | None) -> list[EpisodeKey]:
-    """Precompute EpisodeKey for each episode."""
+def trip_spans(trips: Sequence[AbsenceEpisode]) -> list[tuple[float, float]]:
+    """(start, end) POSIX seconds of the trips, sorted."""
+    return sorted((t.left_at.timestamp(), t.returned_at.timestamp()) for t in trips)
+
+
+def trip_seconds(spans: Sequence[tuple[float, float]], start: float, end: float) -> float:
+    """Seconds of ``[start, end]`` spent on the trips."""
+    total = 0.0
+    for a, b in spans:
+        lo, hi = max(a, start), min(b, end)
+        if hi > lo:
+            total += hi - lo
+    return total
+
+
+def active_age_days(ts: float, now_ts: float, spans: Sequence[tuple[float, float]] = ()) -> float:
+    """Days from ``ts`` to ``now_ts`` not spent on trips (the habit clock)."""
+    return (now_ts - ts - trip_seconds(spans, ts, now_ts)) / 86400.0
+
+
+def episode_keys(
+    episodes: Sequence[AbsenceEpisode],
+    tz: tzinfo | None,
+    trips: Sequence[AbsenceEpisode] = (),
+) -> list[EpisodeKey]:
+    """Precompute EpisodeKey for each episode.
+
+    ``trips``: the time spent on them after an episode does not age it (a two-week
+    holiday does not make the habits from before it two weeks older).
+    """
+    spans = trip_spans(trips)
     return [
         EpisodeKey(
-            e.left_at.timestamp(),
+            e.left_at.timestamp() + trip_seconds(spans, e.left_at.timestamp(), math.inf),
             e.duration_minutes,
             minute_of_day(to_local(e.left_at, tz)),
             e.weekday,
