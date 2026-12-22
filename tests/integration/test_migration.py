@@ -117,15 +117,18 @@ async def test_v1_store_migrates_with_backup_and_absence_in_progress_closes_once
 
     runtime = coordinator.persons[A]
     assert runtime.is_home is False and runtime.left_at == v1_left_at
-    assert len(runtime.model.episodes()) == len(v1_model["episodes"])
-    assert runtime.model.away_since == v1_left_at
+    assert runtime.model.episode_counts()["e"] == len(v1_model["episodes"])
+    assert runtime.model.away_since == v1_left_at.replace(microsecond=0)  # whole seconds
+    assert runtime.model.maturity(0.6).scored_absences > 0  # A13: maturity defined
 
     # comes home: the absence that started before the upgrade closes
     freezer.tick(timedelta(hours=2))
     await _set(hass, home=True)
     await coordinator.async_refresh()
     await coordinator.storage.async_save(coordinator._store_data())
-    assert len(_a_columns(hass_storage)["l"]) == migrated + 1  # saved mid-blip
+    # saved mid-blip: the arrival waits for the home-blip rule, nothing closed yet
+    assert len(_a_columns(hass_storage)["l"]) == migrated
+    assert hass_storage[KEY]["data"]["persons"][A]["absence"]["arrival"] is not None
 
     # home blip: leaves again after 2 minutes, back for good later
     freezer.tick(timedelta(minutes=2))
@@ -185,7 +188,7 @@ async def test_failed_backup_logs_and_still_migrates(
     assert not v1_on_disk.with_name(v1_on_disk.name + ".v1.bak").exists()
     assert hass_storage[KEY]["version"] == 2
     assert hass_storage[KEY]["data"]["schema"] == 3
-    assert len(entry.runtime_data.persons[A].model.episodes()) > 0
+    assert entry.runtime_data.persons[A].model.episode_counts()["e"] > 0
 
 
 async def test_migration_warns_about_the_dropped_log(

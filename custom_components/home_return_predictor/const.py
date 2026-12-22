@@ -83,7 +83,7 @@ HISTORY_FIX_MIN_INTERVAL_S: Final = 60  # history fixes downsampled to 1 per min
 SAVE_DELAY_SECONDS: Final = 600  # coalesce saves; final write on unload / HA stop
 FIX_WINDOW_MINUTES: Final = 30
 MAX_FIX_ACCURACY_M: Final = 250.0
-DIAGNOSTICS_LOG_ENTRIES: Final = 50
+DIAGNOSTICS_SCORE_RECORDS: Final = 60  # the maturity window
 
 # Service fields
 ATTR_PERSON: Final = "person"

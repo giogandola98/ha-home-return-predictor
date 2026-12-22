@@ -126,6 +126,10 @@ class ReturnEtaSensor(HRPPersonSensor):
         return attrs
 
 
+def _round(value: float | None, digits: int) -> float | None:
+    return round(value, digits) if value is not None else None
+
+
 class ModelMaturitySensor(HRPPersonSensor):
     """How well the model knows the person."""
 
@@ -147,21 +151,27 @@ class ModelMaturitySensor(HRPPersonSensor):
         attrs = super().extra_state_attributes
         if (result := self.result) is not None:
             report = result.maturity
+            per_return = round(report.false_alarms / report.hits, 3) if report.hits else None
             attrs.update(
+                # spec §4.11 (0.5.0): the inputs of the episode-based maturity
+                coverage=_round(report.coverage, 3),
+                hits=report.hits,
+                false_alarms=report.false_alarms,
+                scored_absences=report.scored_absences,
+                observed_days=report.observed_days,
+                median_lead_minutes=_round(report.median_lead_minutes, 1),
+                brier_skill=_round(report.brier_skill, 4),
+                # v0.4 names kept, mapped onto the same window
                 episodes=report.episodes,
-                effective_episodes=round(report.effective_episodes, 2),
-                resolved_predictions=report.resolved_predictions,
-                brier_score=report.brier_score,
-                baseline_brier_score=report.baseline_brier_score,
-                brier_skill_score=report.brier_skill_score,
-                fusion=getattr(report, "fusion", None),
+                effective_episodes=report.scored_absences,
+                resolved_predictions=report.scored_landmarks,
+                brier_score=_round(report.habit_brier, 4),
+                baseline_brier_score=_round(report.baseline_brier, 4),
+                brier_skill_score=_round(report.brier_skill, 4),
+                return_recall=_round(report.coverage, 3),
+                false_alarms_per_return=per_return,
+                fusion="bayes",
                 active_model=result.active_model,
-                candidate_brier=dict(getattr(report, "candidate_brier", None) or {}),
-                return_recall=getattr(report, "return_recall", None),
-                false_alarms_per_return=getattr(report, "false_alarms_per_return", None),
-                challenger_enabled=self.coordinator.challenger_enabled,
-                numpy_available=self.coordinator.numpy_available,
-                sklearn_available=self.coordinator.numpy_available,  # deprecated alias
                 selected_mode=result.mode,
                 effective_mode=result.effective_mode,
             )

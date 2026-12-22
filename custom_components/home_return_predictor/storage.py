@@ -10,11 +10,24 @@ version 2, document schema v3, spec §4.3)::
           "mode": "auto",
           "presence": {"is_home": false, "left_at": 1798000000, "event_left_at": null},
           "bootstrapped": true,
+          # PersonModel.to_dict() (hrp_core/model.py documents each block):
           "episodes": {"v": 1, "l": [...], "r": [...], "k": "...", "dt": "...", "src": "..."},
-          "legacy": {...}   # interim v0.4 runtime state, TODO(Task 9): remove
+          "absence": {"is_home": false, "since": 1798000000, "holiday": false,
+                      "arrival": null},
+          "scores": {"h": 90, "i": [...], "n": [...], "hb": [...], "bb": [...],
+                     "hp": [...], "p": [...]},
+          "gps": {"lr": {...}, "pending": [...], "segments": {...}},
+          "open": {"t0": 1798000000, "p": "base64"}
         }
       }
     }
+
+Differences from spec §4.3: ``absence`` holds the model's own presence state (the
+absence start, its holiday flag and the arrival waiting for the home-blip rule);
+``scores`` keeps only the last 60 scorable absences, with the habit replay bytes
+``hp`` next to the served bytes ``p`` and the horizon ``h`` they were scored for;
+``gps`` holds the 0.4.1 LR calibrator until Phase 4 replaces it with ``cells``. An
+interim ``legacy`` block written by development builds is dropped on load.
 
 Major version 1 (schema 1, v0.4: ``persons.<id>.model`` = the v0.4 model dict) is
 migrated by ``hrp_core.migrate``. Before migrating, the original file is copied
@@ -43,6 +56,7 @@ _LOGGER = logging.getLogger(__name__)
 
 STORAGE_SCHEMA = SCHEMA_V3
 BACKUP_SUFFIX = ".v1.bak"
+LEGACY_KEY = "legacy"  # interim v0.4 bridge of development builds; dropped on load
 
 type StoredData = dict[str, Any]
 
@@ -120,6 +134,9 @@ class HRPStorage:
             return {"schema": STORAGE_SCHEMA, "persons": {}}
         if not isinstance(data.get("persons"), dict):
             data["persons"] = {}
+        for person in data["persons"].values():
+            if isinstance(person, dict):
+                person.pop(LEGACY_KEY, None)
         return data
 
     def async_schedule_save(self, data_func: Callable[[], StoredData]) -> None:

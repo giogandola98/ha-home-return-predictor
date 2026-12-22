@@ -18,7 +18,6 @@ from custom_components.home_return_predictor.const import (
 )
 from custom_components.home_return_predictor.hrp_core import KernelBayesReturnModel, ModelConfig
 from custom_components.home_return_predictor.hrp_core.base import PresenceTransition
-from custom_components.home_return_predictor.hrp_core.legacy_maturity import LogEntry
 
 from .conftest import ALICE, BOB, HOME_LAT, HOME_LON, person_attrs
 
@@ -37,24 +36,26 @@ def _v1_state_with_gbm_champion() -> dict[str, Any]:
             PresenceTransition(left + timedelta(hours=8), True),
         ]
     model.load_history(transitions)
+    entries = []
     for i in range(50):
         ts = now - timedelta(hours=5, minutes=10 * i)
-        model._log.resolved.append(
-            LogEntry(
-                ts,
-                0.1,
-                0.1,
-                None,
-                ts + timedelta(minutes=90),
-                0,
-                [0.0] * 7,
-                0.1,
-                [0.0] * N_CHALLENGER_FEATURES,
-            )  # fmt: skip
+        entries.append(
+            {
+                "ts": ts.isoformat(),
+                "p": 0.1,
+                "prior": 0.1,
+                "cls": None,
+                "hend": (ts + timedelta(minutes=90)).isoformat(),
+                "outcome": 0,
+                "f": [0.0] * 7,
+                "b": 0.1,
+                "x": [0.0] * N_CHALLENGER_FEATURES,
+            }
         )
     data = model.to_dict()
     data.update(
         version=1,
+        log={"resolved": entries, "pending": []},
         stacker={"weights": [0.1] * 8, "active": True, "trained_on": 400},
         selection={"champion": "gbm", "streak": {}, "brier": {"gbm": 0.01}, "evaluations": 3},
         challenger_enabled=True,
@@ -91,8 +92,7 @@ async def test_v1_state_with_gbm_champion_loads_on_the_kernel_engine(
     coordinator = entry.runtime_data
     assert coordinator.challenger_enabled is False
     model = coordinator.persons[ALICE].model
-    assert len(model.episodes()) == len(stored["episodes"])
-    assert model._log.resolved == []  # prediction log dropped by the v3 migration (D2)
+    assert model.episode_counts()["e"] == len(stored["episodes"])
     # leave: a defined prediction from the kernel engine
     lat = HOME_LAT + 5_000 / 111_195
     hass.states.async_set(ALICE, "not_home", person_attrs("Alice", lat, HOME_LON))
@@ -101,13 +101,14 @@ async def test_v1_state_with_gbm_champion_loads_on_the_kernel_engine(
     p = float(hass.states.get("sensor.alice_return_probability").state)
     assert 0 < p < 100
     attrs = hass.states.get("sensor.alice_model_maturity").attributes
-    assert attrs["active_model"] == "kernel_bayes" and attrs["challenger_enabled"] is False
+    assert attrs["active_model"] == "kernel_bayes"
+    assert "challenger_enabled" not in attrs  # challenger attributes removed (spec §4.11)
     assert hass.states.get("binary_sensor.alice_returning").attributes["active_model"] == (
         "kernel_bayes"
     )
     saved = coordinator.persons[ALICE].model.to_dict()
-    assert saved["version"] == 2
-    assert not {"stacker", "selection", "challenger", "last_training"} & set(saved)
+    assert set(saved) == {"episodes", "absence", "scores", "gps", "open"}
+    assert saved["scores"]["i"]  # habit replay rebuilt the scores; the log is gone (D2)
 
 
 async def test_options_flow_hides_and_keeps_the_retired_option(
