@@ -421,3 +421,64 @@ class CalibrationSegments:
         calm = data.get("calm")
         seg.calm_since = datetime.fromisoformat(calm) if calm else None
         return seg
+
+
+# ------------------------------------------------------- pending GPS observations
+@dataclass(frozen=True, slots=True)
+class PendingObservation:
+    """A GPS calibration observation waiting for its outcome.
+
+    ``cls`` was seen at ``ts``; the outcome is "returned by ``horizon_end``".
+    """
+
+    ts: datetime
+    cls: str
+    horizon_end: datetime
+
+
+def resolve_pending(
+    pending: Sequence[PendingObservation],
+    *,
+    arrival: datetime | None = None,
+    now: datetime | None = None,
+) -> tuple[list[tuple[str, bool]], list[PendingObservation]]:
+    """Split pending observations into ((class, returned) outcomes, still pending).
+
+    With ``arrival``: observations whose window contains it returned, elapsed windows
+    did not, and observations made after the arrival are stale (dropped). With ``now``
+    only (still away): elapsed windows did not return.
+    """
+    done: list[tuple[str, bool]] = []
+    keep: list[PendingObservation] = []
+    for obs in pending:
+        if arrival is not None:
+            if obs.ts <= arrival <= obs.horizon_end:
+                done.append((obs.cls, True))
+            elif obs.horizon_end < arrival:
+                done.append((obs.cls, False))
+        elif now is not None and obs.horizon_end < now:
+            done.append((obs.cls, False))
+        else:
+            keep.append(obs)
+    return done, keep
+
+
+def encode_pending(pending: Sequence[PendingObservation]) -> list[list[Any]]:
+    """``[[ts, class, horizon_end], ...]`` with ISO timestamps (JSON-safe, exact)."""
+    return [[o.ts.isoformat(), o.cls, o.horizon_end.isoformat()] for o in pending]
+
+
+def decode_pending(data: Any) -> list[PendingObservation]:
+    """Inverse of :func:`encode_pending`; unreadable rows are skipped."""
+    out: list[PendingObservation] = []
+    if not isinstance(data, list):
+        return out
+    for row in data:
+        try:
+            ts, cls, end = row
+            start, stop = datetime.fromisoformat(ts), datetime.fromisoformat(end)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(cls, str) and start.tzinfo is not None and stop.tzinfo is not None:
+            out.append(PendingObservation(start, cls, stop))
+    return out

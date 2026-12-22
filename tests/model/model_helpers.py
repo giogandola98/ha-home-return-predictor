@@ -47,3 +47,58 @@ def away_input(
         left_at=local(day, left_minutes),
         fixes=fixes or (),
     )
+
+
+def drive_person(
+    model,  # hrp_core.model.PersonModel
+    timeline,  # hrp_core.synthetic.Timeline
+    *,
+    step_min: float = 10.0,
+    threshold: float = 0.6,
+    fix_lookback_min: float = 30.0,
+    on_close=None,  # callback(model, episode) after each closed absence
+):
+    """Drive a ``PersonModel`` like the coordinator over the *reported* transitions.
+
+    While away, every ``step_min`` from the departure: predict with the recent fixes,
+    feed the GPS calibration, record the landmark and resolve; at home, the arrival
+    is confirmed after ``MIN_HOME_STAY_MINUTES`` (as the periodic update does).
+    Returns the list of (episode, maturity report) after each close.
+    """
+    from hrp_core.base import PresenceTransition
+    from hrp_core.episodes import MIN_HOME_STAY_MINUTES
+
+    out = []
+    trans = sorted(timeline.transitions, key=lambda t: t.ts)
+    step = timedelta(minutes=step_min)
+    lookback = timedelta(minutes=fix_lookback_min)
+    stay = timedelta(minutes=MIN_HOME_STAY_MINUTES)
+
+    def closed(ep) -> None:
+        if ep is not None:
+            out.append((ep, model.maturity(threshold)))
+            if on_close is not None:
+                on_close(model, ep)
+
+    for i, tr in enumerate(trans):
+        closed(model.observe_transition(PresenceTransition(tr.ts, tr.is_home)))
+        nxt = trans[i + 1].ts if i + 1 < len(trans) else None
+        if tr.is_home:
+            if nxt is None or nxt - tr.ts >= stay:
+                closed(model.resolve(tr.ts + stay, True))
+            continue
+        left = model.away_since or tr.ts
+        t = left + step * max(1, int((tr.ts - left) / step) + 1)
+        while nxt is not None and t < nxt:
+            inp = ModelInput(
+                now=t,
+                is_home=False,
+                left_at=left,
+                fixes=timeline.recent_fixes(t, lookback, left),
+            )
+            pred = model.predict(inp)
+            model.observe_gps(inp, pred)
+            model.observe_landmark(t, pred.probability)
+            model.resolve(t, False)
+            t += step
+    return out

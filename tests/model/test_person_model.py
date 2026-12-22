@@ -1,0 +1,237 @@
+"""``PersonModel``: episode store, landmarks, scores, GPS state, persistence."""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from model_helpers import CONFIG, approach_fixes, drive_person
+
+from hrp_core import KernelBayesReturnModel, ModelInput, PresenceTransition, prior
+from hrp_core.episodes import MIN_HOME_STAY_MINUTES, EpisodeStore
+from hrp_core.evaluation import LegacyPrior
+from hrp_core.model import MISSING, PersonModel
+from hrp_core.scoring import replay_scores
+from hrp_core.synthetic import fixed_schedule_person
+from hrp_core.types import Episode
+
+T0 = datetime(2026, 3, 2, 7, 0, tzinfo=UTC)  # a Monday
+STAY = timedelta(minutes=MIN_HOME_STAY_MINUTES)
+
+
+def _away(model: PersonModel, left: datetime, minutes: int, fixes=None) -> None:  # type: ignore[no-untyped-def]
+    """Predict + landmark every 10 minutes of an absence that started at ``left``."""
+    for k in range(1, minutes // 10 + 1):
+        now = left + timedelta(minutes=10 * k)
+        if now >= left + timedelta(minutes=minutes):
+            break
+        inp = ModelInput(now=now, is_home=False, left_at=left, fixes=fixes(now) if fixes else ())
+        pred = model.predict(inp)
+        model.observe_gps(inp, pred)
+        model.observe_landmark(now, pred.probability)
+
+
+def _day(model: PersonModel, left: datetime, hours: float, fixes=None) -> Episode | None:  # type: ignore[no-untyped-def]
+    model.observe_transition(PresenceTransition(left, False))
+    _away(model, left, int(hours * 60), fixes)
+    back = left + timedelta(hours=hours)
+    model.observe_transition(PresenceTransition(back, True))
+    return model.resolve(back + STAY, True)
+
+
+def test_close_appends_one_live_episode_with_served_landmarks() -> None:
+    model = PersonModel(CONFIG)
+    for d in range(10):
+        _day(model, T0 + timedelta(days=d), 9)
+    eps = model.store.all()
+    assert len(eps) == 10 and {e.source for e in eps} == {"l"} and {e.kind for e in eps} == {"e"}
+    rec = model.records()[-1]
+    assert rec.n == 53 and rec.served is not None and len(rec.served) == rec.n
+    assert MISSING not in rec.served
+    report = model.maturity(0.6)
+    assert report.scored_absences == 10 and report.episodes == 10
+
+
+def test_arrival_closes_only_after_the_minimum_stay_and_a_blip_continues() -> None:
+    model = PersonModel(CONFIG)
+    model.observe_transition(PresenceTransition(T0, False))
+    _away(model, T0, 180)
+    sampled = model.open_buffer()
+    back = T0 + timedelta(hours=3)
+    assert model.observe_transition(PresenceTransition(back, True)) is None
+    assert model.resolve(back + timedelta(minutes=2), True) is None  # not yet confirmed
+    assert len(model.store) == 0
+    model.observe_transition(PresenceTransition(back + timedelta(minutes=3), False))
+    assert model.away_since == T0 and model.open_buffer() == sampled  # same absence
+    final = T0 + timedelta(hours=5)
+    model.observe_transition(PresenceTransition(final, True))
+    episode = model.resolve(final + STAY, True)
+    assert episode is not None and episode.left_at == T0 and episode.returned_at == final
+    assert len(model.store) == 1
+
+
+def test_short_absence_dropped_and_long_absence_is_a_trip_without_record() -> None:
+    model = PersonModel(CONFIG)
+    assert _day(model, T0, 0.1) is None  # 6 minutes: GPS noise
+    trip = _day(model, T0 + timedelta(days=1), 40)
+    assert trip is not None and trip.kind == "t"
+    assert model.records() == [] and model.store.all() == [trip]
+
+
+def test_restart_mid_absence_keeps_one_episode_and_both_halves() -> None:
+    model = PersonModel(CONFIG)
+    for d in range(5):
+        _day(model, T0 + timedelta(days=d), 9)
+    left = T0 + timedelta(days=5)
+    model.observe_transition(PresenceTransition(left, False))
+    _away(model, left, 60)  # landmarks 1-5
+    first = model.open_buffer()
+    restored = PersonModel.from_dict(json.loads(json.dumps(model.to_dict())), CONFIG)
+    assert restored.away_since == left and restored.open_buffer() == first
+    # down for 30 minutes, then sampled again from 100 minutes on
+    for k in range(10, 18):
+        now = left + timedelta(minutes=10 * k)
+        inp = ModelInput(now=now, is_home=False, left_at=left)
+        restored.observe_landmark(now, restored.predict(inp).probability)
+    back = left + timedelta(minutes=185)
+    restored.observe_transition(PresenceTransition(back, True))
+    episode = restored.resolve(back + STAY, True)
+    assert episode is not None and episode.left_at == left
+    assert len(restored.store) == 6
+    rec = restored.records()[-1]
+    assert rec.index == int(left.timestamp()) and rec.n == 18
+    assert rec.served[:5] == first
+    assert rec.served[5:9] == rec.habit[5:9]  # the gap takes the habit replay
+    assert MISSING not in rec.served
+
+
+def test_predict_is_the_full_v04_path_including_gps() -> None:
+    """Same history as the v0.4 engine: identical predictions, GPS fusion included."""
+    tl = fixed_schedule_person(days=30, seed=2)
+    model = PersonModel(CONFIG)
+    drive_person(model, tl)
+    engine = KernelBayesReturnModel(CONFIG)
+    # the store keeps whole seconds (schema v3)
+    engine.load_history(
+        [PresenceTransition(t.ts.replace(microsecond=0), t.is_home) for t in tl.transitions]
+    )
+    engine.calibrator = model.engine.calibrator
+    left = tl.absences[-1].returned_at + timedelta(hours=14)
+    model.observe_transition(PresenceTransition(left, False))
+    engine.observe_transition(PresenceTransition(left, False))
+    now = left + timedelta(hours=8)
+    inp = ModelInput(now=now, is_home=False, left_at=left, fixes=approach_fixes(now, 6000, 40))
+    ours, theirs = model.predict(inp), engine.predict(inp)
+    assert ours == theirs
+    assert ours.likelihood_ratio > 1.0 and ours.probability > ours.prior_probability
+
+
+def test_gps_calibration_survives_a_restart() -> None:
+    tl = fixed_schedule_person(days=20, seed=4)
+    model = PersonModel(CONFIG)
+    drive_person(model, tl)
+    assert model.engine.calibrator.has_observations()
+    restored = PersonModel.from_dict(json.loads(json.dumps(model.to_dict())), CONFIG)
+    assert restored.engine.calibrator.to_dict() == model.engine.calibrator.to_dict()
+    assert restored.engine._calib_pending == model.engine._calib_pending  # noqa: SLF001
+
+
+def test_persisted_scores_cover_only_the_window() -> None:
+    model = PersonModel(CONFIG, window=5)
+    for d in range(12):
+        _day(model, T0 + timedelta(days=d), 9)
+    state = model.to_dict()
+    assert len(state["scores"]["i"]) == 5 and len(model.records()) == 5
+    assert state["scores"]["i"] == [int((T0 + timedelta(days=d)).timestamp()) for d in range(7, 12)]
+
+
+def test_load_history_merges_recorder_episodes_and_live_wins() -> None:
+    model = PersonModel(CONFIG)
+    _day(model, T0, 9)
+    recorder = [
+        PresenceTransition(T0 - timedelta(days=1), False),
+        PresenceTransition(T0 - timedelta(days=1) + timedelta(hours=8), True),
+        PresenceTransition(T0 + timedelta(minutes=3), False),  # the live one, 3 min off
+        PresenceTransition(T0 + timedelta(hours=9), True),
+    ]
+    assert model.load_history(recorder) == 1
+    assert [e.source for e in model.store.all()] == ["r", "l"]
+
+
+def test_reset_forgets_everything_and_moves_the_version() -> None:
+    model = PersonModel(CONFIG)
+    _day(model, T0, 9)
+    version = model.version
+    model.reset()
+    assert len(model.store) == 0 and model.records() == [] and model.version > version
+    assert not model.engine.calibrator.has_observations()
+
+
+def test_corrupt_blocks_fall_back_to_defaults() -> None:
+    model = PersonModel(CONFIG)
+    for d in range(3):
+        _day(model, T0 + timedelta(days=d), 9)
+    state = json.loads(json.dumps(model.to_dict()))
+    state["scores"]["hp"][0] = "not base64!"
+    state["gps"] = "garbage"
+    state["open"] = {"t0": 1, "p": "AAAA"}  # another absence
+    restored = PersonModel.from_dict(state, CONFIG)
+    assert restored.records() == [] and restored.needs_rescore()
+    assert not restored.engine.calibrator.has_observations()
+    assert restored.rescore() == 3
+
+
+def _store(n: int) -> EpisodeStore:
+    eps = []
+    for d in range(n):
+        left = T0 + timedelta(days=d * 0.5)
+        eps.append(Episode(left, left + timedelta(hours=3 + (d % 5)), "e", "w", "m"))
+    return EpisodeStore(eps)
+
+
+def test_replay_overhead_at_5000_episodes() -> None:
+    """History build + duration baseline of ``replay_scores`` with a free habit predictor.
+
+    Task 9 measurement: 18.4 s before (baseline re-sorted every history), 1.0 s after
+    (pools kept sorted incrementally); the history slicing alone 3.3 s -> 0.2 s.
+    """
+    store = _store(5000)
+    start = time.perf_counter()
+    out = replay_scores(store, lambda h, left, now: 0.5, 90.0, tz=UTC)
+    elapsed = time.perf_counter() - start
+    assert len(out) == 5000
+    assert elapsed < 4.0, elapsed  # ~1 s on the dev machine; CI margin
+
+
+def test_incremental_baseline_matches_the_plain_one() -> None:
+    from hrp_core.scoring import score_episode
+
+    store = _store(40)
+    habit = LegacyPrior(prior, tz=UTC)
+    replayed = replay_scores(store, habit, 90.0, tz=UTC)
+    eps = store.all()
+    for i in (0, 5, 39):
+        history = [e for e in eps if e.returned_at <= eps[i].left_at]
+        assert score_episode(history, eps[i], habit, None, 90.0, tz=UTC) == replayed[i]
+
+
+def test_rescore_of_the_window_at_5000_episodes_is_bounded() -> None:
+    model = PersonModel.from_dict({"episodes": _store(5000).to_columns()}, CONFIG)
+    start = time.perf_counter()
+    assert model.rescore() == 60
+    elapsed = time.perf_counter() - start
+    assert model.maturity(0.6).scored_absences == 60
+    assert elapsed < 30.0, elapsed  # measured in the Task 9 report
+
+
+@pytest.mark.parametrize("only", [None, set()])
+def test_replay_only_filter(only) -> None:  # type: ignore[no-untyped-def]
+    store = _store(20)
+    habit = LegacyPrior(prior, tz=UTC)
+    full = replay_scores(store, habit, 90.0, tz=UTC)
+    some = replay_scores(store, habit, 90.0, tz=UTC, only=only)
+    assert some == (full if only is None else [])
+    picked = {full[3].index, full[17].index}
+    assert replay_scores(store, habit, 90.0, tz=UTC, only=picked) == [full[3], full[17]]

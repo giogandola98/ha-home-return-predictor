@@ -6,7 +6,7 @@ cautiously". The window is counted in absences, and nothing here depends on the
 calendar or on "now": holidays, trips, illness and outages leave it unchanged. It moves
 only when a scorable absence closes.
 
-The v0.4 prediction-log maturity lives in ``legacy_maturity`` until Task 9.
+The v0.4 prediction-log maturity is gone (0.5.0).
 """
 
 from __future__ import annotations
@@ -100,6 +100,11 @@ class MaturityReport:
     observed_days: int  # local dates with a routine departure (all history)
     median_lead_minutes: float | None
     brier_skill: float | None  # 1 - sum(habit Brier) / sum(baseline Brier), window
+    # Window totals behind ``brier_skill`` (the v0.4 attribute names map onto them).
+    scored_landmarks: int = 0  # landmarks of the scored absences
+    habit_brier: float | None = None  # mean per landmark, habit replay
+    baseline_brier: float | None = None  # mean per landmark, duration-only baseline
+    episodes: int = 0  # routine episodes in the store (all history)
 
 
 MAX_EARLY_FALSE_ALARMS = 1  # per absence: each close moves maturity by a bounded step
@@ -203,7 +208,7 @@ def maturity(
     scored.sort(key=lambda pair: pair[0].left_at)
     scored = scored[-window:] if window > 0 else []
 
-    hits = false_alarms = 0
+    hits = false_alarms = landmarks_n = 0
     leads: list[float] = []
     habit_sum = base_sum = 0.0
     for ep, rec in scored:
@@ -217,10 +222,24 @@ def maturity(
                 leads.append(res.lead_min)
         habit_sum += rec.habit_brier
         base_sum += rec.base_brier
+        landmarks_n += rec.n
 
     n = len(scored)
     if n == 0:
-        return MaturityReport(0.0, None, 0, 0, 0, days, None, None)
+        return MaturityReport(0.0, None, 0, 0, 0, days, None, None, episodes=len(routine))
     value = beta_quantile(MATURITY_QUANTILE, PRIOR_HITS + hits, PRIOR_FALSE_ALARMS + false_alarms)
     skill = 1.0 - habit_sum / base_sum if base_sum > 1e-12 else None
-    return MaturityReport(value, hits / n, hits, false_alarms, n, days, _median(leads), skill)
+    return MaturityReport(
+        value,
+        hits / n,
+        hits,
+        false_alarms,
+        n,
+        days,
+        _median(leads),
+        skill,
+        scored_landmarks=landmarks_n,
+        habit_brier=habit_sum / landmarks_n if landmarks_n else None,
+        baseline_brier=base_sum / landmarks_n if landmarks_n else None,
+        episodes=len(routine),
+    )

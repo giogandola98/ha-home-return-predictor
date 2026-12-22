@@ -9,14 +9,14 @@ restarts never erase skill.
 from __future__ import annotations
 
 import bisect
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 
 from .alarms import DEFAULT_STEP_MIN, AlarmResult, alarm_runs
 from .base import AbsenceEpisode
 from .episodes import EpisodeStore, minutes_between
-from .evaluation import DurationOnly, Predictor, checked_probability
+from .evaluation import DurationOnly, Predictor, checked_probability, is_trip
 from .types import Episode
 
 __all__ = [
@@ -126,11 +126,19 @@ def _score(
     served: bytes | None,
     horizon_min: float,
     step_min: int,
+    pools: tuple[Sequence[float], Sequence[float]] | None = None,
 ) -> ScoreRecord:
     times = landmarks(episode.left_at, episode.returned_at, step_min)
     if served is not None and len(served) != len(times):
         raise ValueError(f"served has {len(served)} bytes for {len(times)} landmarks")
-    base = DurationOnly(horizon_min=horizon_min)
+    duration_only = DurationOnly(horizon_min=horizon_min)
+    if pools is None:
+        base: Predictor = duration_only
+    else:  # the same prediction from duration pools kept sorted by the caller
+
+        def base(_history: Sequence[AbsenceEpisode], left_at: datetime, now: datetime) -> float:
+            return duration_only.from_pools(pools[0], pools[1], left_at, now)
+
     habit_sum = base_sum = 0.0
     habit_probs: list[float] = []
     for t in times:
@@ -157,29 +165,52 @@ def replay_scores(
     served: Mapping[int, bytes] | None = None,
     step_min: int = DEFAULT_STEP_MIN,
     tz: tzinfo,
+    only: Collection[int] | None = None,
 ) -> list[ScoreRecord]:
     """Score every routine (kind ``e``) episode of ``store``, oldest first.
 
     Trips and excluded episodes yield no record. Deterministic: the history of an
     episode is the routine episodes that returned at or before its departure.
     ``served`` optionally maps ``ScoreRecord.index`` to the bytes served live.
+    ``only`` restricts the records to these indices (departure epoch seconds); the
+    histories are the same as in a full replay, so each record is identical.
+
+    The history grows incrementally (one insertion per episode, in return order), so
+    building it costs O(n) per scored episode instead of a sort.
     """
     routine = sorted(store.routine(), key=lambda e: e.left_at)
-    adapted = {id(e): to_absence(e, tz) for e in routine}
     by_return = sorted(routine, key=lambda e: e.returned_at)
-    returns = [e.returned_at for e in by_return]
+    wanted = None if only is None else set(only)
+    history: list[AbsenceEpisode] = []  # ended episodes, sorted by departure
+    lefts: list[datetime] = []
+    short: list[float] = []  # DurationOnly pools, kept sorted (no re-sort per episode)
+    every: list[float] = []
+    j = 0
     out: list[ScoreRecord] = []
     for ep in routine:
-        ended = by_return[: bisect.bisect_right(returns, ep.left_at)]
-        history = tuple(adapted[id(e)] for e in sorted(ended, key=lambda e: e.left_at))
+        while j < len(by_return) and by_return[j].returned_at <= ep.left_at:
+            ended = by_return[j]
+            k = bisect.bisect_right(lefts, ended.left_at)
+            lefts.insert(k, ended.left_at)
+            absence = to_absence(ended, tz)
+            history.insert(k, absence)
+            minutes = absence.duration_minutes
+            if not is_trip(absence):
+                bisect.insort(short, minutes)
+            bisect.insort(every, minutes)
+            j += 1
+        index = int(ep.left_at.timestamp())
+        if wanted is not None and index not in wanted:
+            continue
         out.append(
             _score(
-                history,
+                tuple(history),
                 ep,
                 habit,
-                (served or {}).get(int(ep.left_at.timestamp())),
+                (served or {}).get(index),
                 horizon_min,
                 step_min,
+                (short, every),
             )
         )
     return out

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from .base import (
     AbsenceEpisode,
-    MaturityReport,
     ModelConfig,
     ModelInput,
     PositionFix,
@@ -14,11 +13,13 @@ from .base import (
 )
 from .bayes_model import KernelBayesReturnModel
 from .evidence import haversine_m
+from .maturity import MaturityReport
+from .model import PersonModel
 
 
-def create_model(config: ModelConfig | None = None) -> ReturnModel:
-    """Factory used by the integration: the default per-person model."""
-    return KernelBayesReturnModel(config or ModelConfig())
+def create_model(config: ModelConfig | None = None) -> PersonModel:
+    """Factory used by the integration: the per-person model."""
+    return PersonModel(config or ModelConfig())
 
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "MaturityReport",
     "ModelConfig",
     "ModelInput",
+    "PersonModel",
     "PositionFix",
     "Prediction",
     "PresenceTransition",

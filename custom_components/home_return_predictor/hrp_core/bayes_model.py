@@ -1,4 +1,11 @@
-"""KernelBayesReturnModel: kernel survival prior x calibrated GPS likelihood ratio."""
+"""KernelBayesReturnModel: kernel survival prior x calibrated GPS likelihood ratio.
+
+Since 0.5.0 this is the *prediction engine* behind ``model.PersonModel``: the v0.4
+habit prior plus the GPS evidence fusion with the 0.4.1 LR calibrator. The permanent
+episode store, the per-episode scores and the maturity live in ``PersonModel``; the
+v0.4 prediction log is gone. The class still works on its own (scripts, tests): it
+keeps its own episode lists and the home-blip rule. Replaced in Phases 3-4.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +17,6 @@ from typing import Any
 from .arrival import ArrivalDistribution, arrival_tod_density, habit_arrival, with_evidence
 from .base import (
     AbsenceEpisode,
-    MaturityReport,
     ModelConfig,
     ModelInput,
     PositionFix,
@@ -33,8 +39,12 @@ from .evidence import (
     EXTENDED_WINDOW_FACTOR,
     CalibrationSegments,
     LRCalibrator,
+    PendingObservation,
     compute_evidence,
+    decode_pending,
+    encode_pending,
     evidence_key,
+    resolve_pending,
 )
 from .fusion import (
     apply_feasibility,
@@ -43,20 +53,10 @@ from .fusion import (
     min_travel_minutes,
     position_eta_minutes,
 )
-from .legacy_maturity import (  # TODO(Task 9): remove with BayesModel
-    LogEntry,
-    PredictionLog,
-    compact_entry,
-    decode_entries,
-    encode_entries,
-    maturity_report,
-    resolve_entries,
-)
 from .prior import (
     EpisodeKey,
     PriorResult,
     active_age_days,
-    duration_baseline,
     episode_keys,
     estimate_prior,
     trip_spans,
@@ -65,10 +65,9 @@ from .prior import (
 KERNEL_BAYES = "kernel_bayes"  # the only engine (name kept for the attributes)
 FUSION_ALIAS = {KERNEL_BAYES: "bayes"}
 
-# v2: single engine. The learned-engine blocks of v1 (stacker, selection, challenger,
-# last_training, since_refit) are no longer written and are ignored when loading;
-# episodes, trips, GPS calibration and the prediction log are kept.
-STATE_VERSION = 2
+# v3: no prediction log (0.5.0). v1 learned-engine blocks and the v2 log are ignored
+# when loading; episodes, trips and the GPS calibration are kept.
+STATE_VERSION = 3
 EPISODE_RETENTION_HALF_LIVES = 10.0
 MERGE_TOLERANCE = timedelta(minutes=10)  # same departure in stored and recorder data
 
@@ -124,8 +123,7 @@ class KernelBayesReturnModel(ReturnModel):
         # continues the absence): (arrived_at, left_at, away_is_holiday).
         self._arrival: tuple[datetime, datetime, bool] | None = None
         self.calibrator = LRCalibrator()
-        self._log = PredictionLog()
-        self._calib_pending: list[LogEntry] = []
+        self._calib_pending: list[PendingObservation] = []
         self._segments = CalibrationSegments()
         self._tod_density: tuple[Any, Any] | None = None  # arrival() cache, not persisted
         # Bumped whenever the learnt state is discarded (reset / replacing history).
@@ -165,8 +163,6 @@ class KernelBayesReturnModel(ReturnModel):
                     self._away_is_holiday = False
                 self._is_home, self._away_since = built.is_home, built.away_since
         self._key_cache = None
-        for trip in self._trips:
-            self._forget_log(trip.left_at, trip.returned_at)
         fix_list = sorted(fixes, key=lambda f: to_utc(f.ts))
         if fix_list and (replace or not self.calibrator.has_observations()):
             self._warm_calibration(fix_list)
@@ -257,25 +253,10 @@ class KernelBayesReturnModel(ReturnModel):
             self._episodes.append(ep)
         elif kind == KIND_TRIP:
             self._trips.append(ep)
-            self._forget_log(ep.left_at, ep.returned_at)
         else:
             return None
         self._prune(ts)
         return ep
-
-    def _forget_log(self, start: datetime, end: datetime) -> None:
-        """Drop the logged predictions of an absence that turned out to be a trip.
-
-        The log (bounded to ``MAX_RESOLVED`` entries) scores the daily routine: a
-        two-week holiday would otherwise fill most of it with "not back within the
-        horizon" entries and push the everyday absences out.
-        """
-
-        def keep(entry: LogEntry) -> bool:
-            return not start <= entry.ts <= end
-
-        self._log.pending = [e for e in self._log.pending if keep(e)]
-        self._log.resolved = [e for e in self._log.resolved if keep(e)]
 
     def _forget_episode(self, left_at: datetime, returned_at: datetime) -> None:
         """Drop the episode/trip closed by an arrival that turned out to be a blip."""
@@ -288,7 +269,7 @@ class KernelBayesReturnModel(ReturnModel):
         self._key_cache = None
 
     def _settle_arrival(self) -> int:
-        """Score the pending predictions against a confirmed arrival."""
+        """Resolve the pending GPS observations against a confirmed arrival."""
         if self._arrival is None:
             return 0
         arrived = self._arrival[0]
@@ -529,65 +510,50 @@ class KernelBayesReturnModel(ReturnModel):
         """Always the kernel prior x GPS evidence (single engine since state v2)."""
         return KERNEL_BAYES
 
-    # ------------------------------------------------------------ logging/scoring
-    def log_prediction(self, model_input: ModelInput, prediction: Prediction) -> bool:
+    # ------------------------------------------------------------ GPS calibration
+    def observe_gps(self, model_input: ModelInput, prediction: Prediction) -> bool:
+        """Queue a GPS calibration observation for ``prediction`` (resolved later).
+
+        The first time an evidence class is seen in an absence (still/away) or in an
+        approach segment (approach classes) it becomes a pending observation, scored
+        "returned within the horizon" at the arrival or "not" once the horizon
+        elapsed. Nothing during a trip. Returns True when one was queued.
+        """
         if model_input.is_home or prediction.is_home:
             return False
         now = to_utc(model_input.now)
-        horizon_end = now + timedelta(minutes=self.config.horizon_minutes)
         left_at = to_utc(model_input.left_at) if model_input.left_at else self._away_since
         minutes_away = max(minutes_between(left_at, now), 0.0) if left_at else 0.0
         cls = prediction.evidence_key
         if minutes_away > self.config.trip_absence_hours * 60.0:
-            return False  # a trip: not the daily routine the log scores
-        if self._segments.observe(now, cls, _iso(left_at), self.config.horizon_minutes):
-            # Calibration observation: first time this class is seen in this
-            # absence (still/away) or approach segment (approach classes).
-            self._calib_pending.append(
-                compact_entry(
-                    LogEntry(
-                        now, prediction.probability, prediction.prior_probability, cls, horizon_end
-                    )
-                )
-            )
-        entry = LogEntry(
-            now,
-            prediction.probability,
-            prediction.prior_probability,
-            cls,
-            horizon_end,
-        )
-        if self._log.last_logged is not None and (
-            minutes_between(self._log.last_logged, now)
-            < self.config.prediction_log_interval_minutes
+            return False  # a trip: not the daily routine the calibration learns from
+        if cls is None or not self._segments.observe(
+            now, cls, _iso(left_at), self.config.horizon_minutes
         ):
             return False
-        ep_keys, trip_keys = self._keys()
-        entry.base = duration_baseline(
-            ep_keys,
-            trip_keys,
-            now=now,
-            minutes_away=minutes_away,
-            horizon_minutes=self.config.horizon_minutes,
-            half_life_days=self.config.half_life_days,
-        )
-        return self._log.add(compact_entry(entry), self.config.prediction_log_interval_minutes)
+        horizon_end = now + timedelta(minutes=self.config.horizon_minutes)
+        self._calib_pending.append(PendingObservation(now, cls, horizon_end))
+        return True
+
+    def settle_gps(self, *, arrival: datetime | None = None, now: datetime | None = None) -> int:
+        """Resolve pending GPS observations (see ``evidence.resolve_pending``)."""
+        arrival = to_utc(arrival) if arrival is not None else None
+        now = to_utc(now) if now is not None else None
+        done, self._calib_pending = resolve_pending(self._calib_pending, arrival=arrival, now=now)
+        for cls, returned in done:
+            self.calibrator.update(cls, returned)
+        return len(done)
+
+    def drop_stale_gps(self, now: datetime) -> None:
+        """At home: drop pending observations of unknown outcome (horizon passed)."""
+        now = to_utc(now)
+        self._calib_pending = [o for o in self._calib_pending if o.horizon_end >= now]
 
     def _settle(self, *, arrival: datetime | None = None, now: datetime | None = None) -> int:
-        resolved, self._log.pending = resolve_entries(self._log.pending, arrival=arrival, now=now)
-        done_cal, self._calib_pending = resolve_entries(
-            self._calib_pending, arrival=arrival, now=now
-        )
-        for entry in done_cal:
-            if entry.approach_class is not None:
-                self.calibrator.update(entry.approach_class, entry.outcome == 1)
-        ref = arrival or now
-        if ref is None or not resolved:
-            return 0
-        self._log.settle(resolved, ref)
-        return len(resolved)
+        return self.settle_gps(arrival=arrival, now=now)
 
     def resolve(self, now: datetime, is_home: bool) -> int:
+        """Resolve pending GPS observations; returns how many were resolved."""
         now = to_utc(now)
         if is_home:
             count = 0
@@ -595,22 +561,53 @@ class KernelBayesReturnModel(ReturnModel):
                 if minutes_between(self._arrival[0], now) < MIN_HOME_STAY_MINUTES:
                     return 0  # a quick new departure would continue the absence
                 count = self._settle_arrival()
-            # Drop orphans of unknown outcome.
-            self._log.pending = [e for e in self._log.pending if e.horizon_end >= now]
-            self._calib_pending = [e for e in self._calib_pending if e.horizon_end >= now]
+            self.drop_stale_gps(now)
             return count
         return self._settle(now=now)
 
-    def maturity(self, now: datetime) -> MaturityReport:
-        return maturity_report(
-            self._episodes,
-            self._log.resolved,
-            to_utc(now),
-            self.config.half_life_days,
-            fusion=FUSION_ALIAS[self._serving_model()],
-            active_model=self._serving_model(),
-            trips=self._trips,
-        )
+    # ------------------------------------------------- engine view (PersonModel)
+    def set_history(self, episodes: list[AbsenceEpisode], trips: list[AbsenceEpisode]) -> None:
+        """Replace the episode lists (``PersonModel`` owns the permanent store)."""
+        self._episodes, self._trips = list(episodes), list(trips)
+        self._key_cache = None
+
+    def set_presence(
+        self, is_home: bool | None, away_since: datetime | None, away_is_holiday: bool
+    ) -> None:
+        """Mirror ``PersonModel``'s presence (departure holiday flag, absence start)."""
+        self._is_home = is_home
+        self._away_since = to_utc(away_since) if away_since is not None else None
+        self._away_is_holiday = away_is_holiday
+        self._arrival = None
+
+    def warm_gps(self, fixes: Iterable[PositionFix]) -> None:
+        """Calibrate the GPS LR from scratch from historical fixes over the episodes."""
+        fix_list = sorted(fixes, key=lambda f: to_utc(f.ts))
+        if fix_list:
+            self._warm_calibration(fix_list)
+
+    def gps_to_dict(self) -> dict[str, Any]:
+        """GPS calibration state (JSON-safe): LR counts, pending observations, segments."""
+        return {
+            "lr": self.calibrator.to_dict(),
+            "pending": encode_pending(self._calib_pending),
+            "segments": self._segments.to_dict(),
+        }
+
+    def gps_from_dict(self, data: Any) -> None:
+        """Restore :meth:`gps_to_dict` output; unreadable parts start from defaults."""
+        if not isinstance(data, dict):
+            data = {}
+        lr = data.get("lr")
+        self.calibrator = LRCalibrator.from_dict(lr) if isinstance(lr, dict) else LRCalibrator()
+        self._calib_pending = decode_pending(data.get("pending"))
+        segments = data.get("segments")
+        try:
+            self._segments = CalibrationSegments.from_dict(
+                segments if isinstance(segments, dict) else {}
+            )
+        except (TypeError, ValueError):
+            self._segments = CalibrationSegments()
 
     def episodes(self) -> list[AbsenceEpisode]:
         return list(self._episodes)
@@ -623,8 +620,6 @@ class KernelBayesReturnModel(ReturnModel):
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": STATE_VERSION,
-            # Outcome definition of the logged predictions and of the learnt fusion.
-            "horizon_minutes": self.config.horizon_minutes,
             "episodes": [_episode_to_dict(e) for e in self._episodes],
             "trips": [_episode_to_dict(e) for e in self._trips],
             "is_home": self._is_home,
@@ -635,10 +630,7 @@ class KernelBayesReturnModel(ReturnModel):
                 if self._arrival is not None
                 else None
             ),
-            "calibrator": self.calibrator.to_dict(),
-            "log": self._log.to_dict(),
-            "calib_pending": encode_entries(self._calib_pending),
-            "segments": self._segments.to_dict(),
+            "gps": self.gps_to_dict(),
             "generation": self._generation,
         }
 
@@ -655,27 +647,11 @@ class KernelBayesReturnModel(ReturnModel):
         if arrival := data.get("arrival"):
             arrived, left = datetime.fromisoformat(arrival[0]), datetime.fromisoformat(arrival[1])
             model._arrival = (arrived, left, bool(arrival[2]))
-        model.calibrator = LRCalibrator.from_dict(data.get("calibrator", {}))
-        # v1 blocks of the retired learned engines (stacker, selection, challenger,
-        # last_training) are ignored: the kernel engine serves.
-        model._log = PredictionLog.from_dict(data.get("log", {}))
-        model._calib_pending = decode_entries(data.get("calib_pending"))
-        model._segments = CalibrationSegments.from_dict(data.get("segments") or {})
+        if "gps" in data:
+            model.gps_from_dict(data["gps"])
+        else:  # v1/v2 layout: calibrator and segments at the top level
+            model.calibrator = LRCalibrator.from_dict(data.get("calibrator", {}))
+            model._segments = CalibrationSegments.from_dict(data.get("segments") or {})
+        # v1 blocks of the retired learned engines and the v2 prediction log are ignored.
         model._generation = int(data.get("generation", 0))
-        for trip in model._trips:  # logs of older versions still hold their trips
-            model._forget_log(trip.left_at, trip.returned_at)
-        stored_horizon = data.get("horizon_minutes")  # missing: older snapshot, keep
-        if stored_horizon is not None and float(stored_horizon) != config.horizon_minutes:
-            model.discard_scoring()
         return model
-
-    def discard_scoring(self) -> None:
-        """Forget everything scored against the horizon; keep habits and GPS calibration.
-
-        Called when the horizon changed: logged outcomes describe another target.
-        Episodes and trips are horizon-independent and stay.
-        """
-        self._log = PredictionLog()
-        self._calib_pending = []
-        self._segments = CalibrationSegments()
-        self._generation += 1

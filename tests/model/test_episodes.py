@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from model_helpers import CONFIG, away_input, local
+from model_helpers import CONFIG, approach_fixes, away_input, local
 
 from hrp_core import KernelBayesReturnModel, PresenceTransition
 from hrp_core.episodes import MAX_EPISODES, MIN_HOME_STAY_MINUTES, EpisodeStore, build_episodes
@@ -96,23 +96,24 @@ def test_live_short_home_stay_continues_absence() -> None:
     model.observe_transition(PresenceTransition(local(DAY, 0), True))
     model.observe_transition(PresenceTransition(left, False))
     for minute in range(8 * 60 + 150, 8 * 60 + 240, 10):  # far from home: no return expected
-        inp = away_input(DAY, 8 * 60, minute)
-        model.log_prediction(inp, model.predict(inp))
-    pending = len(model._log.pending)
-    assert pending > 0
+        inp = away_input(DAY, 8 * 60, minute, approach_fixes(local(DAY, minute), 40_000, 0.0))
+        model.observe_gps(inp, model.predict(inp))
+    pending = list(model._calib_pending)  # GPS calibration observations
+    assert pending
     blip = left + timedelta(minutes=240)
     model.observe_transition(PresenceTransition(blip, True))
     model.resolve(blip + timedelta(minutes=2), True)
     model.observe_transition(PresenceTransition(blip + timedelta(minutes=3), False))
     assert model.episodes() == [] and model.away_since == left
-    assert model._log.resolved == [] and len(model._log.pending) == pending
+    assert model._calib_pending == pending  # nothing settled against the blip
+    before = model.calibrator.to_dict()
     # The real return settles everything against the real arrival.
     back = left + timedelta(minutes=540)
     ep = model.observe_transition(PresenceTransition(back, True))
     assert ep is not None and ep.duration_minutes == 540
     model.resolve(back + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)
-    assert len(model._log.resolved) == pending
-    assert all(e.outcome == 0 for e in model._log.resolved)  # horizons elapsed before return
+    assert model._calib_pending == []
+    assert model.calibrator.to_dict() != before  # horizons elapsed: "not returned" counted
     assert len(model.episodes()) == 1
 
 

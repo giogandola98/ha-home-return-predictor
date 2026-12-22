@@ -13,14 +13,15 @@ import json
 import sys
 import time
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "custom_components" / "home_return_predictor")
 )
 
-from hrp_core import KernelBayesReturnModel, ModelConfig  # noqa: E402
+from hrp_core import ModelConfig, PersonModel  # noqa: E402
+from hrp_core.episodes import MIN_HOME_STAY_MINUTES  # noqa: E402
 from hrp_core.synthetic import (  # noqa: E402
     DEFAULT_TZ,
     Timeline,
@@ -40,17 +41,18 @@ def simulate(
     stats: dict[str, float] | None = None,
 ) -> list[dict[str, object]]:
     """Replay one person online; return one summary row per local day."""
-    model = KernelBayesReturnModel(config)
+    model = PersonModel(config)
     per_day: dict[date, list[tuple[float, bool]]] = defaultdict(list)
     reports: dict[date, tuple[float, int, str]] = {}
     stats = stats if stats is not None else {}
 
     def capture(ts: datetime) -> None:
-        report = model.maturity(ts)
+        model.resolve(ts + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)  # close it
+        report = model.maturity(THRESHOLD)
         reports[ts.astimezone(timeline.tz).date()] = (
             report.maturity,
             report.episodes,
-            report.active_model,
+            "kernel_bayes",
         )
 
     for rec in replay_online(

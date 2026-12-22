@@ -371,6 +371,16 @@ class DurationOnly:
 
     def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
         short, every = self._cache.get(history)
+        return self.from_pools(short, every, left_at, now)
+
+    def from_pools(
+        self, short: Sequence[float], every: Sequence[float], left_at: datetime, now: datetime
+    ) -> float:
+        """The prediction from sorted duration pools (as ``_durations`` builds them).
+
+        Lets a caller that grows the history one episode at a time keep the pools
+        sorted itself (``scoring.replay_scores``) instead of re-sorting per episode.
+        """
         d = max(minutes_between(left_at, now), 0.0)
         long_absence = d > LONG_ABSENCE_MINUTES
         pool = every if long_absence else short
