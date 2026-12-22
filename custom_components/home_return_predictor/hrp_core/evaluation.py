@@ -1,0 +1,595 @@
+"""Prequential (online) evaluation of return predictors and the reference baselines.
+
+Protocol (spec section 5.1): the absences are replayed in time order. For every
+scorable absence after a warm-up, a predictor sees only the absences (episodes and
+trips) that *ended* before that absence's departure, and is asked every ``step_min``
+minutes from the departure until the return for ``P(return within horizon_min)``.
+Each answer is scored against what really happened. Trips (absences longer than the
+trip threshold) are replayed too but returned with ``scored=False``.
+
+A predictor is a pure function ``(history, left_at, now) -> P``. Predictors may cache
+work derived from ``history`` between calls, but never anything that changes the
+answer: the result must depend on the arguments alone.
+
+Used by ``scripts/evaluate.py`` and the tests; not used by the integration.
+"""
+
+from __future__ import annotations
+
+import bisect
+import json
+import math
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from .base import AbsenceEpisode, ModelConfig
+from .episodes import build_episodes, minutes_between
+
+# ``Episode`` is the stored absence for now (a dedicated episode type comes later).
+Episode = AbsenceEpisode
+Predictor = Callable[[Sequence[Episode], datetime, datetime], float]
+
+DEFAULT_WARMUP = 15
+DEFAULT_STEP_MIN = 10.0
+DEFAULT_HORIZON_MIN = 90.0
+DEFAULT_THRESHOLD = 0.6
+DEFAULT_TRIP_HOURS = 36.0
+RELIABILITY_BINS = 7
+LOGLOSS_EPS = 1e-4  # probabilities are clipped to [eps, 1 - eps] for the log loss
+
+
+# --------------------------------------------------------------------------- replay
+@dataclass(frozen=True)
+class EpisodeResult:
+    """Predictions made during one replayed absence."""
+
+    episode: Episode
+    scored: bool  # False for trips
+    times: tuple[datetime, ...]
+    outcomes: tuple[bool, ...]  # returned within the horizon of each time
+    predictions: dict[str, tuple[float, ...]] = field(default_factory=dict)
+
+
+def is_trip(episode: Episode, trip_hours: float = DEFAULT_TRIP_HOURS) -> bool:
+    """Trip = absence longer than ``trip_hours`` (as ``episodes.classify_episode``)."""
+    return episode.duration_minutes > trip_hours * 60.0
+
+
+def split_trips(
+    history: Iterable[Episode], trip_hours: float = DEFAULT_TRIP_HOURS
+) -> tuple[list[Episode], list[Episode]]:
+    """(episodes, trips) of a history."""
+    eps: list[Episode] = []
+    trips: list[Episode] = []
+    for e in history:
+        (trips if is_trip(e, trip_hours) else eps).append(e)
+    return eps, trips
+
+
+def replay(
+    episodes: Sequence[Episode],
+    predictors: dict[str, Predictor],
+    *,
+    warmup: int = DEFAULT_WARMUP,
+    step_min: float = DEFAULT_STEP_MIN,
+    horizon_min: float = DEFAULT_HORIZON_MIN,
+    trip_hours: float = DEFAULT_TRIP_HOURS,
+) -> list[EpisodeResult]:
+    """Prequential replay of ``episodes`` (scorable absences and trips, any order).
+
+    The first ``warmup`` scorable absences are only learnt from. Every later absence
+    is predicted at ``left_at + k * step_min`` (k >= 1) while before the return; the
+    history handed to the predictors holds exactly the absences whose return is at or
+    before that departure, oldest first.
+    """
+    ordered = sorted(episodes, key=lambda e: e.left_at)
+    by_return = sorted(ordered, key=lambda e: e.returned_at)
+    return_times = [e.returned_at for e in by_return]
+    step = timedelta(minutes=step_min)
+    results: list[EpisodeResult] = []
+    seen_scorable = 0
+    for ep in ordered:
+        scored = not is_trip(ep, trip_hours)
+        if seen_scorable < warmup:
+            seen_scorable += scored
+            continue
+        seen_scorable += scored
+        ended = by_return[: bisect.bisect_right(return_times, ep.left_at)]
+        history = tuple(sorted(ended, key=lambda e: e.left_at))
+        times: list[datetime] = []
+        outcomes: list[bool] = []
+        t = ep.left_at + step
+        while t < ep.returned_at:
+            times.append(t)
+            outcomes.append(minutes_between(t, ep.returned_at) <= horizon_min)
+            t += step
+        preds = {
+            name: tuple(float(fn(history, ep.left_at, now)) for now in times)
+            for name, fn in predictors.items()
+        }
+        results.append(EpisodeResult(ep, scored, tuple(times), tuple(outcomes), preds))
+    return results
+
+
+def observed_absences(timeline: Any, config: ModelConfig) -> list[Episode]:
+    """Absences as the tracker reported them (episodes + trips, oldest first).
+
+    Built from ``timeline.transitions`` with the integration's episode builder, never
+    from the ground truth ``timeline.absences``.
+    """
+    built = build_episodes(timeline.transitions, config)
+    return sorted([*built.episodes, *built.trips], key=lambda e: e.left_at)
+
+
+# -------------------------------------------------------------------------- metrics
+@dataclass(frozen=True)
+class ReliabilityBin:
+    lower: float
+    upper: float
+    count: int
+    mean_predicted: float | None
+    observed: float | None
+
+
+@dataclass(frozen=True)
+class Metrics:
+    """Scores of one predictor over the scored absences of a replay."""
+
+    name: str
+    n_entries: int
+    n_episodes: int
+    brier: float  # per prediction entry
+    brier_episode: float  # mean over absences of the per-absence Brier (weight 1 each)
+    logloss: float
+    logloss_episode: float
+    hits: int  # returns caught: some p >= threshold within the horizon before them
+    false_alarms: int  # runs of p >= threshold with no return within their horizon
+    coverage: float  # hits / scored absences
+    median_lead: float | None  # minutes from the start of the hitting alarm to the return
+    reliability: tuple[ReliabilityBin, ...]
+    murphy_reliability: float  # reliability term of the Murphy decomposition
+
+
+def _logloss(p: float, y: bool) -> float:
+    q = min(max(p, LOGLOSS_EPS), 1.0 - LOGLOSS_EPS)
+    return -math.log(q if y else 1.0 - q)
+
+
+def _median(values: Sequence[float]) -> float | None:
+    if not values:
+        return None
+    s = sorted(values)
+    mid = len(s) // 2
+    return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) / 2.0
+
+
+def _alarms(
+    result: EpisodeResult, probs: Sequence[float], threshold: float
+) -> tuple[bool, int, float | None]:
+    """(caught, false alarm runs, lead minutes) of one absence.
+
+    An alarm is a run of consecutive entries with p >= threshold. A run holding an
+    entry whose outcome is positive catches the return (lead = run start -> return);
+    a run without one is a false alarm (same rule as ``maturity.return_skill``).
+    """
+    caught, false_runs, lead = False, 0, None
+    run_start: datetime | None = None
+    run_pos = False
+    for t, y, p in zip(result.times, result.outcomes, probs, strict=True):
+        if p >= threshold:
+            if run_start is None:
+                run_start, run_pos = t, False
+            run_pos = run_pos or y
+        elif run_start is not None:
+            caught, false_runs, lead = _close_run(
+                caught, false_runs, lead, run_start, run_pos, result
+            )
+            run_start = None
+    if run_start is not None:
+        caught, false_runs, lead = _close_run(caught, false_runs, lead, run_start, run_pos, result)
+    return caught, false_runs, lead
+
+
+def _close_run(
+    caught: bool,
+    false_runs: int,
+    lead: float | None,
+    start: datetime,
+    has_pos: bool,
+    result: EpisodeResult,
+) -> tuple[bool, int, float | None]:
+    if not has_pos:
+        return caught, false_runs + 1, lead
+    if not caught:
+        return True, false_runs, minutes_between(start, result.episode.returned_at)
+    return caught, false_runs, lead
+
+
+def reliability_table(
+    pairs: Sequence[tuple[float, bool]], bins: int = RELIABILITY_BINS
+) -> tuple[ReliabilityBin, ...]:
+    """Equal-width reliability table on [0, 1] (the last bin includes 1)."""
+    sums = [[0, 0.0, 0] for _ in range(bins)]
+    for p, y in pairs:
+        k = min(int(p * bins), bins - 1) if p > 0 else 0
+        sums[k][0] += 1
+        sums[k][1] += p
+        sums[k][2] += y
+    return tuple(
+        ReliabilityBin(
+            k / bins,
+            (k + 1) / bins,
+            n,
+            (s / n) if n else None,
+            (h / n) if n else None,
+        )
+        for k, (n, s, h) in enumerate(sums)
+    )
+
+
+def summarize(
+    results: Iterable[EpisodeResult], name: str, threshold: float = DEFAULT_THRESHOLD
+) -> Metrics:
+    """Metrics of predictor ``name`` over the scored absences of ``results``."""
+    pairs: list[tuple[float, bool]] = []
+    ep_brier: list[float] = []
+    ep_logloss: list[float] = []
+    hits = false_alarms = n_eps = 0
+    leads: list[float] = []
+    for res in results:
+        if not res.scored:
+            continue
+        probs = res.predictions[name]
+        n_eps += 1
+        caught, false_runs, lead = _alarms(res, probs, threshold)
+        hits += caught
+        false_alarms += false_runs
+        if lead is not None:
+            leads.append(lead)
+        if not probs:
+            continue
+        ep_pairs = list(zip(probs, res.outcomes, strict=True))
+        pairs += ep_pairs
+        ep_brier.append(sum((p - y) ** 2 for p, y in ep_pairs) / len(ep_pairs))
+        ep_logloss.append(sum(_logloss(p, y) for p, y in ep_pairs) / len(ep_pairs))
+    n = len(pairs)
+    table = reliability_table(pairs)
+    murphy = (
+        sum(
+            b.count * (b.mean_predicted - b.observed) ** 2
+            for b in table
+            if b.count and b.mean_predicted is not None and b.observed is not None
+        )
+        / n
+        if n
+        else math.nan
+    )
+    return Metrics(
+        name=name,
+        n_entries=n,
+        n_episodes=n_eps,
+        brier=sum((p - y) ** 2 for p, y in pairs) / n if n else math.nan,
+        brier_episode=sum(ep_brier) / len(ep_brier) if ep_brier else math.nan,
+        logloss=sum(_logloss(p, y) for p, y in pairs) / n if n else math.nan,
+        logloss_episode=sum(ep_logloss) / len(ep_logloss) if ep_logloss else math.nan,
+        hits=hits,
+        false_alarms=false_alarms,
+        coverage=hits / n_eps if n_eps else math.nan,
+        median_lead=_median(leads),
+        reliability=table,
+        murphy_reliability=murphy,
+    )
+
+
+def brier_skill(score: Metrics, reference: Metrics) -> float:
+    """Brier skill score of ``score`` against ``reference`` (1 = perfect, 0 = same)."""
+    if not reference.brier or math.isnan(reference.brier):
+        return math.nan
+    return 1.0 - score.brier / reference.brier
+
+
+# ------------------------------------------------------------------------ baselines
+FALLBACK_P = 0.3  # answer when a baseline has nothing to learn from
+LONG_ABSENCE_MINUTES = 12 * 60.0  # beyond this the trips join the duration pool
+LONG_FALLBACK_P = 0.05
+PSEUDO_WEIGHT = 1.5
+
+
+class _HistoryCache:
+    """Remembers what a predictor derived from the last history it was given.
+
+    Keyed on the identity of the (immutable) history sequence plus ``extra`` values:
+    ``replay`` hands the same tuple to every step of one absence.
+    """
+
+    def __init__(self, build: Callable[..., Any]) -> None:
+        self._build = build
+        self._key: tuple[Sequence[Episode] | None, tuple[Any, ...]] = (None, ())
+        self._value: Any = None
+
+    def get(self, history: Sequence[Episode], *extra: Any) -> Any:
+        if history is not self._key[0] or extra != self._key[1]:
+            self._value = self._build(history, *extra)
+            self._key = (history, extra)
+        return self._value
+
+
+class Climatology:
+    """Share of all past prediction entries that saw a return within the horizon."""
+
+    def __init__(
+        self,
+        *,
+        horizon_min: float = DEFAULT_HORIZON_MIN,
+        step_min: float = DEFAULT_STEP_MIN,
+        trip_hours: float = DEFAULT_TRIP_HOURS,
+    ) -> None:
+        self.horizon_min, self.step_min, self.trip_hours = horizon_min, step_min, trip_hours
+        self._cache = _HistoryCache(self._rate)
+
+    def _rate(self, history: Sequence[Episode]) -> float:
+        pos = total = 0
+        for ep in split_trips(history, self.trip_hours)[0]:
+            d = ep.duration_minutes
+            k = 1
+            while k * self.step_min < d:
+                total += 1
+                pos += d - k * self.step_min <= self.horizon_min
+                k += 1
+        return pos / total if total else FALLBACK_P
+
+    def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
+        return self._cache.get(history)
+
+
+class DurationOnly:
+    """Empirical P(D <= d + H | D > d) of past durations (no time of day, no recency).
+
+    Shrunk with ``PSEUDO_WEIGHT`` pseudo-absences towards ``FALLBACK_P``; trips join
+    the pool once the current absence is longer than ``LONG_ABSENCE_MINUTES``.
+    """
+
+    def __init__(
+        self, *, horizon_min: float = DEFAULT_HORIZON_MIN, trip_hours: float = DEFAULT_TRIP_HOURS
+    ) -> None:
+        self.horizon_min, self.trip_hours = horizon_min, trip_hours
+        self._cache = _HistoryCache(self._durations)
+
+    def _durations(self, history: Sequence[Episode]) -> tuple[list[float], list[float]]:
+        eps, trips = split_trips(history, self.trip_hours)
+        short = sorted(e.duration_minutes for e in eps)
+        every = sorted([*short, *(t.duration_minutes for t in trips)])
+        return short, every
+
+    def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
+        short, every = self._cache.get(history)
+        d = max(minutes_between(left_at, now), 0.0)
+        long_absence = d > LONG_ABSENCE_MINUTES
+        pool = every if long_absence else short
+        target = LONG_FALLBACK_P if long_absence else FALLBACK_P
+        lo = bisect.bisect_right(pool, d)
+        hi = bisect.bisect_right(pool, d + self.horizon_min)
+        return (hi - lo + PSEUDO_WEIGHT * target) / (len(pool) - lo + PSEUDO_WEIGHT)
+
+
+class LegacyPrior:
+    """The v0.4 habit prior (frozen copy passed in as ``prior_module``), habits only.
+
+    Mirrors the v0.4 model: episodes and trips keyed separately, weekday of the
+    departure, no holiday flag for the current absence, episodes older than
+    10 half-lives dropped.
+    """
+
+    RETENTION_HALF_LIVES = 10.0
+
+    def __init__(
+        self,
+        prior_module: ModuleType,
+        *,
+        tz: tzinfo | None,
+        horizon_min: float = DEFAULT_HORIZON_MIN,
+        half_life_days: float = 28.0,
+        trip_hours: float = DEFAULT_TRIP_HOURS,
+    ) -> None:
+        self.prior, self.tz = prior_module, tz
+        self.horizon_min, self.half_life_days, self.trip_hours = (
+            horizon_min,
+            half_life_days,
+            trip_hours,
+        )
+        self._cache = _HistoryCache(self._keys)
+
+    def _keys(self, history: Sequence[Episode], left_at: datetime) -> tuple[Any, Any]:
+        cutoff = left_at - timedelta(days=self.RETENTION_HALF_LIVES * self.half_life_days)
+        eps, trips = split_trips((e for e in history if e.left_at >= cutoff), self.trip_hours)
+        return self.prior.episode_keys(eps, self.tz), self.prior.episode_keys(trips, self.tz)
+
+    def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
+        ep_keys, trip_keys = self._cache.get(history, left_at)
+        ref = left_at.astimezone(self.tz) if self.tz is not None else left_at
+        return self.prior.estimate_prior(
+            ep_keys,
+            trip_keys,
+            now=now,
+            left_at=left_at,
+            minutes_away=max(minutes_between(left_at, now), 0.0),
+            horizon_minutes=self.horizon_min,
+            weekday=ref.weekday(),
+            is_holiday=False,
+            half_life_days=self.half_life_days,
+            tz=self.tz,
+        ).probability
+
+
+SLOT_MIN = 15
+SLOTS_PER_DAY = 24 * 60 // SLOT_MIN
+
+
+class PreHeatKNN:
+    """PreHeat-style K-nearest-days (Scott et al., UbiComp 2011).
+
+    Each local day is a vector of 15-min slots (away = 1, sampled at the slot middle).
+    Today's partial vector (midnight to now, current absence included) is compared by
+    Hamming distance with the past days of the same class (Mon-Fri / Sat-Sun); the K
+    nearest (ties: most recent) vote: P = share of them that were home in at least
+    one slot whose middle falls within the horizon after now's time of day (the
+    window may run into the next day).
+    """
+
+    def __init__(
+        self,
+        *,
+        tz: tzinfo | None,
+        k: int = 5,
+        horizon_min: float = DEFAULT_HORIZON_MIN,
+    ) -> None:
+        self.tz = tz or UTC
+        self.k, self.horizon_min = k, horizon_min
+        self._cache = _HistoryCache(self._index)
+        self._slot_memo: dict[date, tuple[float, ...]] = {}
+
+    def _slots(self, day: date) -> tuple[float, ...]:
+        """POSIX seconds of the slot middles of local ``day`` (wall-clock grid)."""
+        out = self._slot_memo.get(day)
+        if out is None:
+            base = datetime(day.year, day.month, day.day)
+            out = tuple(
+                (base + timedelta(minutes=k * SLOT_MIN + SLOT_MIN / 2.0))
+                .replace(tzinfo=self.tz)
+                .timestamp()
+                for k in range(SLOTS_PER_DAY)
+            )
+            self._slot_memo[day] = out
+        return out
+
+    def _vector(self, day: date, spans: Sequence[tuple[float, float]], upto: float) -> int:
+        """Away bitmask of ``day`` (bit k = slot k) up to ``upto``, from sorted spans."""
+        slots = self._slots(day)
+        starts = [s[0] for s in spans]
+        i = max(bisect.bisect_right(starts, slots[0]) - 1, 0)
+        mask = 0
+        for a, b in spans[i:]:
+            if a > slots[-1] or a > upto:
+                break
+            lo = bisect.bisect_left(slots, a)
+            hi = bisect.bisect_left(slots, min(b, upto + 1e-9))
+            for k in range(lo, hi):
+                mask |= 1 << k
+        return mask
+
+    def _index(self, history: Sequence[Episode], left_at: datetime) -> tuple[Any, ...]:
+        """Per absence: the sorted spans and the vectors of the days known before it."""
+        spans = sorted((e.left_at.timestamp(), e.returned_at.timestamp()) for e in history)
+        if not spans:
+            return spans, None, []
+        first_day = history[0].left_at.astimezone(self.tz).date()
+        left_day = left_at.astimezone(self.tz).date()
+        dep = left_at.timestamp()
+        vectors: list[tuple[date, int]] = []  # oldest first, days fully before the departure
+        day = first_day
+        while day < left_day:
+            vectors.append((day, self._vector(day, spans, dep)))
+            day += timedelta(days=1)
+        return spans, left_day, vectors
+
+    def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
+        spans, left_day, vectors = self._cache.get(history, left_at)
+        if left_day is None:
+            return FALLBACK_P
+        now_ts = now.timestamp()
+        live = [*spans, (left_at.timestamp(), now_ts + 1.0)]
+        today = now.astimezone(self.tz).date()
+        vec = dict(vectors)
+        day = left_day
+        while day <= today:  # days touched by the current absence: known up to now
+            vec[day] = self._vector(day, live, now_ts)
+            day += timedelta(days=1)
+        slots = self._slots(today)
+        m = bisect.bisect_right(slots, now_ts)  # slots of today already lived
+        known = (1 << m) - 1
+        end_ts = now_ts + self.horizon_min * 60.0
+        tomorrow = self._slots(today + timedelta(days=1))
+        window = 0
+        for j, ts in enumerate((*slots, *tomorrow)):
+            if now_ts < ts <= end_ts:
+                window |= 1 << j
+        today_vec = vec[today]
+        rest = today.weekday() >= 5
+        cand: list[tuple[int, int, bool]] = []
+        for d, v in vec.items():
+            if d >= today or (d.weekday() >= 5) != rest:
+                continue
+            nxt = d + timedelta(days=1)
+            if window >> SLOTS_PER_DAY:
+                if nxt == today and (window >> SLOTS_PER_DAY) & ~known:
+                    continue  # the next-day part of its window is not known yet
+                v |= vec.get(nxt, 0) << SLOTS_PER_DAY
+            dist = ((v ^ today_vec) & known).bit_count()
+            cand.append((dist, -d.toordinal(), bool(window & ~v)))
+        if not cand:
+            return FALLBACK_P
+        cand.sort()
+        nearest = cand[: self.k]
+        return sum(r for _, _, r in nearest) / len(nearest)
+
+
+def baseline_predictors(
+    prior_module: ModuleType,
+    *,
+    tz: tzinfo | None,
+    horizon_min: float = DEFAULT_HORIZON_MIN,
+    step_min: float = DEFAULT_STEP_MIN,
+    trip_hours: float = DEFAULT_TRIP_HOURS,
+    half_life_days: float = 28.0,
+) -> dict[str, Predictor]:
+    """The reference baselines of spec section 5.1 (fresh instances).
+
+    ``prior_module``: the frozen v0.4 prior (``tests/model/legacy_prior.py``).
+    """
+    return {
+        "climatology": Climatology(
+            horizon_min=horizon_min, step_min=step_min, trip_hours=trip_hours
+        ),
+        "duration": DurationOnly(horizon_min=horizon_min, trip_hours=trip_hours),
+        "v0.4": LegacyPrior(
+            prior_module,
+            tz=tz,
+            horizon_min=horizon_min,
+            half_life_days=half_life_days,
+            trip_hours=trip_hours,
+        ),
+        "preheat_knn": PreHeatKNN(tz=tz, horizon_min=horizon_min),
+    }
+
+
+# -------------------------------------------------------------------------- storage
+def _episode(data: dict[str, Any]) -> Episode:
+    return AbsenceEpisode(
+        left_at=datetime.fromisoformat(data["left_at"]).astimezone(UTC),
+        returned_at=datetime.fromisoformat(data["returned_at"]).astimezone(UTC),
+        weekday=int(data["weekday"]),
+        is_holiday=bool(data.get("is_holiday", False)),
+    )
+
+
+def load_storage(path: str | Path) -> dict[str, list[Episode]]:
+    """Absences (episodes + trips, oldest first) per person of a storage export.
+
+    Accepts the Home Assistant store file (``{"data": {"persons": ...}}``) or its
+    ``data`` part; schema 1 keeps them in ``persons.<id>.model.episodes``/``trips``.
+    """
+    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    data = doc.get("data", doc) if isinstance(doc, dict) else {}
+    persons = data.get("persons")
+    if not isinstance(persons, dict):
+        raise ValueError("not a Home Return Predictor storage file (no 'persons')")
+    out: dict[str, list[Episode]] = {}
+    for person, entry in persons.items():
+        model = (entry or {}).get("model") or {}
+        eps = [_episode(e) for e in (*model.get("episodes", []), *model.get("trips", []))]
+        out[person] = sorted(eps, key=lambda e: e.left_at)
+    return out

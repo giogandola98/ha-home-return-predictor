@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, timedelta
 
 from hrp_core.house_metric import empty_periods
 from hrp_core.synthetic import (
@@ -231,24 +231,31 @@ def test_gps_scenarios_and_shifts() -> None:
     ret = SCENARIOS["return_shift"](1)
     assert abs(mean_leave(ret, -20, None) - mean_leave(ret, 0, 20)) < 30
 
+    def mean_return(tl, lo, hi):
+        w = [a for a in tl.absences if a.kind == "work"][lo:hi]
+        return sum(
+            (a.returned_at.astimezone(tl.tz).hour * 60 + a.returned_at.astimezone(tl.tz).minute)
+            for a in w
+        ) / len(w)
+
+    assert abs(mean_return(ret, -20, None) - mean_return(ret, 0, 20) - 150) < 20
+
 
 def test_dst_and_midnight_scenarios() -> None:
     from hrp_core.synthetic import SCENARIOS
 
     dst = SCENARIOS["dst_change"](1)
-    switch = datetime(2026, 3, 29, 1, 0, tzinfo=dst.tz).date()
-    assert any(
-        a.left_at.astimezone(dst.tz).date() <= switch <= a.returned_at.astimezone(dst.tz).date()
+    # the night out leaves on Sat 2026-03-28 and returns on Sun 2026-03-29, across the
+    # 02:00 -> 03:00 switch (Europe/Rome)
+    night_out = [
+        a
         for a in dst.absences
-    )
-    assert any(
-        a.left_at.astimezone(dst.tz).date() < switch < a.returned_at.astimezone(dst.tz).date()
-        or (
-            a.left_at.astimezone(dst.tz).date() < a.returned_at.astimezone(dst.tz).date()
-            and a.left_at.astimezone(dst.tz).date() == switch - timedelta(days=1)
-        )
-        for a in dst.absences
-    )
+        if a.left_at.astimezone(dst.tz).date() == date(2026, 3, 28)
+        and a.returned_at.astimezone(dst.tz).date() == date(2026, 3, 29)
+    ]
+    assert len(night_out) == 1
+    assert night_out[0].left_at.astimezone(dst.tz).utcoffset() == timedelta(hours=1)
+    assert night_out[0].returned_at.astimezone(dst.tz).utcoffset() == timedelta(hours=2)
     mid = SCENARIOS["across_midnight"](1)
     crossing = [
         a

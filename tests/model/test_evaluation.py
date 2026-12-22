@@ -1,0 +1,292 @@
+"""Prequential evaluation harness: replay, metrics, baselines and the evaluate script."""
+
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import sys
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import legacy_prior
+import pytest
+
+from hrp_core.base import AbsenceEpisode, ModelConfig
+from hrp_core.episodes import make_episode
+from hrp_core.evaluation import (
+    EpisodeResult,
+    Metrics,
+    baseline_predictors,
+    load_storage,
+    observed_absences,
+    replay,
+    summarize,
+)
+from hrp_core.synthetic import DEFAULT_TZ, SCENARIOS, _local
+
+ROOT = Path(__file__).resolve().parents[2]
+HORIZON = 90.0
+
+
+def _daily(n: int, start: date = date(2026, 1, 5)) -> list[AbsenceEpisode]:
+    """``n`` daily absences 08:00-17:00 (+ k minutes, so durations differ)."""
+    out = []
+    for i in range(n):
+        day = start + timedelta(days=i)
+        out.append(
+            make_episode(
+                _local(day, 8 * 60, DEFAULT_TZ), _local(day, 17 * 60 + i, DEFAULT_TZ), DEFAULT_TZ
+            )
+        )
+    return out
+
+
+def _with_trip(n: int = 25) -> list[AbsenceEpisode]:
+    eps = _daily(n)
+    trip_day = date(2026, 1, 5) + timedelta(days=n)
+    trip = make_episode(
+        _local(trip_day, 9 * 60, DEFAULT_TZ),
+        _local(trip_day + timedelta(days=3), 12 * 60, DEFAULT_TZ),
+        DEFAULT_TZ,
+    )
+    after = _daily(5, trip_day + timedelta(days=4))
+    return [*eps, trip, *after]
+
+
+def _oracle(episodes: list[AbsenceEpisode]):
+    by_departure = {e.left_at: e for e in episodes}
+
+    def predict(history, left_at, now) -> float:
+        ep = by_departure[left_at]
+        return 1.0 if (ep.returned_at - now).total_seconds() / 60.0 <= HORIZON else 0.0
+
+    return predict
+
+
+def test_perfect_predictor_scores_zero_and_constant_half_scores_quarter() -> None:
+    episodes = _daily(25)
+    results = replay(
+        episodes,
+        {"oracle": _oracle(episodes), "half": lambda h, left, now: 0.5},
+        warmup=15,
+        step_min=10,
+        horizon_min=HORIZON,
+    )
+    assert len(results) == 10 and all(r.scored for r in results)
+    assert all(isinstance(r, EpisodeResult) for r in results)
+    oracle = summarize(results, "oracle", 0.6)
+    assert isinstance(oracle, Metrics)
+    assert oracle.brier == 0.0 and oracle.brier_episode == 0.0
+    assert oracle.logloss < 1e-3
+    assert oracle.hits == 10 and oracle.false_alarms == 0 and oracle.coverage == 1.0
+    # the oracle fires as soon as the return is within the horizon: lead ~ 90 min
+    assert 80.0 <= oracle.median_lead <= HORIZON
+    half = summarize(results, "half", 0.6)
+    assert half.brier == pytest.approx(0.25) and half.brier_episode == pytest.approx(0.25)
+    assert half.logloss == pytest.approx(math.log(2))
+    assert half.hits == 0 and half.coverage == 0.0 and half.median_lead is None
+
+
+def test_predictions_every_step_from_departure_until_return() -> None:
+    episodes = _daily(16)
+    (res,) = replay(episodes, {"c": lambda h, left, now: 0.2}, warmup=15, step_min=10)
+    ep = episodes[-1]
+    assert res.episode == ep
+    assert res.times[0] == ep.left_at + timedelta(minutes=10)
+    assert all(
+        b - a == timedelta(minutes=10) for a, b in zip(res.times, res.times[1:], strict=False)
+    )
+    assert res.times[-1] < ep.returned_at <= res.times[-1] + timedelta(minutes=10)
+    truth = [(ep.returned_at - t).total_seconds() / 60.0 <= 90.0 for t in res.times]
+    assert list(res.outcomes) == truth
+    assert res.predictions["c"] == tuple(0.2 for _ in res.times)
+
+
+def test_no_prediction_sees_an_episode_that_ended_after_its_departure() -> None:
+    episodes = _with_trip()
+    calls = []
+
+    def spy(history, left_at, now) -> float:
+        assert left_at < now
+        assert list(history) == sorted(history, key=lambda e: e.left_at)
+        for ep in history:
+            assert ep.returned_at <= left_at, "look-ahead: history holds a later episode"
+        current = next(e for e in episodes if e.left_at == left_at)
+        assert now < current.returned_at
+        # everything that ended before the departure is there
+        assert len(history) == sum(1 for e in episodes if e.returned_at <= left_at)
+        calls.append(now)
+        return 0.5
+
+    results = replay(episodes, {"spy": spy}, warmup=15)
+    assert calls and len(calls) == sum(len(r.times) for r in results)
+
+
+def test_trips_are_returned_unscored_and_ignored_by_the_metrics() -> None:
+    episodes = _with_trip()
+    results = replay(episodes, {"half": lambda h, left, now: 0.5}, warmup=15)
+    trips = [r for r in results if not r.scored]
+    assert len(trips) == 1 and trips[0].episode.duration_minutes > 36 * 60
+    assert len(results) == 10 + 1 + 5
+    # warm-up counts scorable absences only, trips are never in the warm-up
+    assert [r.episode for r in results if r.scored] == [*episodes[15:25], *episodes[26:]]
+    m = summarize(results, "half", 0.6)
+    assert m.n_episodes == 15
+    assert m.n_entries == sum(len(r.times) for r in results if r.scored)
+
+
+def test_alarm_metrics_runs_and_lead() -> None:
+    ep = _daily(1)[0]
+    times = tuple(ep.left_at + timedelta(minutes=10 * k) for k in range(1, 55))
+    outcomes = tuple((ep.returned_at - t).total_seconds() / 60.0 <= 90 for t in times)
+    # a false alarm run early, a gap, then a run from 2 h before the return
+    probs = []
+    for t, _y in zip(times, outcomes, strict=True):
+        to_return = (ep.returned_at - t).total_seconds() / 60.0
+        probs.append(0.9 if 300 <= to_return <= 330 or to_return <= 120 else 0.1)
+    res = EpisodeResult(ep, True, times, outcomes, {"x": tuple(probs)})
+    m = summarize([res], "x", 0.6)
+    assert m.false_alarms == 1 and m.hits == 1 and m.coverage == 1.0
+    first_hit_run = next(
+        t
+        for t, p in zip(times, probs, strict=True)
+        if p >= 0.6 and t > times[0] + timedelta(hours=4)
+    )
+    assert m.median_lead == pytest.approx((ep.returned_at - first_hit_run).total_seconds() / 60)
+
+
+def test_reliability_has_seven_bins_and_counts_every_entry() -> None:
+    episodes = _daily(25)
+    k = iter(range(10**6))
+    results = replay(episodes, {"r": lambda h, left, now: (next(k) % 100) / 99.0}, warmup=15)
+    m = summarize(results, "r", 0.6)
+    assert len(m.reliability) == 7
+    assert sum(b.count for b in m.reliability) == m.n_entries
+    for b in m.reliability:
+        assert b.lower < b.upper
+        if b.count:
+            assert b.lower <= b.mean_predicted <= b.upper
+            assert 0.0 <= b.observed <= 1.0
+    assert 0.0 <= m.murphy_reliability <= 1.0
+
+
+def test_observed_absences_come_from_transitions_not_ground_truth() -> None:
+    tl = SCENARIOS["tracker_outage_14d"](2)
+    observed = observed_absences(tl, ModelConfig(timezone=tl.tz))
+    assert len(observed) < len([a for a in tl.absences if a.kind != "bounce"])
+    ts = [t.ts for t in tl.transitions]
+    gap = max(zip(ts, ts[1:], strict=False), key=lambda p: p[1] - p[0])
+    assert not [e for e in observed if gap[0] < e.left_at < gap[1]]
+    trips = SCENARIOS["two_short_trips"](1)
+    obs = observed_absences(trips, ModelConfig(timezone=trips.tz))
+    assert sum(1 for e in obs if e.duration_minutes > 36 * 60) == 2
+    assert obs == sorted(obs, key=lambda e: e.left_at)
+
+
+def test_baselines_run_and_v04_beats_climatology_on_the_office_worker() -> None:
+    tl = SCENARIOS["office"](1)
+    predictors = baseline_predictors(legacy_prior, tz=tl.tz)
+    assert set(predictors) == {"climatology", "duration", "v0.4", "preheat_knn"}
+    results = replay(observed_absences(tl, ModelConfig(timezone=tl.tz)), predictors)
+    scores = {name: summarize(results, name, 0.6) for name in predictors}
+    for m in scores.values():
+        assert 0.0 <= m.brier <= 0.25
+    assert scores["v0.4"].brier < scores["duration"].brier < scores["climatology"].brier
+    assert scores["preheat_knn"].brier < scores["climatology"].brier
+
+
+def test_v04_predictor_matches_the_frozen_prior() -> None:
+    episodes = _with_trip()
+    predictors = baseline_predictors(legacy_prior, tz=DEFAULT_TZ)
+    left_at = episodes[-1].left_at
+    history = tuple(e for e in episodes if e.returned_at <= left_at)
+    now = left_at + timedelta(hours=8)
+    eps = [e for e in history if e.duration_minutes <= 36 * 60]
+    trips = [e for e in history if e.duration_minutes > 36 * 60]
+    local = left_at.astimezone(DEFAULT_TZ)
+    expected = legacy_prior.estimate_prior(
+        legacy_prior.episode_keys(eps, DEFAULT_TZ),
+        legacy_prior.episode_keys(trips, DEFAULT_TZ),
+        now=now,
+        left_at=left_at,
+        minutes_away=480.0,
+        horizon_minutes=90.0,
+        weekday=local.weekday(),
+        is_holiday=False,
+        half_life_days=28.0,
+        tz=DEFAULT_TZ,
+    ).probability
+    assert predictors["v0.4"](history, left_at, now) == pytest.approx(expected)
+
+
+def test_preheat_uses_the_nearest_days_of_the_same_class() -> None:
+    episodes = _daily(25)  # every day the same: back at 17:00 + i min
+    predictors = baseline_predictors(legacy_prior, tz=DEFAULT_TZ)
+    left_at = episodes[-1].left_at
+    history = tuple(episodes[:-1])
+    knn = predictors["preheat_knn"]
+    assert knn(history, left_at, left_at + timedelta(hours=8.5)) == 1.0  # 16:30, back by 18:00
+    assert knn(history, left_at, left_at + timedelta(hours=2)) == 0.0  # 10:00
+
+
+def _storage(tmp_path: Path) -> Path:
+    def enc(e: AbsenceEpisode) -> dict:
+        return {
+            "left_at": e.left_at.isoformat(),
+            "returned_at": e.returned_at.isoformat(),
+            "weekday": e.weekday,
+            "is_holiday": e.is_holiday,
+        }
+
+    eps = _with_trip()
+    doc = {
+        "version": 1,
+        "key": "home_return_predictor.test",
+        "data": {
+            "schema": 1,
+            "persons": {
+                "person.a": {
+                    "model": {
+                        "episodes": [enc(e) for e in eps if e.duration_minutes <= 36 * 60],
+                        "trips": [enc(e) for e in eps if e.duration_minutes > 36 * 60],
+                    },
+                    "mode": "auto",
+                },
+                "person.empty": {"model": {"episodes": [], "trips": []}},
+            },
+        },
+    }
+    path = tmp_path / "storage.json"
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def test_load_storage_v1(tmp_path: Path) -> None:
+    persons = load_storage(_storage(tmp_path))
+    assert set(persons) == {"person.a", "person.empty"}
+    eps = persons["person.a"]
+    assert len(eps) == 31 and eps == sorted(eps, key=lambda e: e.left_at)
+    assert eps[0].left_at == datetime(2026, 1, 5, 7, 0, tzinfo=UTC)
+    assert persons["person.empty"] == []
+
+
+def _run(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "evaluate.py"), *args],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def test_evaluate_script_scenario_and_check(tmp_path: Path) -> None:
+    out = _run("--scenario", "office", "--seeds", "1", "--check", "baseline")
+    assert out.returncode == 0, out.stderr
+    for name in ("climatology", "duration", "v0.4", "preheat_knn", "office", "pooled"):
+        assert name in out.stdout
+    bad = _run("--scenario", "no_such_scenario")
+    assert bad.returncode != 0
+    st = _run("--storage", str(_storage(tmp_path)), "--tz", "Europe/Rome")
+    assert st.returncode == 0, st.stderr
+    assert "person.a" in st.stdout

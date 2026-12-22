@@ -700,14 +700,12 @@ def _retiree(seed: int) -> Timeline:
     return _build("retiree", DEFAULT_TZ, out, rng)
 
 
-def _evening_worker(
-    seed: int, *, days: int, start: date, extra: list[Absence] | None = None
-) -> Timeline:
+def _evening_worker(seed: int) -> Timeline:
     """Leaves ~20:30 Mon-Sat, back ~02:00 the next day (every absence spans midnight)."""
     rng = random.Random(seed)
-    out: list[Absence] = list(extra or [])
-    for i in range(days):
-        day = _day_of(i, start)
+    out: list[Absence] = []
+    for i in range(SCENARIO_DAYS):
+        day = _day_of(i)
         if day.weekday() < 6:
             out.append(
                 Absence(
@@ -732,11 +730,14 @@ def _dst_change(seed: int) -> Timeline:
     return _rebuild(base, [*base.absences, night_out], seed + 1, "android")
 
 
+# Share of the couple's evening/weekend *outings* made together (``couple(together_share=)``).
+# Not the joint-return share: work days are separate, so about half of the house's empty
+# periods end with both partners arriving together (spec: "couple with 50 % joint returns").
+COUPLE_OUTING_TOGETHER_SHARE = 0.9
+
+
 def _couple_pair(seed: int) -> tuple[Timeline, Timeline]:
-    return couple(SCENARIO_DAYS, seed, together_share=COUPLE_TOGETHER_SHARE)
-
-
-COUPLE_TOGETHER_SHARE = 0.9
+    return couple(SCENARIO_DAYS, seed, together_share=COUPLE_OUTING_TOGETHER_SHARE)
 
 
 def couple_scenario_pair(seed: int) -> tuple[Timeline, Timeline]:
@@ -769,5 +770,5 @@ SCENARIOS: dict[str, Callable[[int], Timeline]] = {
     "daily_drive_by": lambda seed: fixed_schedule_person(SCENARIO_DAYS, seed, drive_by_rate=1.0),
     "holiday_driving_far": _holiday_driving_far,
     "dst_change": _dst_change,
-    "across_midnight": lambda seed: _evening_worker(seed, days=SCENARIO_DAYS, start=DEFAULT_START),
+    "across_midnight": _evening_worker,
 }
