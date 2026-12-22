@@ -110,3 +110,146 @@ def test_live_short_home_stay_continues_absence() -> None:
     assert len(model._log.resolved) == pending
     assert all(e.outcome == 0 for e in model._log.resolved)  # horizons elapsed before return
     assert len(model.episodes()) == 1
+
+
+# --------------------------------------------------------------------------
+# Permanent episode store (v1 phase 2)
+# --------------------------------------------------------------------------
+
+from datetime import UTC, datetime  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+import pytest  # noqa: E402
+
+from hrp_core.episodes import MAX_EPISODES, EpisodeStore  # noqa: E402
+from hrp_core.types import Episode  # noqa: E402
+
+T0 = datetime(2026, 10, 1, 8, 0, tzinfo=UTC)
+
+
+def _ep(
+    minutes: float,
+    hours: float = 2.0,
+    kind: str = "e",
+    day_type: str = "w",
+    source: str = "l",
+) -> Episode:
+    left = T0 + timedelta(minutes=minutes)
+    return Episode(left, left + timedelta(hours=hours), kind, day_type, source)  # type: ignore[arg-type]
+
+
+def test_episode_rejects_naive_and_backwards() -> None:
+    with pytest.raises(ValueError):
+        Episode(datetime(2026, 1, 1, 8), T0, "e", "w", "l")
+    with pytest.raises(ValueError):
+        Episode(T0, T0 - timedelta(seconds=1), "e", "w", "l")
+    with pytest.raises(ValueError):
+        Episode(T0, T0 + timedelta(hours=1), "q", "w", "l")  # type: ignore[arg-type]
+
+
+def test_episode_normalises_to_utc_across_dst() -> None:
+    rome = ZoneInfo("Europe/Rome")
+    left = datetime(2026, 10, 25, 1, 30, tzinfo=rome, fold=0)  # ambiguous hour
+    back = datetime(2026, 10, 25, 2, 30, tzinfo=rome, fold=1)
+    ep = Episode(left, back, "e", "w", "l")
+    assert ep.left_at.tzinfo is UTC
+    assert (ep.returned_at - ep.left_at) == timedelta(hours=2)
+
+
+def test_columns_round_trip_exact_to_the_second() -> None:
+    store = EpisodeStore()
+    for i in range(30):
+        store.add(_ep(i * 600 + 7, hours=0.5 + i / 7, kind="tex"[i % 3], source="mrl"[i % 3]))
+    cols = store.to_columns()
+    assert len(cols["l"]) == len(cols["r"]) == len(cols["k"]) == len(cols["dt"]) == 30
+    assert all(isinstance(v, int) for v in cols["l"] + cols["r"])
+    again = EpisodeStore.from_columns(cols)
+    assert again.all() == store.all()
+
+
+def test_from_columns_validation() -> None:
+    cols = EpisodeStore([_ep(0)]).to_columns()
+    bad = dict(cols, r=[])
+    with pytest.raises(ValueError):
+        EpisodeStore.from_columns(bad)
+    no_version = {k: v for k, v in cols.items() if k != "v"}
+    with pytest.raises(ValueError):
+        EpisodeStore.from_columns(no_version)
+
+
+def test_merge_dedupes_within_tolerance_and_prefers_newer_source() -> None:
+    store = EpisodeStore([_ep(0, source="m")])
+    changed = store.merge([_ep(9, hours=3, source="r")])
+    assert changed == 1 and len(store.all()) == 1
+    assert store.all()[0].source == "r"
+    # older source does not replace a newer one
+    assert store.merge([_ep(5, source="m")]) == 0
+    assert store.all()[0].source == "r"
+    # live wins over recorder
+    assert store.merge([_ep(1, source="l")]) == 1
+    assert store.all()[0].source == "l"
+    # beyond tolerance: a new episode
+    assert store.merge([_ep(12, source="l")]) == 1
+    assert len(store.all()) == 2
+
+
+def test_merge_keeps_sorted_and_counts_added() -> None:
+    store = EpisodeStore([_ep(1000), _ep(0)])
+    assert [e.left_at for e in store.all()] == sorted(e.left_at for e in store.all())
+    assert store.merge([_ep(500), _ep(2000), _ep(1003, source="m")]) == 2
+    lefts = [e.left_at for e in store.all()]
+    assert lefts == sorted(lefts) and len(lefts) == 4
+
+
+def test_no_method_drops_by_age() -> None:
+    old = Episode(
+        datetime(2015, 1, 1, tzinfo=UTC),
+        datetime(2015, 1, 1, 5, tzinfo=UTC),
+        "e",
+        "w",
+        "m",
+    )
+    store = EpisodeStore([old, _ep(0)])
+    store.merge([_ep(10_000)])
+    store.exclude(T0, T0 + timedelta(days=1))
+    store.include(T0, T0 + timedelta(days=1))
+    EpisodeStore.from_columns(store.to_columns())
+    assert old in store.all() and len(store.all()) == 3
+
+
+def test_cap_drops_the_oldest() -> None:
+    store = EpisodeStore()
+    for i in range(MAX_EPISODES):
+        store.add(_ep(i * 20, hours=0.2))
+    assert len(store.all()) == MAX_EPISODES
+    first = store.all()[0]
+    store.add(_ep(MAX_EPISODES * 20, hours=0.2))
+    assert len(store.all()) == MAX_EPISODES
+    assert store.all()[0] != first and store.all()[0].left_at == first.left_at + timedelta(
+        minutes=20
+    )
+
+
+def test_exclude_include_restores_kind_and_is_idempotent() -> None:
+    store = EpisodeStore([_ep(0, kind="e"), _ep(60 * 24, kind="t"), _ep(60 * 48, kind="e")])
+    start, end = T0 + timedelta(hours=-1), T0 + timedelta(days=1, hours=1)
+    assert store.exclude(start, end) == 2
+    store.exclude(start, end)  # again: still remembers the original kinds
+    assert [e.kind for e in store.all()] == ["x", "x", "e"]
+    assert len(store.routine()) == 1
+    # round trip keeps the excluded state and the memory of the original kind
+    store = EpisodeStore.from_columns(store.to_columns())
+    assert store.include(start, end) == 2
+    assert [e.kind for e in store.all()] == ["e", "t", "e"]
+
+
+def test_exclude_end_is_exclusive() -> None:
+    store = EpisodeStore([_ep(0)])
+    store.exclude(T0 - timedelta(hours=1), T0)
+    assert store.all()[0].kind == "e"
+
+
+def test_routine_is_kind_e_only() -> None:
+    store = EpisodeStore([_ep(0, kind="e"), _ep(100, kind="t"), _ep(200, kind="x")])
+    assert [e.kind for e in store.routine()] == ["e"]
+    assert len(store.all()) == 3
