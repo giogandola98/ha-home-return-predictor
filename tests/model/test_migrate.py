@@ -239,6 +239,44 @@ def test_migrated_pending_arrival_survives_as_absence_block(v1_doc: dict) -> Non
     assert model.away_since == left.replace(microsecond=0)
 
 
+def test_migrated_mid_blip_drops_the_v04_closed_episode_and_closes_once(v1_doc: dict) -> None:
+    """v0.4 appended the absence at the arrival; the blip continues it: no stale row."""
+    v1 = copy.deepcopy(v1_doc["persons"]["person.a"])
+    left = datetime.fromisoformat(v1["model"]["away_since"])
+    arrived = left + timedelta(hours=3)
+    v1["model"]["episodes"].append(
+        {
+            "left_at": left.isoformat(),
+            "returned_at": arrived.isoformat(),
+            "weekday": left.weekday(),
+            "is_holiday": False,
+        }
+    )
+    v1["model"].update(
+        is_home=True, away_since=None, arrival=[arrived.isoformat(), left.isoformat(), False]
+    )
+    v1["is_home"] = True
+    model = _model(migrate_person(v1, TZ))
+    model.rescore()
+    before = model.episode_counts()["e"]
+    key = int(left.timestamp())
+
+    def rows() -> list[Episode]:
+        return [e for e in model.store.all() if int(e.left_at.timestamp()) == key]
+
+    assert [e.source for e in rows()] == ["m"]
+    model.observe_transition(PresenceTransition(arrived + timedelta(minutes=2), False))
+    assert model.away_since == left.replace(microsecond=0)
+    assert rows() == []  # the absence is open again
+    assert key not in {r.index for r in model.records()}
+    back = (arrived + timedelta(hours=1)).replace(microsecond=0)
+    model.observe_transition(PresenceTransition(back, True))
+    closed = model.resolve(back + timedelta(minutes=6), True)
+    assert closed is not None and closed.returned_at == back
+    assert [(e.source, e.returned_at) for e in rows()] == [("l", back)]
+    assert model.episode_counts()["e"] == before
+
+
 def test_no_legacy_block_is_written(v1_doc: dict) -> None:
     doc, _ = migrate_document(v1_doc, TZ)
     for person in doc["persons"].values():

@@ -209,6 +209,17 @@ class EpisodeStore:
                     changed += self._place(ep, "e")
         return changed
 
+    def remove_departure(self, left_at: datetime, keep_source: str = "") -> bool:
+        """Drop the episode departing at ``left_at`` (whole seconds) unless its source
+        is in ``keep_source``; returns whether one was removed."""
+        target = int(left_at.timestamp())
+        for i, cur in enumerate(self._items):
+            if int(cur.left_at.timestamp()) == target and cur.source not in keep_source:
+                del self._items[i]
+                del self._orig[i]
+                return True
+        return False
+
     def exclude(self, start: datetime, end: datetime) -> int:
         """Mark episodes departing in ``[start, end)`` as kind ``x`` (idempotent)."""
         lo, hi = to_utc_seconds(start, "start"), to_utc_seconds(end, "end")

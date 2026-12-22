@@ -36,6 +36,7 @@ DEFAULT_ARRIVAL_QUANTILE: Final = 0.25
 SHORT_ABSENCE_HOURS: Final = 4.0
 LONG_ABSENCE_HOURS: Final = 14.0
 MATURITY_HYSTERESIS: Final = 0.1
+# Mirrored by hrp_core.model.OFF_HYSTERESIS (maturity alarm runs): keep them equal.
 RETURNING_OFF_HYSTERESIS: Final = 0.05  # returning stays on until p < threshold - this
 HOUSE_ETA_MIN_PROBABILITY: Final = 0.25  # away persons considered for the house ETA
 

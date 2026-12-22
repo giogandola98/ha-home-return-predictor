@@ -41,11 +41,12 @@ Consequences:
   which needs only the absences. Diagnostics show the last 60 score records instead.
 - The **GPS calibration counts** (how often an approach, a still fix, … was followed
   by a return within the horizon) are **not carried over** either: they were counted
-  on the 0.4.1 log entries. They restart from their prior and are learnt again from
-  the absences after the upgrade; calling the `retrain` service right after the
-  upgrade re-learns them from the recorder's GPS history. Until then the GPS evidence weighs less and the probability
-  leans more on the habits. The counts are now saved in the store (`gps` block) and
-  survive restarts as before.
+  on the 0.4.1 log entries. On the first start after the upgrade they are learnt
+  again automatically from the GPS positions in the recorder (the same import a new
+  installation runs, in the background, nothing to do), and then from every new
+  absence. If the recorder keeps little GPS history, the GPS evidence weighs less for
+  the first weeks and the probability leans more on the habits. The counts are saved
+  in the store (`gps` block) and survive restarts as before.
 
 ### Fewer, smaller writes
 

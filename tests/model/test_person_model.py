@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,6 +13,7 @@ from model_helpers import CONFIG, approach_fixes, drive_person
 from hrp_core import KernelBayesReturnModel, ModelInput, PresenceTransition, prior
 from hrp_core.episodes import MIN_HOME_STAY_MINUTES, EpisodeStore
 from hrp_core.evaluation import LegacyPrior
+from hrp_core.maturity import DEFAULT_WINDOW
 from hrp_core.model import MISSING, PersonModel
 from hrp_core.scoring import replay_scores
 from hrp_core.synthetic import fixed_schedule_person
@@ -235,3 +237,78 @@ def test_replay_only_filter(only) -> None:  # type: ignore[no-untyped-def]
     assert some == (full if only is None else [])
     picked = {full[3].index, full[17].index}
     assert replay_scores(store, habit, 90.0, tz=UTC, only=picked) == [full[3], full[17]]
+
+
+def test_load_history_compares_the_absence_start_at_whole_seconds() -> None:
+    model = PersonModel(CONFIG)
+    left = T0 + timedelta(days=3)
+    model.observe_transition(PresenceTransition(left, False))
+    _away(model, left, 60)
+    buffer = model.open_buffer()
+    # the recorder reports the same departure with a sub-second part
+    model.load_history([PresenceTransition(left + timedelta(microseconds=400_000), False)])
+    assert model.away_since == left and model.open_buffer() == buffer
+
+
+def test_gps_pending_and_segments_are_dropped_on_a_horizon_change() -> None:
+    tl = fixed_schedule_person(days=20, seed=4)
+    model = PersonModel(CONFIG)
+    drive_person(model, tl)
+    left = tl.absences[-1].returned_at + timedelta(hours=14)
+    model.observe_transition(PresenceTransition(left, False))
+    now = left + timedelta(hours=8)
+    inp = ModelInput(now=now, is_home=False, left_at=left, fixes=approach_fixes(now, 6000, 40))
+    model.observe_gps(inp, model.predict(inp))
+    state = json.loads(json.dumps(model.to_dict()))
+    assert state["gps"]["h"] == CONFIG.horizon_minutes and state["gps"]["pending"]
+    same = PersonModel.from_dict(state, CONFIG)
+    assert same.engine._calib_pending  # noqa: SLF001
+    other = PersonModel.from_dict(state, replace(CONFIG, horizon_minutes=60.0))
+    assert other.engine._calib_pending == []  # noqa: SLF001
+    assert other.engine.calibrator.to_dict() == model.engine.calibrator.to_dict()
+
+
+def test_habit_bytes_are_rebuilt_when_the_habit_configuration_changes() -> None:
+    model = PersonModel(CONFIG, window=5)
+    for d in range(8):
+        _day(model, T0 + timedelta(days=d), 9)
+    state = json.loads(json.dumps(model.to_dict()))
+    assert {"h", "hl", "th"} <= set(state["scores"])
+    same = PersonModel.from_dict(state, CONFIG, window=5)
+    assert not same.needs_rescore() and same.rescore() == 0
+    changed = replace(CONFIG, half_life_days=CONFIG.half_life_days * 2)
+    other = PersonModel.from_dict(state, changed, window=5)
+    assert other.needs_rescore()
+    assert other.rescore() == 5
+    # served bytes survive (same horizon), the habit side is the new replay
+    assert [r.served for r in other.records()] == [r.served for r in model.records()]
+    trip = replace(CONFIG, trip_absence_hours=CONFIG.trip_absence_hours + 12)
+    assert PersonModel.from_dict(state, trip, window=5).needs_rescore()
+
+
+def test_migrated_person_without_gps_block_waits_for_the_recorder_warm() -> None:
+    tl = fixed_schedule_person(days=20, seed=4)
+    donor = PersonModel(CONFIG)
+    drive_person(donor, tl)
+    state = json.loads(json.dumps(donor.to_dict()))
+    assert PersonModel(CONFIG).gps_warm_pending is False
+    assert PersonModel.from_dict(state, CONFIG).gps_warm_pending is False
+    del state["gps"]  # as migrated from v0.4 (D2)
+    model = PersonModel.from_dict(state, CONFIG)
+    assert model.gps_warm_pending
+    # a live observation first must not stop the warm from the recorder
+    model.engine.calibrator = donor.engine.calibrator
+    assert model.engine.calibrator.has_observations()
+    assert model.to_dict()["gps"]["warm"] is True
+    model.load_history(tl.transitions, tl.fixes)
+    assert not model.gps_warm_pending and model.to_dict()["gps"]["warm"] is False
+    assert PersonModel.from_dict(model.to_dict(), CONFIG).gps_warm_pending is False
+
+
+def test_reset_keeps_the_counters_moving() -> None:
+    model = PersonModel(CONFIG)
+    _day(model, T0, 9)
+    version, buffer = model.version, model.buffer_version
+    model.reset()
+    assert model.version > version and model.buffer_version > buffer
+    assert model.window == DEFAULT_WINDOW and model.config is CONFIG

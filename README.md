@@ -90,8 +90,8 @@ For each person the model combines two sources of information.
    known). Each class has a **self-calibrating likelihood ratio**: it learns how much
    "approaching" (or "parked near home") really means "returning" for that person
    (someone who often passes near home without coming in lowers the weight of that
-   signal). Upgrading from 0.3.x restarts the calibration from the defaults; the
-   `retrain` service re-warms it from the recorder positions.
+   signal). Upgrading to 0.5.0 restarts the calibration from the defaults and
+   re-learns it by itself from the recorder positions on the first start.
 3. **Fusion.** `logit(P) = logit(prior) + log(LR)`, clamped between 1% and 99%. No
    hand-written rules per type of person: clear habits dominate, fuzzy habits leave
    more room for GPS.

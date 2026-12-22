@@ -24,15 +24,19 @@ Persisted block (:meth:`to_dict`, merged into the schema-v3 person block)::
     "episodes": {...},                      # EpisodeStore columns
     "absence": {"is_home": false, "since": 1798000000, "holiday": false,
                 "arrival": [arrived, left, holiday] | null},
-    "scores": {"h": 90, "i": [...], "n": [...], "hb": [...], "bb": [...],
-               "hp": ["base64", ...], "p": ["base64" | null, ...]},
-    "gps": {"lr": {...}, "pending": [...], "segments": {...}},
+    "scores": {"h": 90, "hl": 28, "th": 36, "i": [...], "n": [...], "hb": [...],
+               "bb": [...], "hp": ["base64", ...], "p": ["base64" | null, ...]},
+    "gps": {"lr": {...}, "pending": [...], "segments": {...}, "h": 90, "warm": false},
     "open": {"t0": 1798000000, "p": "base64"} | null
 
 ``scores`` holds the last ``window`` scorable records only (habit replay bytes ``hp``
-and served bytes ``p``, same encoding); ``h`` is the horizon they were scored for. A
-different horizon at load drops them (served bytes included) and the habit replay
-rebuilds them. Standard library only.
+and served bytes ``p``, same encoding); ``h`` is the horizon they were scored for,
+``hl``/``th`` the half-life and trip clock of the habit replay. A different horizon at
+load drops them (served bytes included) and the habit replay rebuilds them; a
+different ``hl``/``th`` rebuilds only the habit side. ``gps.h`` is the horizon of the
+pending observations and segments (dropped on a change; the LR counts are kept);
+``gps.warm`` is true while the counts still wait for the recorder history (a person
+migrated from v0.4 has no ``gps`` block at all: same meaning). Standard library only.
 """
 
 from __future__ import annotations
@@ -77,7 +81,9 @@ from .types import Episode
 
 STEP_MIN = DEFAULT_STEP_MIN
 MISSING = 255  # open buffer: landmark not sampled (restart, outage); > SERVED_SCALE
-OFF_HYSTERESIS = 0.05  # the "returning" off-hysteresis of the integration
+# The "returning" off-hysteresis of the integration: keep equal to
+# const.RETURNING_OFF_HYSTERESIS (hrp_core cannot import the integration's const).
+OFF_HYSTERESIS = 0.05
 
 
 def _b64(data: bytes) -> str:
@@ -112,6 +118,13 @@ class PersonModel:
     def __init__(self, config: ModelConfig | None = None, window: int = DEFAULT_WINDOW) -> None:
         self.config = config or ModelConfig()
         self.window = window
+        self.version = 0
+        self.buffer_version = 0
+        self._store_version = 0
+        self._init_state()
+
+    def _init_state(self) -> None:
+        """Everything learnt or observed, at its empty default (``__init__``, ``reset``)."""
         self._engine = KernelBayesReturnModel(self.config)
         self._store = EpisodeStore()
         self._is_home: bool | None = None
@@ -123,9 +136,12 @@ class PersonModel:
         self._open = bytearray()  # served bytes of the absence in progress
         self._records: dict[int, ScoreRecord] = {}  # last `window` scorable, by index
         self._habit: Predictor | None = None
-        self.version = 0
-        self.buffer_version = 0
-        self._store_version = 0
+        # A stored person without a ``gps`` block (migrated from v0.4, D2): its counts
+        # must be learnt from the recorder history even if live observations come
+        # first. (A model with no observation at all is warmed anyway.)
+        self._gps_warm_pending = False
+        # Stored habit bytes were replayed with another habit configuration.
+        self._habit_stale = False
         self._view_version = -1
         self._records_version = 0
         self._columns: tuple[int, dict[str, Any]] | None = None
@@ -198,10 +214,10 @@ class PersonModel:
     # ---------------------------------------------------------------- lifecycle
     def reset(self) -> None:
         """Forget everything learnt (episodes, scores, GPS calibration, presence)."""
-        version, buffer_version = self.version, self.buffer_version
-        self.__init__(self.config, self.window)  # type: ignore[misc]
-        self.version, self.buffer_version = version + 1, buffer_version + 1
-        self._store_version = 1
+        self._init_state()
+        self.version += 1
+        self.buffer_version += 1
+        self._store_version += 1
 
     def observe_transition(
         self, transition: PresenceTransition, is_holiday: bool = False
@@ -221,7 +237,13 @@ class PersonModel:
             if arrival is not None and minutes_between(arrival[0], ts) < MIN_HOME_STAY_MINUTES:
                 self._arrival = None  # brief home blip: the absence goes on
                 _arrived, self._away_since, self._away_holiday = arrival
-                self._changed()
+                # v0.4 closed the absence at the arrival (migrated as ``m``): it goes on.
+                if self._store.remove_departure(self._away_since, keep_source="l"):
+                    self._records.pop(int(self._away_since.timestamp()), None)
+                    self._records_version += 1
+                    self._store_changed()
+                else:
+                    self._changed()
                 return None
             closed = self._close_arrival()
             self._away_since, self._away_holiday = ts, is_holiday
@@ -425,17 +447,22 @@ class PersonModel:
         else:
             changed = self._store.merge(rebuilt)
             if built.is_home is not None:
-                if built.away_since != self._away_since:
+                if _epoch(built.away_since) != _epoch(self._away_since):
                     self._away_holiday = False
                     if built.away_since is not None:
                         self._open = bytearray()
-                self._is_home, self._away_since = built.is_home, built.away_since
+                    self._away_since = built.away_since
+                self._is_home = built.is_home
         self._store_changed()
         fix_list = sorted(fixes, key=lambda f: to_utc(f.ts))
-        if fix_list and (replace or not self._engine.calibrator.has_observations()):
+        warm = replace or self._gps_warm_pending or not self._engine.calibrator.has_observations()
+        if fix_list and warm:
             self._sync_engine()
             self._engine.warm_gps(fix_list)
             self.buffer_version += 1
+        if self._gps_warm_pending:  # learnt (or nothing in the recorder to learn from)
+            self._gps_warm_pending = False
+            self._changed()
         self._drop_orphan_records()
         self.rescore(full=True)
         return changed
@@ -446,8 +473,11 @@ class PersonModel:
 
         Records already held for the window are kept unless ``full`` (then rebuilt,
         keeping their served bytes). Only the last ``window`` scorable absences are
-        scored: the replay of the whole store costs minutes at 5000 episodes.
+        scored: the replay of the whole store costs minutes at 5000 episodes. Records
+        replayed with another habit configuration (half-life, trip clock) are rebuilt.
         """
+        full = full or self._habit_stale
+        self._habit_stale = False
         targets = self._window_indices()
         kept: dict[int, ScoreRecord] = {}
         served: dict[int, bytes] = {}
@@ -476,8 +506,8 @@ class PersonModel:
         return len(fresh)
 
     def needs_rescore(self) -> bool:
-        """True when a record of the window is missing (cheap check)."""
-        return not self._window_indices() <= set(self._records)
+        """True when a record of the window is missing or stale (cheap check)."""
+        return self._habit_stale or not self._window_indices() <= set(self._records)
 
     def maturity(self, threshold: float) -> MaturityReport:
         """Maturity from the score records at the return ``threshold`` (cached)."""
@@ -517,7 +547,7 @@ class PersonModel:
                 ),
             },
             "scores": {
-                "h": self.horizon,
+                **self._habit_key(),
                 "i": [r.index for r in records],
                 "n": [r.n for r in records],
                 "hb": [r.habit_brier for r in records],
@@ -525,7 +555,11 @@ class PersonModel:
                 "hp": [_b64(r.habit or b"") for r in records],
                 "p": [_b64(r.served) if r.served is not None else None for r in records],
             },
-            "gps": self._engine.gps_to_dict(),
+            "gps": {
+                **self._engine.gps_to_dict(),
+                "h": self.horizon,
+                "warm": self._gps_warm_pending,
+            },
             "open": (
                 {"t0": _epoch(open_t0), "p": _b64(bytes(self._open))}
                 if open_t0 is not None and self._open
@@ -547,8 +581,9 @@ class PersonModel:
             return model
         model._store = EpisodeStore.from_columns(data.get("episodes"))
         model._store_version = 1
+        model._gps_warm_pending = True  # until a ``gps`` block says otherwise
         model._load_absence(data.get("absence"))
-        model._engine.gps_from_dict(data.get("gps"))
+        model._load_gps(data.get("gps"))
         model._load_scores(data.get("scores"))
         model._load_open(data.get("open"))
         return model
@@ -566,9 +601,39 @@ class PersonModel:
             if arrived is not None and left is not None and left <= arrived:
                 self._arrival = (arrived, left, bool(arrival[2]))
 
+    def _habit_key(self) -> dict[str, float]:
+        """What the persisted habit bytes depend on (horizon, half-life, trip clock)."""
+        return {
+            "h": self.horizon,
+            "hl": self.config.half_life_days,
+            "th": self.config.trip_absence_hours,
+        }
+
+    def _load_gps(self, block: Any) -> None:
+        if not isinstance(block, dict):
+            return  # no counts stored (v0.4 migration, D2): warm from the recorder
+        if block.get("h") != self.horizon:
+            # pending observations and segments wait for "a return within h"
+            block = {"lr": block.get("lr"), "warm": block.get("warm")}
+        self._engine.gps_from_dict(block)
+        self._gps_warm_pending = block.get("warm") is True
+
+    @property
+    def gps_warm_pending(self) -> bool:
+        """The GPS counts have not been learnt from the recorder history yet."""
+        return self._gps_warm_pending
+
+    def gps_warm_done(self) -> None:
+        """The recorder had no history to warm the GPS counts from: stop waiting."""
+        if self._gps_warm_pending:
+            self._gps_warm_pending = False
+            self._changed()
+
     def _load_scores(self, block: Any) -> None:
         if not isinstance(block, dict) or block.get("h") != self.horizon:
             return  # another horizon: served bytes describe another target, replay
+        key = self._habit_key()
+        self._habit_stale = any(block.get(k) != v for k, v in key.items())
         try:
             cols = [block[k] for k in ("i", "n", "hb", "bb", "hp", "p")]
             if len({len(c) for c in cols}) != 1:

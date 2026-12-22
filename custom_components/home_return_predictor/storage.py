@@ -14,9 +14,10 @@ version 2, document schema v3, spec §4.3)::
           "episodes": {"v": 1, "l": [...], "r": [...], "k": "...", "dt": "...", "src": "..."},
           "absence": {"is_home": false, "since": 1798000000, "holiday": false,
                       "arrival": null},
-          "scores": {"h": 90, "i": [...], "n": [...], "hb": [...], "bb": [...],
-                     "hp": [...], "p": [...]},
-          "gps": {"lr": {...}, "pending": [...], "segments": {...}},
+          "scores": {"h": 90, "hl": 28, "th": 36, "i": [...], "n": [...], "hb": [...],
+                     "bb": [...], "hp": [...], "p": [...]},
+          "gps": {"lr": {...}, "pending": [...], "segments": {...}, "h": 90,
+                  "warm": false},
           "open": {"t0": 1798000000, "p": "base64"}
         }
       }
@@ -25,8 +26,10 @@ version 2, document schema v3, spec §4.3)::
 Differences from spec §4.3: ``absence`` holds the model's own presence state (the
 absence start, its holiday flag and the arrival waiting for the home-blip rule);
 ``scores`` keeps only the last 60 scorable absences, with the habit replay bytes
-``hp`` next to the served bytes ``p`` and the horizon ``h`` they were scored for;
-``gps`` holds the 0.4.1 LR calibrator until Phase 4 replaces it with ``cells``. An
+``hp`` next to the served bytes ``p``, keyed by the horizon ``h``, half-life ``hl``
+and trip clock ``th`` they were scored with; ``gps`` holds the 0.4.1 LR calibrator
+until Phase 4 replaces it with ``cells`` (a person without it, as migrated from
+v0.4, is bootstrapped from the recorder at setup to warm the counts). An
 interim ``legacy`` block written by development builds is dropped on load.
 
 Major version 1 (schema 1, v0.4: ``persons.<id>.model`` = the v0.4 model dict) is

@@ -431,7 +431,10 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             # Bootstrap until it has really succeeded once: a failed or interrupted first
             # bootstrap must not leave the person on an empty model forever. Re-merging is
             # safe (episodes are de-duplicated by departure time).
-            if model is None or not runtime.bootstrapped:
+            # A person without learnt GPS counts (migrated from v0.4: no ``gps`` block,
+            # D2) is bootstrapped too: the recorder-only merge is idempotent and warms
+            # the fresh counts from the recorded fixes (spec §4.3 step 4).
+            if model is None or not runtime.bootstrapped or runtime.model.gps_warm_pending:
                 to_bootstrap.append(person_id)
             self.persons[person_id] = runtime
             state = self.hass.states.get(person_id)
@@ -946,6 +949,9 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                     await self._async_model_job(
                         runtime, runtime.model.load_history, transitions, fixes, holidays
                     )
+                    self._mark_changed()
+                elif runtime.model.gps_warm_pending:  # nothing recorded to learn from
+                    await self._async_model_job(runtime, runtime.model.gps_warm_done)
                     self._mark_changed()
                 last = transitions[-1] if transitions else None
                 if (

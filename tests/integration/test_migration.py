@@ -224,3 +224,40 @@ async def test_v3_store_is_not_migrated_again(
     entry = await _setup(hass)
     assert entry.runtime_data.persons[A].mode == "live"
     assert not (tmp_path / ".storage" / f"{KEY}.v1.bak").exists()
+
+
+async def test_migrated_person_warms_gps_counts_from_the_recorder_without_retrain(
+    hass: HomeAssistant,
+    v1_on_disk: Path,
+    v1_left_at: datetime,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """D2 drops the v0.4 counts; setup bootstraps the person (bootstrapped stays true)
+    and the recorder fixes warm the fresh counts (spec §4.3 step 4)."""
+    from custom_components.home_return_predictor.hrp_core.synthetic import (
+        fixed_schedule_person,
+    )
+
+    timeline = fixed_schedule_person(days=110, seed=3)  # the fixture's person.a
+    recorded = (
+        [t for t in timeline.transitions if t.ts < v1_left_at],
+        [f for f in timeline.fixes if f.ts < v1_left_at],
+    )
+    assert recorded[1]
+    freezer.move_to(v1_left_at + timedelta(hours=1))
+    hass.states.async_set(A, "not_home", person_attrs("A", AWAY_LAT, HOME_LON))
+    with patch(
+        "custom_components.home_return_predictor.coordinator.async_load_person_history",
+        return_value=recorded,
+    ) as history:
+        entry = await _setup(hass)
+        await hass.async_block_till_done()
+    history.assert_called()  # bootstrap queued at setup, no retrain service call
+    model = entry.runtime_data.persons[A].model
+    assert model.engine.calibrator.has_observations()
+    assert not model.gps_warm_pending
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    gps = hass_storage[KEY]["data"]["persons"][A]["gps"]
+    assert gps["warm"] is False and gps["lr"]
