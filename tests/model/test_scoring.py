@@ -115,6 +115,7 @@ def test_score_episode_matches_hand_computation() -> None:
     ep = _ep(1, 45)  # landmarks at 10, 20, 30, 40 min; all within 90 min of return
     rec = score_episode(hist, ep, lambda h, left, now: 0.5, None, HORIZON, tz=UTC)
     assert rec.n == 4 and rec.habit_brier == pytest.approx(4 * 0.25) and rec.served is None
+    assert rec.habit == encode_served([0.5] * 4)  # habit replay kept for the alarm rule
     base = DurationOnly(horizon_min=HORIZON)
     h = (to_absence(hist[0], UTC),)
     expect = sum(

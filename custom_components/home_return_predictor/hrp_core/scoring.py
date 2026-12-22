@@ -72,6 +72,8 @@ class ScoreRecord:
     ``index`` is the departure as epoch seconds (stable across rebuilds). ``n`` is the
     number of landmarks; the Brier fields are *sums* of squared errors over them.
     ``served`` is None when nothing was served (migrated / recorder episodes).
+    ``habit`` holds the habit-only probabilities of the same landmarks (same byte
+    encoding): the alarm rule falls back to them when nothing was served.
     """
 
     index: int
@@ -79,6 +81,7 @@ class ScoreRecord:
     habit_brier: float
     base_brier: float
     served: bytes | None = None
+    habit: bytes | None = None
 
 
 def to_absence(episode: Episode, tz: tzinfo | None = None) -> AbsenceEpisode:
@@ -129,11 +132,21 @@ def _score(
         raise ValueError(f"served has {len(served)} bytes for {len(times)} landmarks")
     base = DurationOnly(horizon_min=horizon_min)
     habit_sum = base_sum = 0.0
+    habit_probs: list[float] = []
     for t in times:
         y = 1.0 if minutes_between(t, episode.returned_at) <= horizon_min else 0.0
-        habit_sum += (checked_probability("habit", habit(history, episode.left_at, t), t) - y) ** 2
+        p = checked_probability("habit", habit(history, episode.left_at, t), t)
+        habit_probs.append(p)
+        habit_sum += (p - y) ** 2
         base_sum += (base(history, episode.left_at, t) - y) ** 2
-    return ScoreRecord(int(episode.left_at.timestamp()), len(times), habit_sum, base_sum, served)
+    return ScoreRecord(
+        int(episode.left_at.timestamp()),
+        len(times),
+        habit_sum,
+        base_sum,
+        served,
+        encode_served(habit_probs),
+    )
 
 
 def replay_scores(
