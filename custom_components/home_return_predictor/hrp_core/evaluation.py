@@ -191,41 +191,19 @@ def _alarms(
 ) -> tuple[bool, int, float | None]:
     """(caught, false alarm runs, lead minutes) of one absence.
 
-    An alarm is a run of consecutive entries with p >= threshold. A run holding an
-    entry whose outcome is positive catches the return (lead = run start -> return);
-    a run without one is a false alarm (same rule as ``maturity.return_skill``).
+    Delegates to ``scoring.alarm_runs``, the single alarm rule (runs with the default
+    off-hysteresis; a run holding an entry whose outcome is positive catches the
+    return, one without is a false alarm).
     """
-    caught, false_runs, lead = False, 0, None
-    run_start: datetime | None = None
-    run_pos = False
-    for t, y, p in zip(result.times, result.outcomes, probs, strict=True):
-        if p >= threshold:
-            if run_start is None:
-                run_start, run_pos = t, False
-            run_pos = run_pos or y
-        elif run_start is not None:
-            caught, false_runs, lead = _close_run(
-                caught, false_runs, lead, run_start, run_pos, result
-            )
-            run_start = None
-    if run_start is not None:
-        caught, false_runs, lead = _close_run(caught, false_runs, lead, run_start, run_pos, result)
-    return caught, false_runs, lead
+    from .scoring import alarm_runs  # deferred: scoring imports this module
 
-
-def _close_run(
-    caught: bool,
-    false_runs: int,
-    lead: float | None,
-    start: datetime,
-    has_pos: bool,
-    result: EpisodeResult,
-) -> tuple[bool, int, float | None]:
-    if not has_pos:
-        return caught, false_runs + 1, lead
-    if not caught:
-        return True, false_runs, minutes_between(start, result.episode.returned_at)
-    return caught, false_runs, lead
+    res = alarm_runs(
+        probs,
+        [int(y) for y in result.outcomes],
+        threshold,
+        minutes_to_return=[minutes_between(t, result.episode.returned_at) for t in result.times],
+    )
+    return res.hit, res.false_alarms, res.lead_min
 
 
 def reliability_table(
