@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -205,12 +206,13 @@ def test_constant_alarm_does_not_reach_auto() -> None:
         recs.append(_record(ep, [1.0] * len(_mtr(ep))))
     r = _report(eps, recs)
     assert r.hits == r.scored_absences == 60 and r.coverage == 1.0
-    assert r.false_alarms > r.hits  # each full horizon "on" before the window
+    long_ones = sum(e.duration >= timedelta(minutes=2 * HORIZON + 10) for e in eps)
+    assert r.false_alarms == long_ones  # one per absence "on" a full horizon early
     assert r.maturity < AUTO_THRESHOLD - 0.1
 
 
 def test_one_more_false_alarm_at_20_absences_moves_at_most_005() -> None:
-    # Holds once most of the 20 absences are hits (>= 14); with few hits and no false
+    # Holds once most of the 20 absences are hits (>= 15); with few hits and no false
     # alarm yet the first one costs up to 0.067 (5 hits): early trust is fragile.
     for hits in range(15, 21):
         for fa in range(41):
@@ -236,8 +238,9 @@ def test_empty_calendar_days_change_nothing(gap_days: int) -> None:
     eps, recs = _two_halves(0)
     gap_eps, gap_recs = _two_halves(gap_days)
     assert _report(gap_eps, gap_recs) == _report(eps, recs)
-    # and nothing at all after the last absence: no "now" in the report
-    assert _report(eps, recs) == _report(list(eps), list(recs))
+    # an excluded episode far in the future (no record, not routine) changes nothing
+    far = _ep(len(eps) + gap_days + 365, 600, "x")
+    assert _report([*eps, far], recs) == _report(eps, recs)
 
 
 def test_a_14_day_trip_changes_nothing() -> None:
@@ -272,3 +275,32 @@ def test_report_changes_only_when_a_scored_absence_closes() -> None:
         before.false_alarms,
         before.scored_absences,
     )
+
+
+def test_one_long_always_on_absence_is_a_bounded_step() -> None:
+    eps, recs = _history([(True, 0)] * 60)
+    before = _report(eps, recs)
+    long = _ep(60, 20 * 60)  # 20 h, "on" throughout
+    after = _report([*eps, long], [*recs, _record(long, [1.0] * len(_mtr(long)))])
+    assert (after.hits, after.false_alarms, after.scored_absences) == (60, 1, 60)
+    assert 0 < before.maturity - after.maturity <= 0.05
+
+
+def test_observed_days_follow_the_local_timezone() -> None:
+    late = Episode(
+        datetime(2026, 3, 2, 23, 30, tzinfo=UTC),
+        datetime(2026, 3, 3, 4, 0, tzinfo=UTC),
+        "e",
+        "w",
+        "l",
+    )
+    early = Episode(
+        datetime(2026, 3, 3, 5, 0, tzinfo=UTC),
+        datetime(2026, 3, 3, 9, 0, tzinfo=UTC),
+        "e",
+        "w",
+        "l",
+    )
+    assert _report([late, early], []).observed_days == 2  # UTC: 2 and 3 March
+    rome = _report([late, early], [], tz=ZoneInfo("Europe/Rome"))
+    assert rome.observed_days == 1  # both depart on 3 March local time

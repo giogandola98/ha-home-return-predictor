@@ -102,17 +102,28 @@ class MaturityReport:
     brier_skill: float | None  # 1 - sum(habit Brier) / sum(baseline Brier), window
 
 
+MAX_EARLY_FALSE_ALARMS = 1  # per absence: each close moves maturity by a bounded step
+
+
 def early_false_alarms(lead_min: float | None, horizon_min: float) -> int:
-    """False alarms charged to a hit run for "on" time before the arrival window.
+    """False alarm charged to a hit run that was "on" a full horizon too early.
 
     A hit run that was on ``lead`` minutes before the arrival spent ``lead - horizon``
-    minutes saying "returning" when the return was not within the horizon. Each full
-    horizon of that counts as one false alarm, so an alarm that is always on cannot earn
-    maturity, while a run that starts a landmark or two early costs nothing.
+    minutes saying "returning" when the return was not within the horizon. At least one
+    full horizon of that (``lead >= 2 x horizon``) counts as one false alarm, at most
+    one per absence, so an always-on alarm cannot reach "auto" (about 0.45-0.62 on the
+    synthetic scenarios) and one very long absence moves maturity by < 0.02. A run that
+    starts less than a horizon early costs nothing.
+
+    Known hole: when *every* absence is shorter than ``2 x horizon`` (e.g. 91-179 min
+    errands at horizon 90) an always-on alarm is never charged and reaches 0.93. In
+    that regime "back within the horizon" is mostly true from the start. Charging from
+    ``1.5 x horizon`` instead was measured and rejected: it costs the v0.4 habits up to
+    0.18 maturity (sparse scenario) for 0.65 on the errands case.
     """
     if lead_min is None or horizon_min <= 0 or lead_min <= horizon_min:
         return 0
-    return int((lead_min - horizon_min) // horizon_min)
+    return min(MAX_EARLY_FALSE_ALARMS, int((lead_min - horizon_min) // horizon_min))
 
 
 def _alarms(
@@ -170,6 +181,12 @@ def maturity(
     ``window`` scorable absences (by departure) are scored with ``alarms.alarm_runs``
     at ``threshold``, plus ``early_false_alarms`` for hit runs that started more than a
     horizon early. No scorable absence: maturity 0 and coverage None.
+
+    The off-hysteresis keeps a run alive through dips down to ``threshold -
+    off_hysteresis``, so a model that *stays* on counts one run where a flickering one
+    would count several false alarms. That reward for staying on is bounded: the dips
+    must stay within the hysteresis band, and early "on" time costs at most one false
+    alarm per absence (``early_false_alarms``).
     """
     routine = sorted((e for e in episodes if e.kind == "e"), key=lambda e: e.left_at)
     by_index = {int(e.left_at.timestamp()): e for e in routine}
@@ -191,7 +208,8 @@ def maturity(
     habit_sum = base_sum = 0.0
     for ep, rec in scored:
         res = _alarms(rec, ep, threshold, horizon_min, step_min, off_hysteresis)
-        assert res is not None  # filtered above
+        if res is None:  # no probabilities: filtered above, kept for safety
+            continue
         false_alarms += res.false_alarms + early_false_alarms(res.lead_min, horizon_min)
         if res.hit:
             hits += 1
