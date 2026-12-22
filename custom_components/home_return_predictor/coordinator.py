@@ -94,7 +94,13 @@ from .hrp_core.base import (
 from .hrp_core.maturity import MaturityReport
 from .hrp_core.migrate import from_epoch, person_block, to_epoch
 from .hrp_core.model import PersonModel
-from .storage import STORAGE_SCHEMA, HRPStorage, StoredData
+from .storage import (
+    QUARANTINE_KEY,
+    QUARANTINE_MAX_BLOCKS,
+    STORAGE_SCHEMA,
+    HRPStorage,
+    StoredData,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -344,6 +350,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._unsub_flush: CALLBACK_TYPE | None = None
         # Stored data of persons no longer configured: kept so re-adding restores them.
         self._stored_other_persons: dict[str, Any] = {}
+        self._quarantine: dict[str, list[Any]] = {}  # unreadable person blocks, kept
 
     # ------------------------------------------------------------------ helpers
 
@@ -382,9 +389,22 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._data_version += 1
 
     async def _async_model_job(self, runtime: PersonRuntime, func: Any, *args: Any) -> Any:
-        """Run one model call in the executor under the person lock."""
+        """Run one model call in the executor under the person lock.
+
+        A cancelled caller (unload, shutdown) must not release the lock while the job
+        still mutates the model in its thread: the lock is held until it finished.
+        """
         async with runtime.lock:
-            return await self.hass.async_add_executor_job(func, *args)
+            future = self.hass.async_add_executor_job(func, *args)
+            try:
+                return await asyncio.shield(future)
+            except asyncio.CancelledError:
+                while not future.done():
+                    try:
+                        await asyncio.wait([future])
+                    except asyncio.CancelledError:
+                        continue
+                raise
 
     # ------------------------------------------------------------------ setup
 
@@ -396,6 +416,12 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         stored_persons: dict[str, Any] = stored.get("persons", {})
         self._stored_other_persons = {
             pid: pdata for pid, pdata in stored_persons.items() if pid not in self.person_ids
+        }
+        quarantine = stored.get(QUARANTINE_KEY)
+        self._quarantine = {
+            pid: list(blocks)
+            for pid, blocks in (quarantine.items() if isinstance(quarantine, dict) else ())
+            if isinstance(blocks, list)
         }
         to_bootstrap: list[str] = []
         for person_id in self.person_ids:
@@ -411,8 +437,20 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                     model = await self.hass.async_add_executor_job(
                         _load_model, pdata, self.model_config
                     )
-                except (KeyError, TypeError, ValueError) as err:
-                    _LOGGER.warning("Discarding unreadable episodes of %s: %s", person_id, err)
+                except (KeyError, TypeError, ValueError, AttributeError) as err:
+                    # Never let the next save overwrite the permanent history: the raw
+                    # block is kept under ``quarantine`` (preserved on every save).
+                    blocks = self._quarantine.setdefault(person_id, [])
+                    blocks.append(pdata)
+                    del blocks[:-QUARANTINE_MAX_BLOCKS]
+                    self._mark_changed()
+                    _LOGGER.error(
+                        "Stored episodes of %s are unreadable (%s): starting over from the "
+                        "recorder history; the stored block is kept under %r in the store",
+                        person_id,
+                        err,
+                        QUARANTINE_KEY,
+                    )
             is_home = presence.get("is_home")
             runtime = PersonRuntime(
                 entity_id=person_id,
@@ -893,7 +931,10 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 bootstrapped=rt.bootstrapped,
                 model=rt.snapshot or {},
             )
-        return {"schema": STORAGE_SCHEMA, "persons": persons}
+        data: StoredData = {"schema": STORAGE_SCHEMA, "persons": persons}
+        if self._quarantine:
+            data[QUARANTINE_KEY] = self._quarantine
+        return data
 
     @callback
     def _schedule_save(self, force: bool = False) -> None:

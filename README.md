@@ -118,9 +118,12 @@ the predictions the model happened to make while Home Assistant was running:
   that had ended before it started, predicts the return every 10 minutes after the
   departure (the *landmarks*); the probabilities actually shown live are kept next to
   it, and fill the score where they exist;
-- the absence is a **hit** if the signal `p ≥` return threshold (default 60%) came on
-  within the horizon before the arrival, and counts at most **one false alarm** if the
-  signal was on earlier and went off again (with a 5-point hysteresis);
+- the signal is "on" from the first landmark with `p ≥` return threshold (default
+  60%) until `p` drops below the threshold minus 5 points. The absence is a **hit** if
+  an "on" run reaches into the horizon before the arrival. **Every** "on" run that ends
+  before that window counts as **one false alarm**, and a hit whose run started at
+  least two horizons before the arrival (`returning` on for hours too early) costs one
+  more false alarm (at most one such charge per absence);
 - **maturity** = the 20th percentile of Beta(1 + hits, 3 + false alarms) over the
   **last 60 scorable absences** (routine absences that ended; trips and excluded
   absences do not count). It is a cautious lower bound: 10 clean returns give
@@ -201,8 +204,9 @@ Requirements: Home Assistant 2026.1 or later, `recorder` enabled, `person` entit
 with trackers (ideally the Companion app with GPS).
 
 **Upgrading from 0.4.x to 0.5.0**: the store is migrated on the first start and the
-original file is kept as `<config>/.storage/home_return_predictor.<entry id>.v1.bak`.
-Maturity is recomputed from the stored absences and may differ from before. See the
+original file is kept as `<config>/.storage/home_return_predictor.<entry id>.v1.bak`
+(`.v1.bak.2`, … on later upgrades). Maturity is recomputed from the stored absences
+and may differ from before. See the
 [0.5.0 release notes](docs/release-0.5.0.md) for what changes and how to roll back.
 
 ---

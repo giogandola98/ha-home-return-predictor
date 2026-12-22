@@ -570,6 +570,7 @@ class KernelBayesReturnModel(ReturnModel):
         """Replace the episode lists (``PersonModel`` owns the permanent store)."""
         self._episodes, self._trips = list(episodes), list(trips)
         self._key_cache = None
+        self._generation += 1  # the arrival cache keys on it (same counts, other lists)
 
     def set_presence(
         self, is_home: bool | None, away_since: datetime | None, away_is_holiday: bool

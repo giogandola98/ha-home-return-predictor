@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
@@ -181,40 +181,64 @@ class EpisodeStore:
         return True
 
     def merge(self, eps: Iterable[Episode], tolerance: timedelta = MERGE_TOLERANCE) -> int:
-        """Merge by departure within ``tolerance``; the newer source wins.
+        """Merge ``eps`` into the store; precedence l > r > m (``SOURCES``).
 
-        Precedence l > r > m; on a tie the stored episode is kept. Returns the
-        number of episodes added or replaced (and still stored after the cap).
+        An incoming episode *matches* a stored one when their absences overlap in
+        time, or when they come from different sources and depart within
+        ``tolerance`` (the same absence seen by two sources). If any match has a
+        higher precedence the incoming episode is dropped; otherwise it replaces
+        every match (an equal source replaces too: the newer report wins). A user's
+        exclusion survives the replacement. Two same-source episodes that do not
+        overlap are distinct absences, even close together.
+
+        Returns the number of episodes added or replaced (and still stored after
+        the cap); replacing a row by an identical one does not count.
         """
         changed = 0
         for ep in eps:
-            idx = bisect_left(self._items, ep.left_at, key=lambda e: e.left_at)
-            best: int | None = None
-            best_gap: timedelta | None = None
-            for i in (idx - 1, idx):
-                if 0 <= i < len(self._items):
-                    gap = abs(self._items[i].left_at - ep.left_at)
-                    if gap <= tolerance and (best_gap is None or gap < best_gap):
-                        best, best_gap = i, gap
-            if best is None:
+            rank = SOURCES.index(ep.source)
+            matches = self._matches(ep, tolerance)
+            if any(SOURCES.index(self._items[i].source) > rank for i in matches):
+                continue
+            if len(matches) == 1 and self._items[matches[0]] == ep:
+                continue  # already stored as is
+            excluded = [i for i in matches if self._items[i].kind == "x"]
+            for i in sorted(matches, reverse=True):
+                del self._items[i]
+                del self._orig[i]
+            if excluded and ep.kind != "x":  # the user's exclusion survives the replacement
+                changed += self._place(replace(ep, kind="x"), ep.kind)
+            else:
                 changed += self._place(ep, "e")
-            elif SOURCES.index(ep.source) > SOURCES.index(self._items[best].source):
-                was_excluded = self._items[best].kind == "x"
-                del self._items[best]
-                del self._orig[best]
-                if was_excluded:  # the user's exclusion survives the replacement
-                    self._place(replace(ep, kind="x"), ep.kind)
-                    changed += 1
-                else:
-                    changed += self._place(ep, "e")
         return changed
 
-    def remove_departure(self, left_at: datetime, keep_source: str = "") -> bool:
+    def _matches(self, ep: Episode, tolerance: timedelta) -> list[int]:
+        """Indices of stored episodes ``ep`` would duplicate (see :meth:`merge`).
+
+        Stored episodes do not overlap each other, so only the one departing just
+        before the window can reach into it from the past.
+        """
+        lo = bisect_left(self._items, ep.left_at - tolerance, key=lambda e: e.left_at)
+        out: list[int] = []
+        if lo > 0 and self._items[lo - 1].returned_at > ep.left_at:
+            out.append(lo - 1)
+        end = max(ep.returned_at, ep.left_at + tolerance)
+        i = lo
+        while i < len(self._items) and self._items[i].left_at <= end:
+            cur = self._items[i]
+            overlap = cur.left_at < ep.returned_at and ep.left_at < cur.returned_at
+            near = cur.source != ep.source and abs(cur.left_at - ep.left_at) <= tolerance
+            if overlap or near:
+                out.append(i)
+            i += 1
+        return out
+
+    def remove_departure(self, left_at: datetime, keep_sources: Collection[str] = ()) -> bool:
         """Drop the episode departing at ``left_at`` (whole seconds) unless its source
-        is in ``keep_source``; returns whether one was removed."""
+        is one of ``keep_sources``; returns whether one was removed."""
         target = int(left_at.timestamp())
         for i, cur in enumerate(self._items):
-            if int(cur.left_at.timestamp()) == target and cur.source not in keep_source:
+            if int(cur.left_at.timestamp()) == target and cur.source not in keep_sources:
                 del self._items[i]
                 del self._orig[i]
                 return True

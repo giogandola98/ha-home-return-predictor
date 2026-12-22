@@ -185,8 +185,9 @@ def test_merge_dedupes_within_tolerance_and_prefers_newer_source() -> None:
     # live wins over recorder
     assert store.merge([_ep(1, source="l")]) == 1
     assert store.all()[0].source == "l"
-    # beyond tolerance: a new episode
-    assert store.merge([_ep(12, source="l")]) == 1
+    # beyond tolerance and not overlapping: a new episode (an overlapping one, even
+    # 12 min off, would be the same absence since the Phase 2 review)
+    assert store.merge([_ep(130, source="l")]) == 1
     assert len(store.all()) == 2
 
 
@@ -252,11 +253,48 @@ def test_routine_is_kind_e_only() -> None:
     assert len(store.all()) == 3
 
 
-def test_merge_tie_keeps_stored_episode() -> None:
-    stored = _ep(0, hours=1, source="r")
-    store = EpisodeStore([stored])
-    assert store.merge([_ep(3, hours=5, source="r")]) == 0
-    assert store.all() == [stored]
+def test_merge_equal_source_overlap_replaces_and_identical_is_no_change() -> None:
+    """Phase 2 review ruling: an overlapping row of equal precedence is replaced
+    (was: the stored one kept on a tie)."""
+    store = EpisodeStore([_ep(0, hours=1, source="r")])
+    newer = _ep(3, hours=5, source="r")
+    assert store.merge([newer]) == 1
+    assert store.all() == [newer]
+    assert store.merge([newer]) == 0  # the same recorder row again
+
+
+def test_merge_overlap_beyond_tolerance_gives_no_duplicate() -> None:
+    store = EpisodeStore([_ep(0, hours=8, source="m")])
+    shifted = _ep(15, hours=8, source="r")  # departure 15 min off, same absence
+    assert store.merge([shifted]) == 1
+    assert store.all() == [shifted]
+    # an older source overlapping a newer one is dropped
+    assert store.merge([_ep(-20, hours=8, source="m")]) == 0
+    assert store.all() == [shifted]
+
+
+def test_merge_never_replaces_a_live_row() -> None:
+    live = _ep(0, hours=8, source="l")
+    store = EpisodeStore([live])
+    assert store.merge([_ep(15, hours=8, source="r"), _ep(-30, hours=2, source="r")]) == 0
+    assert store.merge([_ep(5, hours=1, source="m")]) == 0
+    assert store.all() == [live]
+    # a later live report of the same absence replaces it (equal precedence)
+    corrected = _ep(0, hours=9, source="l")
+    assert store.merge([corrected]) == 1 and store.all() == [corrected]
+
+
+def test_merge_same_source_close_but_disjoint_are_two_absences() -> None:
+    store = EpisodeStore([_ep(0, hours=0.1, source="l")])  # 6 minutes
+    assert store.merge([_ep(9, hours=1, source="l")]) == 1
+    assert len(store) == 2
+
+
+def test_merge_overlap_spanning_several_rows_replaces_them_all() -> None:
+    store = EpisodeStore([_ep(0, hours=2, source="m"), _ep(180, hours=2, source="m")])
+    whole = _ep(30, hours=6, source="r")
+    assert store.merge([whole]) == 1
+    assert store.all() == [whole]
 
 
 def test_subsecond_input_truncated_and_round_trips() -> None:

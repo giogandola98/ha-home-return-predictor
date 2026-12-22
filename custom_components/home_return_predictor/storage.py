@@ -30,14 +30,17 @@ absence start, its holiday flag and the arrival waiting for the home-blip rule);
 and trip clock ``th`` they were scored with; ``gps`` holds the 0.4.1 LR calibrator
 until Phase 4 replaces it with ``cells`` (a person without it, as migrated from
 v0.4, is bootstrapped from the recorder at setup to warm the counts). An
-interim ``legacy`` block written by development builds is dropped on load.
+interim ``legacy`` block written by development builds is dropped on load. A
+person whose episode columns cannot be read is kept verbatim under ``quarantine``
+(preserved on every save) and starts over from the recorder.
 
 Major version 1 (schema 1, v0.4: ``persons.<id>.model`` = the v0.4 model dict) is
-migrated by ``hrp_core.migrate``. Before migrating, the original file is copied
-once to ``<store file>.v1.bak``: to roll back to v0.4, stop Home Assistant,
-replace the store file with that backup and reinstall v0.4 (v0.4 refuses to load
-a major-2 store). A later upgrade keeps the first backup and never overwrites
-it, so copy it away before rolling back a second time.
+migrated by ``hrp_core.migrate``. Before migrating, the original file is copied to
+``<store file>.v1.bak`` (``.v1.bak.2``, ``.v1.bak.3``, … on later upgrades: a
+backup is never overwritten): to roll back to v0.4, stop Home Assistant, replace
+the store file with the newest backup and reinstall v0.4 (v0.4 refuses to load a
+major-2 store). A failed backup is logged as an error: the migration still runs,
+but no rollback is possible.
 """
 
 from __future__ import annotations
@@ -60,18 +63,29 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_SCHEMA = SCHEMA_V3
 BACKUP_SUFFIX = ".v1.bak"
 LEGACY_KEY = "legacy"  # interim v0.4 bridge of development builds; dropped on load
+# Raw person blocks whose episodes could not be read, kept so a save never destroys
+# them: ``{"quarantine": {person_id: [raw block, ...]}}`` (newest last).
+QUARANTINE_KEY = "quarantine"
+QUARANTINE_MAX_BLOCKS = 3
 
 type StoredData = dict[str, Any]
 
 
-def _write_backup(path: str) -> bool:
-    """Copy the store file byte for byte to ``<path>.v1.bak`` (executor).
+def backup_path(path: str, number: int) -> str:
+    """``<path>.v1.bak`` for the first backup, ``<path>.v1.bak.<n>`` for the n-th."""
+    return path + BACKUP_SUFFIX + ("" if number == 1 else f".{number}")
 
-    Never overwrites an existing backup. Returns whether a backup was written.
+
+def _write_backup(path: str) -> str:
+    """Copy the store file byte for byte to the first free backup name (executor).
+
+    Never overwrites an existing backup: a later upgrade writes ``.v1.bak.2``,
+    ``.v1.bak.3``, … Returns the path written.
     """
-    backup = path + BACKUP_SUFFIX
-    if os.path.exists(backup):
-        return False
+    number = 1
+    while os.path.exists(backup_path(path, number)):
+        number += 1
+    backup = backup_path(path, number)
     content = Path(path).read_bytes()
     tmp = backup + ".tmp"
     try:
@@ -83,7 +97,7 @@ def _write_backup(path: str) -> bool:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    return True
+    return backup
 
 
 class HRPStore(Store[StoredData]):
@@ -100,20 +114,15 @@ class HRPStore(Store[StoredData]):
             return old_data
         # 1 -> 2: schema 1 (v0.4) -> schema v3. Back up first; a failed backup
         # must not leave the integration without its data.
-        backup = self.path + BACKUP_SUFFIX
         try:
-            if await self.hass.async_add_executor_job(_write_backup, self.path):
-                _LOGGER.info("Backed up %s to %s", self.key, backup)
-            else:
-                _LOGGER.warning(
-                    "Backup %s already exists (from an earlier upgrade); kept it and did "
-                    "not back up the current %s",
-                    backup,
-                    self.key,
-                )
+            backup = await self.hass.async_add_executor_job(_write_backup, self.path)
+            _LOGGER.info("Backed up %s to %s", self.key, backup)
         except OSError as err:
-            _LOGGER.warning(
-                "Could not back up %s before migrating it to schema v3: %s", self.path, err
+            _LOGGER.error(
+                "Could not back up %s before migrating it to schema v3 (%s): rolling "
+                "back to v0.4 will not be possible",
+                self.path,
+                err,
             )
         document, warnings = await self.hass.async_add_executor_job(
             migrate_document, old_data, dt_util.get_default_time_zone()
@@ -137,6 +146,8 @@ class HRPStorage:
             return {"schema": STORAGE_SCHEMA, "persons": {}}
         if not isinstance(data.get("persons"), dict):
             data["persons"] = {}
+        if not isinstance(data.get(QUARANTINE_KEY), dict):
+            data.pop(QUARANTINE_KEY, None)
         for person in data["persons"].values():
             if isinstance(person, dict):
                 person.pop(LEGACY_KEY, None)

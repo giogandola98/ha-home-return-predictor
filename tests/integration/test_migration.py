@@ -153,19 +153,23 @@ async def test_v1_store_migrates_with_backup_and_absence_in_progress_closes_once
     assert persons[B]["mode"] == "live" and len(persons[B]["episodes"]["l"]) > 0
 
 
-async def test_existing_backup_is_not_overwritten(
+async def test_existing_backup_is_not_overwritten_a_numbered_one_is_written(
     hass: HomeAssistant,
     v1_on_disk: Path,
+    v1_bytes: bytes,
     hass_storage: dict[str, Any],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Phase 2 review (M5): a second upgrade backs up to ``.v1.bak.2`` (was: skipped)."""
     backup = v1_on_disk.with_name(v1_on_disk.name + ".v1.bak")
     backup.write_bytes(b"earlier backup")
     hass.states.async_set(A, "home", person_attrs("A"))
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         await _setup(hass)
     assert backup.read_bytes() == b"earlier backup"
-    assert f"Backup {backup} already exists" in caplog.text
+    second = v1_on_disk.with_name(v1_on_disk.name + ".v1.bak.2")
+    assert second.read_bytes() == v1_bytes
+    assert str(second) in caplog.text
     assert hass_storage[KEY]["version"] == 2
 
 
@@ -184,7 +188,10 @@ async def test_failed_backup_logs_and_still_migrates(
         ),
     ):
         entry = await _setup(hass)
-    assert "disk full" in caplog.text
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert any(
+        "disk full" in r.getMessage() and "not be possible" in r.getMessage() for r in errors
+    )
     assert not v1_on_disk.with_name(v1_on_disk.name + ".v1.bak").exists()
     assert hass_storage[KEY]["version"] == 2
     assert hass_storage[KEY]["data"]["schema"] == 3
@@ -261,3 +268,56 @@ async def test_migrated_person_warms_gps_counts_from_the_recorder_without_retrai
     await hass.async_block_till_done()
     gps = hass_storage[KEY]["data"]["persons"][A]["gps"]
     assert gps["warm"] is False and gps["lr"]
+
+
+async def test_unreadable_episodes_are_kept_in_quarantine_across_saves(
+    hass: HomeAssistant, hass_storage: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    raw = {
+        "mode": "live",
+        "presence": {"is_home": True, "left_at": None, "event_left_at": None},
+        "bootstrapped": True,
+        "episodes": {"v": 1, "l": [1, 2], "r": [3], "k": "e", "dt": "w", "src": "l"},
+    }
+    hass_storage[KEY] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": KEY,
+        "data": {"schema": 3, "persons": {A: raw}},
+    }
+    hass.states.async_set(A, "home", person_attrs("A"))
+    with caplog.at_level(logging.ERROR):
+        entry = await _setup(hass)
+    assert "unreadable" in caplog.text
+    assert entry.runtime_data.persons[A].model.episode_counts() == {"e": 0, "t": 0, "x": 0}
+    await entry.runtime_data.storage.async_save(entry.runtime_data._store_data())
+    data = hass_storage[KEY]["data"]
+    assert data["quarantine"][A] == [raw]
+    assert data["persons"][A]["episodes"]["l"] == []  # the person starts over
+    # a restart keeps the quarantined block (and does not add the fresh one)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await entry.runtime_data.storage.async_save(entry.runtime_data._store_data())
+    assert hass_storage[KEY]["data"]["quarantine"][A] == [raw]
+
+
+async def test_malformed_gps_block_does_not_fail_the_setup(
+    hass: HomeAssistant, v1_on_disk: Path, hass_storage: dict[str, Any]
+) -> None:
+    """An AttributeError while reading the counts used to fail the entry setup."""
+    from custom_components.home_return_predictor.hrp_core.evidence import EVIDENCE_KEYS
+
+    hass.states.async_set(A, "home", person_attrs("A"))
+    entry = await _setup(hass)
+    episodes = entry.runtime_data.persons[A].model.episode_counts()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    person = hass_storage[KEY]["data"]["persons"][A]
+    person["gps"] = {"lr": {"returned": list(EVIDENCE_KEYS)}, "h": 90.0, "warm": False}
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    model = entry.runtime_data.persons[A].model
+    assert model.episode_counts() == episodes
+    assert "quarantine" not in hass_storage[KEY]["data"]

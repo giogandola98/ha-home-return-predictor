@@ -4,7 +4,9 @@ maturity = the 20th percentile of ``Beta(1 + hits, 3 + false_alarms)`` over the 
 ``window`` scorable absences: "when it says *returning*, how often is it right, stated
 cautiously". The window is counted in absences, and nothing here depends on the
 calendar or on "now": holidays, trips, illness and outages leave it unchanged. It moves
-only when a scorable absence closes.
+only when a scorable absence closes. The records come from the habit replay of
+``scoring``, which leaves trips and holidays out (routine absences only, no holiday
+flag); served probabilities replace the replay where they were recorded.
 
 The v0.4 prediction-log maturity is gone (0.5.0).
 """

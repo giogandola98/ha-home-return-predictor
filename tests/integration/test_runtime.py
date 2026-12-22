@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import threading
 from collections.abc import Generator
@@ -797,3 +798,29 @@ async def test_restart_mid_absence_gives_one_episode_with_landmarks_of_both_halv
     for i, byte in enumerate(after):
         # live landmarks from both halves; the gap takes the habit replay
         assert served[i] == (record.habit[i] if byte == MISSING else byte)
+
+
+async def test_cancelled_model_job_keeps_the_lock_until_the_job_finished(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    import asyncio
+    import threading
+
+    coordinator = loaded_entry.runtime_data
+    runtime = coordinator.persons[ALICE]
+    started, release = threading.Event(), threading.Event()
+
+    def job() -> str:
+        started.set()
+        release.wait(5)
+        return "done"
+
+    task = hass.async_create_task(coordinator._async_model_job(runtime, job))
+    await hass.async_add_executor_job(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert runtime.lock.locked()  # the job still runs in its thread
+    release.set()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert task.cancelled() and not runtime.lock.locked()

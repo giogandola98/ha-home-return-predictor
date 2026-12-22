@@ -12,7 +12,7 @@ from model_helpers import CONFIG, approach_fixes, drive_person
 
 from hrp_core import KernelBayesReturnModel, ModelInput, PresenceTransition, prior
 from hrp_core.episodes import MIN_HOME_STAY_MINUTES, EpisodeStore
-from hrp_core.evaluation import LegacyPrior
+from hrp_core.evaluation import HabitPrior
 from hrp_core.maturity import DEFAULT_WINDOW
 from hrp_core.model import MISSING, PersonModel
 from hrp_core.scoring import replay_scores
@@ -211,7 +211,7 @@ def test_incremental_baseline_matches_the_plain_one() -> None:
     from hrp_core.scoring import score_episode
 
     store = _store(40)
-    habit = LegacyPrior(prior, tz=UTC)
+    habit = HabitPrior(prior, tz=UTC)
     replayed = replay_scores(store, habit, 90.0, tz=UTC)
     eps = store.all()
     for i in (0, 5, 39):
@@ -231,7 +231,7 @@ def test_rescore_of_the_window_at_5000_episodes_is_bounded() -> None:
 @pytest.mark.parametrize("only", [None, set()])
 def test_replay_only_filter(only) -> None:  # type: ignore[no-untyped-def]
     store = _store(20)
-    habit = LegacyPrior(prior, tz=UTC)
+    habit = HabitPrior(prior, tz=UTC)
     full = replay_scores(store, habit, 90.0, tz=UTC)
     some = replay_scores(store, habit, 90.0, tz=UTC, only=only)
     assert some == (full if only is None else [])
@@ -312,3 +312,24 @@ def test_reset_keeps_the_counters_moving() -> None:
     model.reset()
     assert model.version > version and model.buffer_version > buffer
     assert model.window == DEFAULT_WINDOW and model.config is CONFIG
+
+
+@pytest.mark.parametrize("bad", ["list", "text", "none"])
+def test_malformed_gps_counts_keep_the_episodes_and_wait_for_the_warm(bad: str) -> None:
+    from hrp_core.evidence import EVIDENCE_KEYS
+
+    model = PersonModel(CONFIG)
+    for d in range(4):
+        _day(model, T0 + timedelta(days=d), 9)
+    state = json.loads(json.dumps(model.to_dict()))
+    state["gps"]["lr"] = {
+        "returned": {
+            "list": list(EVIDENCE_KEYS),  # AttributeError
+            "text": dict.fromkeys(EVIDENCE_KEYS, "abc"),  # ValueError
+            "none": dict.fromkeys(EVIDENCE_KEYS),  # TypeError
+        }[bad]
+    }
+    restored = PersonModel.from_dict(state, CONFIG)
+    assert restored.store.all() == model.store.all()
+    assert restored.gps_warm_pending
+    assert not restored.engine.calibrator.has_observations()

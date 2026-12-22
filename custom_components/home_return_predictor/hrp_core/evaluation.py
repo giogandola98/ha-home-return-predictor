@@ -390,7 +390,7 @@ class DurationOnly:
         return (hi - lo + PSEUDO_WEIGHT * target) / (len(pool) - lo + PSEUDO_WEIGHT)
 
 
-class LegacyPrior:
+class HabitPrior:
     """The v0.4 habit prior (frozen copy passed in as ``prior_module``), habits only.
 
     Mirrors the v0.4 model: episodes and trips keyed separately, weekday of the
@@ -570,7 +570,7 @@ def baseline_predictors(
             horizon_min=horizon_min, step_min=step_min, trip_hours=trip_hours
         ),
         "duration": DurationOnly(horizon_min=horizon_min, trip_hours=trip_hours),
-        "v0.4": LegacyPrior(
+        "v0.4": HabitPrior(
             prior_module,
             tz=tz,
             horizon_min=horizon_min,

@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, tzinfo
@@ -67,7 +68,7 @@ from .episodes import (
     minutes_between,
     to_utc,
 )
-from .evaluation import LegacyPrior, Predictor
+from .evaluation import HabitPrior, Predictor
 from .maturity import DEFAULT_WINDOW, MaturityReport, maturity
 from .prior import active_age_days, trip_spans
 from .scoring import (
@@ -78,6 +79,8 @@ from .scoring import (
     score_episode,
 )
 from .types import Episode
+
+_LOGGER = logging.getLogger(__name__)
 
 STEP_MIN = DEFAULT_STEP_MIN
 MISSING = 255  # open buffer: landmark not sampled (restart, outage); > SERVED_SCALE
@@ -158,7 +161,7 @@ class PersonModel:
 
     def _habit_predictor(self) -> Predictor:
         if self._habit is None:
-            self._habit = LegacyPrior(
+            self._habit = HabitPrior(
                 _prior,
                 tz=self.config.timezone,
                 horizon_min=self.horizon,
@@ -238,7 +241,7 @@ class PersonModel:
                 self._arrival = None  # brief home blip: the absence goes on
                 _arrived, self._away_since, self._away_holiday = arrival
                 # v0.4 closed the absence at the arrival (migrated as ``m``): it goes on.
-                if self._store.remove_departure(self._away_since, keep_source="l"):
+                if self._store.remove_departure(self._away_since, keep_sources=("l",)):
                     self._records.pop(int(self._away_since.timestamp()), None)
                     self._records_version += 1
                     self._store_changed()
@@ -615,7 +618,15 @@ class PersonModel:
         if block.get("h") != self.horizon:
             # pending observations and segments wait for "a return within h"
             block = {"lr": block.get("lr"), "warm": block.get("warm")}
-        self._engine.gps_from_dict(block)
+        try:
+            self._engine.gps_from_dict(block)
+        except (TypeError, ValueError, AttributeError) as err:
+            # Counts only: worth less than the episodes. Start from the defaults and
+            # learn them again from the recorder.
+            _LOGGER.warning("Unreadable GPS calibration (%s): re-learning it", err)
+            self._engine.gps_from_dict({})
+            self._gps_warm_pending = True
+            return
         self._gps_warm_pending = block.get("warm") is True
 
     @property
