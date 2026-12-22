@@ -50,7 +50,7 @@ EVIDENCE_KEYS: tuple[str, ...] = tuple(DEFAULT_LR)
 LR_MIN = 0.05
 LR_MAX = 50.0
 CALIBRATION_PRIOR_STRENGTH = 8.0
-CALIBRATION_MIN_COUNT = 2.0  # pseudo-observations of the rarest class on either side
+CALIBRATION_PRIOR_VERSION = 2  # 1 (absent) = the 0.4.0 prior
 MIN_FIXES = 3
 MIN_SPAN_MINUTES = 2.0
 DISTANCE_MAX_AGE_FACTOR = 3.0  # distance valid if last fix within 3 x window
@@ -232,6 +232,60 @@ def _solve_scale(lrs: Sequence[float]) -> float:
     return math.sqrt(lo * hi)
 
 
+def _default_counts() -> dict[str, tuple[float, float]]:
+    """Prior pseudo-counts (returned, not returned) per class.
+
+    Each side totals CALIBRATION_PRIOR_STRENGTH x classes. With q the class shares on the
+    not-returned side, the returned shares are LR x q; both sum to 1 (so the mean LR under
+    q is 1) and the ratio reproduces DEFAULT_LR exactly. q maximises the smallest
+    per-class count on either side: every class gets a floor ``m * min(1, LR)^-1`` of
+    share (m found by bisection), and the rest goes to the lowest- and highest-LR classes
+    so that sum(q) = 1 and sum(LR x q) = 1. One observation then moves a class a little.
+    """
+    lrs = [DEFAULT_LR[c] for c in EVIDENCE_KEYS]
+    inv = [1.0 / min(1.0, x) for x in lrs]
+    lr_inv = sum(x * y for x, y in zip(lrs, inv, strict=True))
+    lo_i, hi_i = lrs.index(min(lrs)), lrs.index(max(lrs))
+
+    def spare(m: float) -> tuple[float, float]:
+        return 1.0 - m * sum(inv), 1.0 - m * lr_inv  # mass and LR-mass left to place
+
+    def feasible(m: float) -> bool:
+        mass, lr_mass = spare(m)
+        if mass < 0:
+            return False
+        if mass == 0:
+            return abs(lr_mass) < 1e-12
+        return lrs[lo_i] <= lr_mass / mass <= lrs[hi_i]
+
+    lo, hi = 0.0, 1.0 / sum(inv)
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if feasible(mid) else (lo, mid)
+    mass, lr_mass = spare(lo)
+    q = [lo * x for x in inv]
+    if hi_i != lo_i:
+        e_hi = (lr_mass - lrs[lo_i] * mass) / (lrs[hi_i] - lrs[lo_i])
+        q[hi_i] += max(e_hi, 0.0)
+        q[lo_i] += max(mass - e_hi, 0.0)
+    total = CALIBRATION_PRIOR_STRENGTH * len(lrs)
+    return {
+        name: (total * lr * share, total * share)
+        for name, lr, share in zip(EVIDENCE_KEYS, lrs, q, strict=True)
+    }
+
+
+def _legacy_default_counts() -> dict[str, tuple[float, float]]:
+    """Prior pseudo-counts of 0.4.0 (state without a ``prior`` marker)."""
+    lrs = [DEFAULT_LR[c] for c in EVIDENCE_KEYS]
+    k = _solve_scale(lrs)
+    out = {}
+    for name, lr in zip(EVIDENCE_KEYS, lrs, strict=True):
+        share = k * lr / (1 + k * lr)
+        out[name] = (CALIBRATION_PRIOR_STRENGTH * share, CALIBRATION_PRIOR_STRENGTH * (1 - share))
+    return out
+
+
 class LRCalibrator:
     """Per-class pseudo-counts for P(class | return) and P(class | no return)."""
 
@@ -242,21 +296,9 @@ class LRCalibrator:
 
     def reset(self) -> None:
         """Restore pseudo-counts that encode DEFAULT_LR exactly."""
-        lrs = [DEFAULT_LR[c] for c in EVIDENCE_KEYS]
-        k = _solve_scale(lrs)
-        shares = [k * lr / (1 + k * lr) for lr in lrs]
-        # Each side holds at least CALIBRATION_PRIOR_STRENGTH pseudo-observations per class
-        # on average, split between the classes so that P(c | R) / P(c | not R)
-        # reproduces DEFAULT_LR, and no class holds fewer than CALIBRATION_MIN_COUNT on
-        # either side: a single observation then moves a class a little, not from 8.0
-        # down to 0.25.
-        sum_r = sum(shares)
-        sum_n = sum(1 - x for x in shares)
-        smallest = min(min(shares) / sum_r, min(1 - x for x in shares) / sum_n)
-        total = max(CALIBRATION_PRIOR_STRENGTH * len(lrs), CALIBRATION_MIN_COUNT / smallest)
-        for name, share in zip(EVIDENCE_KEYS, shares, strict=True):
-            self.returned[name] = total * share / sum_r
-            self.not_returned[name] = total * (1 - share) / sum_n
+        for name, (ret, notret) in _default_counts().items():
+            self.returned[name] = ret
+            self.not_returned[name] = notret
 
     def likelihood_ratio(self, approach_class: str | None) -> float:
         """LR = P(c | R) / P(c | not R), clamped; 1.0 when no class."""
@@ -290,7 +332,11 @@ class LRCalibrator:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {"returned": dict(self.returned), "not_returned": dict(self.not_returned)}
+        return {
+            "prior": CALIBRATION_PRIOR_VERSION,
+            "returned": dict(self.returned),
+            "not_returned": dict(self.not_returned),
+        }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LRCalibrator:
@@ -299,11 +345,15 @@ class LRCalibrator:
             # Counts of another key set (before the distance bands): their normalisation
             # does not match; start from the defaults (load_history re-warms from fixes).
             return cal
+        legacy = data.get("prior") != CALIBRATION_PRIOR_VERSION
+        old = _legacy_default_counts() if legacy else {}
         for name in EVIDENCE_KEYS:
-            cal.returned[name] = float(data.get("returned", {}).get(name, cal.returned[name]))
-            cal.not_returned[name] = float(
-                data.get("not_returned", {}).get(name, cal.not_returned[name])
-            )
+            ret = float(data.get("returned", {}).get(name, cal.returned[name]))
+            notret = float(data.get("not_returned", {}).get(name, cal.not_returned[name]))
+            if legacy:  # keep what was learned on top of the old prior, not the old prior
+                ret = cal.returned[name] + max(ret - old[name][0], 0.0)
+                notret = cal.not_returned[name] + max(notret - old[name][1], 0.0)
+            cal.returned[name], cal.not_returned[name] = ret, notret
         return cal
 
 

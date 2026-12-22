@@ -16,10 +16,11 @@ from hrp_core import (
     haversine_m,
 )
 from hrp_core.evidence import (
-    CALIBRATION_MIN_COUNT,
     CALIBRATION_PRIOR_STRENGTH,
     DEFAULT_LR,
+    EVIDENCE_KEYS,
     LR_MAX,
+    LR_MIN,
     LRCalibrator,
     classify_speed,
     compute_evidence,
@@ -69,14 +70,13 @@ def test_calibrator_prior_encodes_default_lrs() -> None:
     for name, lr in DEFAULT_LR.items():
         assert cal.likelihood_ratio(name) == pytest.approx(lr, rel=1e-6)
     side = CALIBRATION_PRIOR_STRENGTH * len(DEFAULT_LR)
-    assert sum(cal.returned.values()) >= side
-    assert sum(cal.returned.values()) == pytest.approx(sum(cal.not_returned.values()))
-    assert min(*cal.returned.values(), *cal.not_returned.values()) >= CALIBRATION_MIN_COUNT - 1e-9
+    assert sum(cal.returned.values()) == pytest.approx(side)
+    assert sum(cal.not_returned.values()) == pytest.approx(side)
     assert cal.likelihood_ratio(None) == 1.0
-    for _ in range(500):
-        cal.update("approach_fast", True)
-        cal.update("away_fast", False)
-    assert 0.5 * LR_MAX < cal.likelihood_ratio("approach_fast") <= LR_MAX
+    cal.returned["approach_fast"] = 1e6  # a huge learned excess clamps
+    assert cal.likelihood_ratio("approach_fast") == LR_MAX == 50.0
+    cal.returned["approach_fast"] = 0.0
+    assert cal.likelihood_ratio("approach_fast") == LR_MIN
 
 
 def test_fusion_math() -> None:
@@ -292,9 +292,42 @@ def test_near_home_raises_the_probability() -> None:
 
 
 def test_one_negative_does_not_collapse_lr() -> None:
-    from hrp_core.evidence import EVIDENCE_KEYS
-
     for key in EVIDENCE_KEYS:
         cal = LRCalibrator()
         cal.update(key, False)
         assert cal.likelihood_ratio(key) >= 0.6 * DEFAULT_LR[key], key
+
+
+def test_calibration_still_learns() -> None:
+    cal = LRCalibrator()
+    for _ in range(40):
+        cal.update("approach_near", False)
+    assert cal.likelihood_ratio("approach_near") < 0.5 * DEFAULT_LR["approach_near"]
+
+
+def test_legacy_state_is_rebased() -> None:
+    from hrp_core.evidence import _legacy_default_counts
+
+    old = _legacy_default_counts()
+    data = {
+        "returned": {k: old[k][0] for k in EVIDENCE_KEYS},
+        "not_returned": {k: old[k][1] for k in EVIDENCE_KEYS},
+    }
+    data["returned"]["approach"] += 3.0  # learned on top of the old prior
+    cal = LRCalibrator.from_dict(data)
+    fresh = LRCalibrator()
+    assert cal.returned["approach"] == pytest.approx(fresh.returned["approach"] + 3.0)
+    assert cal.not_returned["approach"] == pytest.approx(fresh.not_returned["approach"])
+    assert cal.has_observations()
+    untouched = {k: v for k, v in data.items()}
+    untouched["returned"] = {k: old[k][0] for k in EVIDENCE_KEYS}
+    assert not LRCalibrator.from_dict(untouched).has_observations()
+    for key in EVIDENCE_KEYS:
+        if key == "approach":
+            continue
+        loaded = LRCalibrator.from_dict(data)
+        loaded.update(key, False)
+        assert loaded.likelihood_ratio(key) >= 0.6 * DEFAULT_LR[key], key
+    # the new format round-trips unchanged
+    again = LRCalibrator.from_dict(cal.to_dict())
+    assert again.returned == pytest.approx(cal.returned)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from model_helpers import CONFIG, approach_fixes, away_input, local
 
@@ -71,24 +71,44 @@ def test_prune_ignores_trip_time() -> None:
     cfg = ModelConfig(timezone=CONFIG.timezone, half_life_days=2.0)  # retention: 20 days
     base = fixed_schedule_person(days=15, seed=7)
     leave = local(DEFAULT_START, 0) + timedelta(days=15)
-    timeline = trip(base, leave, days=30)
-    model = KernelBayesReturnModel(cfg)
-    for _ in replay_online(model, timeline):
-        pass
-    first = min(e.left_at for e in model.episodes())
+    early = local(DEFAULT_START, 0) + timedelta(days=3)
+
+    def first_episode(timeline) -> datetime:
+        model = KernelBayesReturnModel(cfg)
+        for _ in replay_online(model, timeline):
+            pass
+        return min(e.left_at for e in model.episodes())
+
     # 30 days of holiday would age the first week past the 20-day retention on the
     # calendar clock; on the habit clock they are ~15 days old.
-    assert first < local(DEFAULT_START, 0) + timedelta(days=3)
+    assert first_episode(trip(base, leave, days=30)) < early
+    # Control: the same 30 days spent at home (no trip) do prune them.
+    control = ModelConfig(timezone=CONFIG.timezone, half_life_days=2.0)
+    model = KernelBayesReturnModel(control)
+    for _ in replay_online(model, base):
+        pass
+    assert model.episodes()
+    model._prune(leave + timedelta(days=30))  # noqa: SLF001
+    assert not model.episodes()
+
+
+def _trip_input(minutes_into_absence: float):
+    day = DEFAULT_START
+    now_min = 9 * 60 + minutes_into_absence
+    fixes = approach_fixes(local(day, now_min), 8_000.0, 40.0)
+    return away_input(day, 9 * 60, now_min, fixes)
 
 
 def test_no_calibration_on_trip() -> None:
-    model = KernelBayesReturnModel(CONFIG)
-    day = DEFAULT_START
-    left = local(day, 9 * 60)
-    model.observe_transition(PresenceTransition(left, False))
-    now_min = 9 * 60 + 40 * 60
-    fixes = approach_fixes(local(day, now_min), 8_000.0, 40.0)
-    inp = away_input(day, 9 * 60, now_min, fixes)
-    pred = model.predict(inp)
-    model.log_prediction(inp, pred)
-    assert not model._calib_pending  # noqa: SLF001
+    for hours, is_trip in ((2, False), (40, True)):
+        model = KernelBayesReturnModel(CONFIG)
+        model.observe_transition(PresenceTransition(local(DEFAULT_START, 9 * 60), False))
+        inp = _trip_input(hours * 60)
+        before = list(model._log.pending)  # noqa: SLF001
+        logged = model.log_prediction(inp, model.predict(inp))
+        if is_trip:
+            assert not model._calib_pending  # noqa: SLF001
+            assert logged is False
+            assert model._log.pending == before  # noqa: SLF001
+        else:
+            assert model._calib_pending  # noqa: SLF001 - positive control
