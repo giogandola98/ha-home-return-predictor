@@ -258,7 +258,7 @@ async def test_return_event_not_refired_after_restart(
     assert await hass.config_entries.async_reload(loaded_entry.entry_id)
     await hass.async_block_till_done()
     stored = hass_storage[f"{DOMAIN}.{loaded_entry.entry_id}"]["data"]["persons"][BOB]
-    assert stored["event_left_at"] == left_at.isoformat()
+    assert stored["presence"]["event_left_at"] == left_at.timestamp()
     coordinator = loaded_entry.runtime_data
     assert coordinator.persons[BOB].event_left_at == left_at
     await coordinator.async_refresh()
@@ -336,8 +336,8 @@ async def test_unload_awaits_pending_observation(
             await hass.async_block_till_done()
         update.assert_not_called()  # no refresh (and no later save) after the final save
         schedule_save.assert_not_called()
-    model = hass_storage[key]["data"]["persons"][ALICE]["model"]
-    assert model["is_home"] is False and model["away_since"] is not None
+    legacy = hass_storage[key]["data"]["persons"][ALICE]["legacy"]
+    assert legacy["is_home"] is False and legacy["away_since"] is not None
 
 
 # --------------------------------------------------------------------------- H5 / H6
@@ -674,7 +674,19 @@ async def test_removed_person_keeps_stored_model(
     key = f"{DOMAIN}.{loaded_entry.entry_id}"
     assert await hass.config_entries.async_unload(loaded_entry.entry_id)
     await hass.async_block_till_done()
-    carol = {"model": {"episodes": []}, "mode": "live", "is_home": True, "bootstrapped": True}
+    carol = {
+        "mode": "live",
+        "presence": {"is_home": True, "left_at": None, "event_left_at": None},
+        "bootstrapped": True,
+        "episodes": {
+            "v": 1,
+            "l": [1_800_000_000],
+            "r": [1_800_003_600],
+            "k": "e",
+            "dt": "w",
+            "src": "m",
+        },
+    }
     hass_storage[key]["data"]["persons"]["person.carol"] = carol
     assert await hass.config_entries.async_setup(loaded_entry.entry_id)
     await hass.async_block_till_done()

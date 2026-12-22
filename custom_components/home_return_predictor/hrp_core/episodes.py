@@ -125,6 +125,7 @@ MAX_EPISODES = 5000
 MERGE_TOLERANCE = timedelta(minutes=10)
 COLUMNS_VERSION = 1
 _NOT_EXCLUDED = "-"
+_ORIG_KINDS = frozenset({"e", "t", _NOT_EXCLUDED})  # valid ``ok`` elements
 
 
 def _epoch(value: datetime) -> int:
@@ -259,6 +260,8 @@ class EpisodeStore:
             orig = cols.get("ok", _NOT_EXCLUDED * n)
             if not (len(rets) == len(kinds) == len(dts) == len(srcs) == len(orig) == n):
                 raise ValueError("episode columns: length mismatch")
+            if not all(isinstance(o, str) and o in _ORIG_KINDS for o in orig):
+                raise ValueError("episode columns: invalid original kind")
             rows = [
                 (
                     Episode(

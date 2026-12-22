@@ -70,7 +70,7 @@ async def test_failed_bootstrap_is_retried_on_next_start(
 
     await hass.config_entries.async_unload(config_entry.entry_id)
     stored = hass_storage[f"{DOMAIN}.{config_entry.entry_id}"]["data"]["persons"][ALICE]
-    assert stored["model"]
+    assert stored["episodes"]["v"] == 1  # schema v3 episode columns
     assert stored["bootstrapped"] is True
 
 

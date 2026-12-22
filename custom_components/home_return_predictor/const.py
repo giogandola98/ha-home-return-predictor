@@ -57,7 +57,7 @@ SERVICE_RESET: Final = "reset"
 SERVICE_EXPORT_DIAGNOSTICS: Final = "export_diagnostics"
 
 # Storage
-STORAGE_VERSION: Final = 1
+STORAGE_VERSION: Final = 2  # major; 2 = document schema v3 (spec §4.3)
 STORAGE_KEY_PREFIX: Final = DOMAIN
 
 # Entity keys (translation_key == key; unique_id = f"{entry_id}_{person_slug}_{key}")

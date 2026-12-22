@@ -1,39 +1,75 @@
-"""Persistent storage for learnt models.
+"""Persistent storage of the learnt state.
 
-Stored document (``.storage/home_return_predictor.<entry_id>``)::
+Stored document (``.storage/home_return_predictor.<entry_id>``, ``Store`` major
+version 2, document schema v3, spec §4.3)::
 
     {
-      "schema": 1,
+      "schema": 3,
       "persons": {
         "person.alice": {
-          "model": {...},          # ReturnModel.to_dict()
-          "mode": "auto",          # select value
-          "is_home": false,        # presence at last save (catch up on restart)
-          "left_at": "2026-...",   # start of the current absence (ISO) or null
-          "event_left_at": "...",  # absence whose return event already fired
-          "bootstrapped": true,  # recorder history merged successfully at least once
+          "mode": "auto",
+          "presence": {"is_home": false, "left_at": 1798000000, "event_left_at": null},
+          "bootstrapped": true,
+          "episodes": {"v": 1, "l": [...], "r": [...], "k": "...", "dt": "...", "src": "..."},
+          "legacy": {...}   # interim v0.4 runtime state, TODO(Task 9): remove
         }
       }
     }
+
+Major version 1 (schema 1, v0.4: ``persons.<id>.model`` = the v0.4 model dict) is
+migrated by ``hrp_core.migrate``. Before migrating, the original file is copied
+once to ``<store file>.v1.bak``: to roll back to v0.4, stop Home Assistant,
+replace the store file with that backup and reinstall v0.4 (v0.4 refuses to load
+a major-2 store).
 """
 
 from __future__ import annotations
 
+import logging
+import os
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from .const import SAVE_DELAY_SECONDS, STORAGE_KEY_PREFIX, STORAGE_VERSION
+from .hrp_core.migrate import SCHEMA_V3, migrate_document
 
-STORAGE_SCHEMA = 1
+_LOGGER = logging.getLogger(__name__)
+
+STORAGE_SCHEMA = SCHEMA_V3
+BACKUP_SUFFIX = ".v1.bak"
 
 type StoredData = dict[str, Any]
 
 
+def _write_backup(path: str) -> bool:
+    """Copy the store file byte for byte to ``<path>.v1.bak`` (executor).
+
+    Never overwrites an existing backup. Returns whether a backup was written.
+    """
+    backup = path + BACKUP_SUFFIX
+    if os.path.exists(backup):
+        return False
+    content = Path(path).read_bytes()
+    tmp = backup + ".tmp"
+    try:
+        with open(tmp, "wb") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp, backup)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return True
+
+
 class HRPStore(Store[StoredData]):
-    """Store with a migration hook for future schema changes."""
+    """Store with the schema migrations."""
 
     async def _async_migrate_func(
         self,
@@ -41,11 +77,24 @@ class HRPStore(Store[StoredData]):
         old_minor_version: int,
         old_data: StoredData,
     ) -> StoredData:
-        """Migrate stored data to the current version.
-
-        Only version 1 exists so far; add ``if old_major_version < N`` steps here.
-        """
-        return old_data
+        """Migrate stored data to the current version."""
+        if old_major_version >= 2:
+            return old_data
+        # 1 -> 2: schema 1 (v0.4) -> schema v3. Back up first; a failed backup
+        # must not leave the integration without its data.
+        try:
+            if await self.hass.async_add_executor_job(_write_backup, self.path):
+                _LOGGER.info("Backed up %s to %s%s", self.key, self.path, BACKUP_SUFFIX)
+        except OSError as err:
+            _LOGGER.warning(
+                "Could not back up %s before migrating it to schema v3: %s", self.path, err
+            )
+        document, warnings = await self.hass.async_add_executor_job(
+            migrate_document, old_data, dt_util.get_default_time_zone()
+        )
+        for warning in warnings:
+            _LOGGER.warning("Migrating %s: %s", self.key, warning)
+        return document
 
 
 class HRPStorage:
@@ -60,7 +109,8 @@ class HRPStorage:
         data = await self._store.async_load()
         if not isinstance(data, dict):
             return {"schema": STORAGE_SCHEMA, "persons": {}}
-        data.setdefault("persons", {})
+        if not isinstance(data.get("persons"), dict):
+            data["persons"] = {}
         return data
 
     def async_schedule_save(self, data_func: Callable[[], StoredData]) -> None:

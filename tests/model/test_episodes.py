@@ -331,3 +331,12 @@ def test_from_columns_corrupt_raises_value_error(mutate) -> None:
     mutate(cols)
     with pytest.raises(ValueError):
         EpisodeStore.from_columns(cols)
+
+
+@pytest.mark.parametrize("bad", ["q", "x", [7], [None], ["ee"], [["e"]]])
+def test_from_columns_rejects_invalid_original_kind(bad) -> None:
+    """Each ``ok`` element must be one of "e", "t", "-" (Task 5 review)."""
+    cols = EpisodeStore([_ep(0, kind="x")]).to_columns()
+    cols["ok"] = bad
+    with pytest.raises(ValueError):
+        EpisodeStore.from_columns(cols)

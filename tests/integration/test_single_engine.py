@@ -92,7 +92,7 @@ async def test_v1_state_with_gbm_champion_loads_on_the_kernel_engine(
     assert coordinator.challenger_enabled is False
     model = coordinator.persons[ALICE].model
     assert len(model.episodes()) == len(stored["episodes"])
-    assert len(model._log.resolved) == 50  # prediction log kept
+    assert model._log.resolved == []  # prediction log dropped by the v3 migration (D2)
     # leave: a defined prediction from the kernel engine
     lat = HOME_LAT + 5_000 / 111_195
     hass.states.async_set(ALICE, "not_home", person_attrs("Alice", lat, HOME_LON))

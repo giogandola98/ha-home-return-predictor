@@ -36,10 +36,11 @@ async def test_setup_and_unload(
     assert loaded_entry.state is ConfigEntryState.NOT_LOADED
 
     stored = hass_storage[f"{DOMAIN}.{loaded_entry.entry_id}"]["data"]
-    assert stored["schema"] == 1
+    assert stored["schema"] == 3
     assert stored["persons"][ALICE]["mode"] == MODE_LIVE
-    assert stored["persons"][ALICE]["is_home"] is True
-    assert isinstance(stored["persons"][ALICE]["model"], dict)
+    assert stored["persons"][ALICE]["presence"]["is_home"] is True
+    assert isinstance(stored["persons"][ALICE]["episodes"], dict)
+    assert "model" not in stored["persons"][ALICE]
 
 
 async def test_restore_from_storage(

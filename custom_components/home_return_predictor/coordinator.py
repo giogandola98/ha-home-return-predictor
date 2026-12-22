@@ -83,7 +83,17 @@ from .hrp_core.base import (
     PresenceTransition,
     ReturnModel,
 )
+from .hrp_core.episodes import EpisodeStore
 from .hrp_core.maturity import decode_entries
+from .hrp_core.migrate import (
+    LEGACY_KEY,
+    from_epoch,
+    legacy_model_dict,
+    legacy_state,
+    person_block,
+    sync_episode_columns,
+    to_epoch,
+)
 from .storage import STORAGE_SCHEMA, HRPStorage, StoredData
 
 _LOGGER = logging.getLogger(__name__)
@@ -113,6 +123,10 @@ class PersonRuntime:
     snapshot: dict[str, Any] | None = None  # last JSON-safe model state
     dirty: bool = True  # model changed since the last snapshot
     bootstrapped: bool = False  # recorder history merged at least once (persisted)
+    # Permanent episode columns (schema v3) and the interim v0.4 presence state,
+    # both refreshed with the snapshot. TODO(Task 9): owned by PersonModel.
+    episode_cols: dict[str, Any] = field(default_factory=lambda: EpisodeStore().to_columns())
+    legacy: dict[str, Any] | None = None
     last_error: str | None = None  # last per-person update error (logged once)
     below_since: datetime | None = None  # not returning since (re-arms the event)
     # Serialises every access to ``model`` (always in the executor) so the model
@@ -383,45 +397,43 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         }
         to_bootstrap: list[str] = []
         for person_id in self.person_ids:
-            pdata: dict[str, Any] = stored_persons.get(person_id) or {}
+            pdata = stored_persons.get(person_id)
+            if not isinstance(pdata, dict):
+                pdata = {}
+            presence = pdata.get("presence")
+            if not isinstance(presence, dict):
+                presence = {}
             model: ReturnModel | None = None
-            if pdata.get("model"):
+            columns: dict[str, Any] | None = None
+            if pdata:
                 try:
-                    model = await self.hass.async_add_executor_job(
-                        KernelBayesReturnModel.from_dict, pdata["model"], self.model_config
+                    model, columns = await self.hass.async_add_executor_job(
+                        _load_model, pdata, self.model_config
                     )
                 except (KeyError, TypeError, ValueError) as err:
-                    _LOGGER.warning("Discarding unreadable model of %s: %s", person_id, err)
+                    _LOGGER.warning("Discarding unreadable episodes of %s: %s", person_id, err)
+            legacy = pdata.get(LEGACY_KEY)
+            is_home = presence.get("is_home")
             runtime = PersonRuntime(
                 entity_id=person_id,
                 slug=person_id.split(".", 1)[1],
                 model=model or create_model(self.model_config),
                 mode=pdata.get("mode") if pdata.get("mode") in MODES else MODE_AUTO,
-                is_home=pdata.get("is_home"),
-                left_at=_parse_dt(pdata.get("left_at")),
-                event_left_at=_parse_dt(pdata.get("event_left_at")),
+                is_home=is_home if isinstance(is_home, bool) else None,
+                left_at=from_epoch(presence.get("left_at")),
+                event_left_at=from_epoch(presence.get("event_left_at")),
                 bootstrapped=bool(pdata.get("bootstrapped")),
+                legacy=legacy if isinstance(legacy, dict) and model is not None else None,
             )
+            if columns is not None:
+                runtime.episode_cols = columns
             # Bootstrap until it has really succeeded once: a failed or interrupted first
             # bootstrap must not leave the person on an empty model forever. Re-merging is
             # safe (episodes are de-duplicated by departure time).
             if model is None or not runtime.bootstrapped:
                 to_bootstrap.append(person_id)
-            if model is not None:
-                runtime.snapshot = pdata["model"]
-                # Learnt with another horizon: from_dict discarded the scoring state.
-                stored_horizon = pdata["model"].get("horizon_minutes")
-                runtime.dirty = stored_horizon is not None and float(stored_horizon) != (
-                    self.model_config.horizon_minutes
-                )
-                if runtime.dirty:
-                    _LOGGER.info(
-                        "Horizon of %s changed (%s -> %s min): prediction log and learnt "
-                        "fusion reset, habits kept",
-                        person_id,
-                        stored_horizon,
-                        self.model_config.horizon_minutes,
-                    )
+            # No stored snapshot any more (schema v3 keeps no v0.4 model dict): the
+            # first update takes one with the configured horizon.
             self.persons[person_id] = runtime
             state = self.hass.states.get(person_id)
             runtime.trackers = self._trackers_of(state)
@@ -610,16 +622,14 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 arrival = model.arrival(model_input, prediction)
         maturity = model.maturity(now)
         if changed:
-            runtime.snapshot = model.to_dict()
-            runtime.dirty = False
+            _take_snapshot(runtime)
         return _Computed(prediction, maturity, changed, arrival)
 
     @staticmethod
     def _snapshot(runtime: PersonRuntime) -> bool:
         """Refresh the snapshot of a changed model (executor, under runtime.lock)."""
         if runtime.dirty or runtime.snapshot is None:
-            runtime.snapshot = runtime.model.to_dict()
-            runtime.dirty = False
+            _take_snapshot(runtime)
             return True
         return False
 
@@ -633,6 +643,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
     def _reset_model(self, runtime: PersonRuntime) -> None:
         """Reset a model (executor, under runtime.lock)."""
         runtime.model.reset()
+        runtime.episode_cols = EpisodeStore().to_columns()  # forget the stored episodes too
+        runtime.legacy = None
 
     def _effective_mode(self, runtime: PersonRuntime, maturity: float) -> str:
         if runtime.mode != MODE_AUTO:
@@ -846,14 +858,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
     def _store_data(self) -> StoredData:
         persons: dict[str, Any] = dict(self._stored_other_persons)
         for pid, rt in self.persons.items():
-            persons[pid] = {
-                "model": rt.snapshot,
-                "mode": rt.mode,
-                "is_home": rt.is_home,
-                "left_at": rt.left_at.isoformat() if rt.left_at else None,
-                "event_left_at": rt.event_left_at.isoformat() if rt.event_left_at else None,
-                "bootstrapped": rt.bootstrapped,
-            }
+            persons[pid] = person_block(
+                mode=rt.mode,
+                is_home=rt.is_home,
+                left_at=to_epoch(rt.left_at),
+                event_left_at=to_epoch(rt.event_left_at),
+                bootstrapped=rt.bootstrapped,
+                episodes=rt.episode_cols,
+                legacy=rt.legacy,
+            )
         return {"schema": STORAGE_SCHEMA, "persons": persons}
 
     @callback
@@ -946,5 +959,28 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         return len(await self._async_model_job(runtime, runtime.model.episodes))
 
 
-def _parse_dt(value: Any) -> datetime | None:
-    return dt_util.parse_datetime(value) if isinstance(value, str) and value else None
+def _load_model(
+    pdata: dict[str, Any], config: ModelConfig
+) -> tuple[KernelBayesReturnModel, dict[str, Any]]:
+    """v0.4 model and validated episode columns of a v3 person (executor).
+
+    TODO(Task 9): remove; PersonModel loads the v3 person directly.
+    """
+    columns = EpisodeStore.from_columns(pdata.get("episodes")).to_columns()
+    data = legacy_model_dict({**pdata, "episodes": columns}, config.timezone)
+    return KernelBayesReturnModel.from_dict(data, config), columns
+
+
+def _take_snapshot(runtime: PersonRuntime) -> None:
+    """Snapshot the model and write its episodes into the v3 columns (executor, lock).
+
+    The v0.4 model's lists are converted and merged into the permanent columns on
+    every snapshot (see ``sync_episode_columns``). TODO(Task 9): remove.
+    """
+    snapshot = runtime.model.to_dict()
+    runtime.snapshot = snapshot
+    runtime.episode_cols = sync_episode_columns(
+        runtime.episode_cols, snapshot, runtime.model.config.timezone
+    )
+    runtime.legacy = legacy_state(snapshot)
+    runtime.dirty = False
