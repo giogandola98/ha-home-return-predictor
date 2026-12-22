@@ -42,6 +42,7 @@ from hrp_core.evaluation import (  # noqa: E402
     load_storage,
     observed_absences,
     replay,
+    resolve_timezone,
     summarize,
 )
 from hrp_core.synthetic import SCENARIOS  # noqa: E402
@@ -119,13 +120,8 @@ def run_scenarios(args: argparse.Namespace) -> list[EpisodeResult]:
 
 
 def run_storage(args: argparse.Namespace) -> list[EpisodeResult]:
-    from zoneinfo import ZoneInfo
-
-    tz: tzinfo | None = ZoneInfo(args.tz) if args.tz else None
-    if tz is None:
-        from datetime import datetime
-
-        tz = datetime.now().astimezone().tzinfo
+    tz = args.tzinfo
+    print(f"timezone: {tz}")
     pooled: list[EpisodeResult] = []
     for person, absences in load_storage(args.storage).items():
         results = _replay(absences, tz, args)
@@ -167,6 +163,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.jobs = os.cpu_count() or 1
 
     started = time.monotonic()
+    if args.storage:
+        try:
+            args.tzinfo = resolve_timezone(args.tz)
+        except ValueError as err:
+            parser.error(str(err))
     pooled = run_scenarios(args) if args.scenario else run_storage(args)
     if not any(r.scored for r in pooled):
         print("no scored absences", file=sys.stderr)

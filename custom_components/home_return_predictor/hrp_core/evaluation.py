@@ -19,6 +19,7 @@ from __future__ import annotations
 import bisect
 import json
 import math
+import os
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -32,6 +33,12 @@ from .episodes import build_episodes, minutes_between
 # ``Episode`` is the stored absence for now (a dedicated episode type comes later).
 Episode = AbsenceEpisode
 Predictor = Callable[[Sequence[Episode], datetime, datetime], float]
+"""``(history, left_at, now) -> P(return within the horizon)``.
+
+``history`` is an immutable ``tuple`` of the absences that ended before ``left_at``,
+oldest first; ``replay`` passes the same tuple object to every step of one absence,
+and the baselines' caches rely on that (they are keyed on its identity).
+"""
 
 DEFAULT_WARMUP = 15
 DEFAULT_STEP_MIN = 10.0
@@ -244,14 +251,14 @@ def summarize(
         if not res.scored:
             continue
         probs = res.predictions[name]
+        if not probs:
+            continue  # shorter than one step: nothing was predicted, nothing to score
         n_eps += 1
         caught, false_runs, lead = _alarms(res, probs, threshold)
         hits += caught
         false_alarms += false_runs
         if lead is not None:
             leads.append(lead)
-        if not probs:
-            continue
         ep_pairs = list(zip(probs, res.outcomes, strict=True))
         pairs += ep_pairs
         ep_brier.append(sum((p - y) ** 2 for p, y in ep_pairs) / len(ep_pairs))
@@ -312,6 +319,8 @@ class _HistoryCache:
         self._value: Any = None
 
     def get(self, history: Sequence[Episode], *extra: Any) -> Any:
+        if not isinstance(history, tuple):
+            raise TypeError("history must be an immutable tuple (see Predictor)")
         if history is not self._key[0] or extra != self._key[1]:
             self._value = self._build(history, *extra)
             self._key = (history, extra)
@@ -453,15 +462,16 @@ class PreHeatKNN:
         self._slot_memo: dict[date, tuple[float, ...]] = {}
 
     def _slots(self, day: date) -> tuple[float, ...]:
-        """POSIX seconds of the slot middles of local ``day`` (wall-clock grid)."""
+        """POSIX seconds of the slot middles of local ``day``.
+
+        The grid runs in absolute time from local midnight, so it is strictly increasing
+        on DST days too (there the last slots spill into, or stop short of, the next day).
+        """
         out = self._slot_memo.get(day)
         if out is None:
-            base = datetime(day.year, day.month, day.day)
+            midnight = datetime(day.year, day.month, day.day, tzinfo=self.tz).timestamp()
             out = tuple(
-                (base + timedelta(minutes=k * SLOT_MIN + SLOT_MIN / 2.0))
-                .replace(tzinfo=self.tz)
-                .timestamp()
-                for k in range(SLOTS_PER_DAY)
+                midnight + (k * SLOT_MIN + SLOT_MIN / 2.0) * 60.0 for k in range(SLOTS_PER_DAY)
             )
             self._slot_memo[day] = out
         return out
@@ -567,6 +577,44 @@ def baseline_predictors(
 
 
 # -------------------------------------------------------------------------- storage
+LOCALTIME = Path("/etc/localtime")
+
+
+def _localtime_zone_name() -> str | None:
+    """IANA name from the ``/etc/localtime`` symlink target (None if not a zoneinfo link)."""
+    try:
+        target = str(LOCALTIME.resolve(strict=True))
+    except OSError:
+        return None
+    marker = "zoneinfo/"
+    return target.split(marker, 1)[1] if marker in target else None
+
+
+def resolve_timezone(name: str | None = None, environ: dict[str, str] | None = None) -> tzinfo:
+    """IANA timezone for a storage replay: ``name``, else ``$TZ``, else ``/etc/localtime``.
+
+    A fixed UTC offset is never used (it would shift half the year by the DST hour).
+    Raises ``ValueError`` when no IANA zone can be found.
+    """
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    env = os.environ if environ is None else environ
+    candidates = [
+        ("--tz", name),
+        ("TZ", (env.get("TZ") or "").lstrip(":") or None),
+        ("/etc/localtime", _localtime_zone_name()),
+    ]
+    for source, zone in candidates:
+        if not zone:
+            continue
+        try:
+            return ZoneInfo(zone)
+        except (ZoneInfoNotFoundError, ValueError) as err:
+            if source == "--tz":
+                raise ValueError(f"unknown timezone {zone!r}") from err
+    raise ValueError("cannot find the local IANA timezone: pass --tz, e.g. --tz Europe/Rome")
+
+
 def _episode(data: dict[str, Any]) -> Episode:
     return AbsenceEpisode(
         left_at=datetime.fromisoformat(data["left_at"]).astimezone(UTC),

@@ -12,15 +12,18 @@ from pathlib import Path
 import legacy_prior
 import pytest
 
+from hrp_core import evaluation
 from hrp_core.base import AbsenceEpisode, ModelConfig
 from hrp_core.episodes import make_episode
 from hrp_core.evaluation import (
     EpisodeResult,
     Metrics,
+    PreHeatKNN,
     baseline_predictors,
     load_storage,
     observed_absences,
     replay,
+    resolve_timezone,
     summarize,
 )
 from hrp_core.synthetic import DEFAULT_TZ, SCENARIOS, _local
@@ -290,3 +293,57 @@ def test_evaluate_script_scenario_and_check(tmp_path: Path) -> None:
     st = _run("--storage", str(_storage(tmp_path)), "--tz", "Europe/Rome")
     assert st.returncode == 0, st.stderr
     assert "person.a" in st.stdout
+
+
+def test_predictions_do_not_change_when_the_future_is_cut_off() -> None:
+    tl = SCENARIOS["two_short_trips"](1)
+    observed = observed_absences(tl, ModelConfig(timezone=tl.tz))
+    cut = observed[: len(observed) * 2 // 3]
+    assert any(e.duration_minutes > 36 * 60 for e in cut)
+    short = replay(cut, baseline_predictors(legacy_prior, tz=tl.tz))
+    full = replay(observed, baseline_predictors(legacy_prior, tz=tl.tz))
+    assert short and len(full) > len(short)
+    for a, b in zip(short, full[: len(short)], strict=True):
+        assert a.episode == b.episode and a.times == b.times
+        assert a.predictions == b.predictions
+
+
+def test_absences_shorter_than_one_step_are_not_counted() -> None:
+    eps = _daily(16)
+    blip_day = date(2026, 1, 5) + timedelta(days=16)
+    blip = make_episode(
+        _local(blip_day, 12 * 60, DEFAULT_TZ), _local(blip_day, 12 * 60 + 8, DEFAULT_TZ), DEFAULT_TZ
+    )
+    results = replay([*eps, blip], {"one": lambda h, left, now: 1.0}, warmup=15)
+    assert len(results) == 2 and results[-1].times == ()
+    m = summarize(results, "one", 0.6)
+    assert m.n_episodes == 1 and m.hits == 1 and m.coverage == 1.0
+
+
+def test_history_must_be_a_tuple() -> None:
+    v04 = baseline_predictors(legacy_prior, tz=DEFAULT_TZ)["v0.4"]
+    eps = _daily(3)
+    now = eps[-1].left_at + timedelta(hours=1)
+    with pytest.raises(TypeError):
+        v04(list(eps[:-1]), eps[-1].left_at, now)
+
+
+def test_preheat_slots_increase_on_the_spring_forward_day() -> None:
+    knn = PreHeatKNN(tz=DEFAULT_TZ)
+    for day in (date(2026, 3, 29), date(2026, 10, 25), date(2026, 1, 5)):
+        slots = knn._slots(day)
+        assert len(slots) == 96
+        assert all(b > a for a, b in zip(slots, slots[1:], strict=False)), day
+        assert slots[0] == datetime(2026, day.month, day.day, tzinfo=DEFAULT_TZ).timestamp() + 450
+
+
+def test_resolve_timezone_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(evaluation, "_localtime_zone_name", lambda: None)
+    assert str(resolve_timezone("Europe/Paris", environ={"TZ": "Asia/Tokyo"})) == "Europe/Paris"
+    assert str(resolve_timezone(None, environ={"TZ": ":Asia/Tokyo"})) == "Asia/Tokyo"
+    with pytest.raises(ValueError, match="--tz"):
+        resolve_timezone(None, environ={})
+    with pytest.raises(ValueError, match="unknown timezone"):
+        resolve_timezone("Not/AZone", environ={})
+    monkeypatch.setattr(evaluation, "_localtime_zone_name", lambda: "America/New_York")
+    assert str(resolve_timezone(None, environ={})) == "America/New_York"
