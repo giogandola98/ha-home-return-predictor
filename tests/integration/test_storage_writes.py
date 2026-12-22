@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -29,8 +30,20 @@ def _lat(meters_north: float) -> float:
 
 
 async def _step(hass: HomeAssistant, freezer: FrozenDateTimeFactory, minutes: float) -> None:
+    """Advance the clock by one update interval and run the coordinator's update.
+
+    The update is awaited explicitly: on older Home Assistant cores (2026.2, as
+    resolved by CI on Python 3.13) ``async_block_till_done`` does not wait for the
+    executor jobs of a timer-started refresh, so the frozen clock ran ahead of the
+    updates and the periodic refreshes thinned out (no arrival was ever confirmed).
+    Timers (the buffer flush, the delayed store save) still fire from the clock.
+    """
     freezer.tick(timedelta(minutes=minutes))
     async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    for entry in hass.config_entries.async_entries("home_return_predictor"):
+        if entry.state is ConfigEntryState.LOADED:
+            await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
 
 
