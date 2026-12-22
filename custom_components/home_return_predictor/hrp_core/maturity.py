@@ -11,7 +11,7 @@ from typing import Any
 from .base import AbsenceEpisode, MaturityReport
 from .episodes import minutes_between, to_utc
 from .fusion import P_MAX, P_MIN, clamp, logit, sigmoid
-from .prior import DAY_MINUTES, recency_weight
+from .prior import active_age_days, recency_weight, trip_spans
 
 MAX_RESOLVED = 3000
 MAX_RESOLVED_AGE_DAYS = 90.0
@@ -277,7 +277,11 @@ class PredictionLog:
 
 
 def weighted_brier(
-    entries: Sequence[LogEntry], probs: Sequence[float], now: datetime, half_life_days: float
+    entries: Sequence[LogEntry],
+    probs: Sequence[float],
+    now: datetime,
+    half_life_days: float,
+    spans: Sequence[tuple[float, float]] = (),
 ) -> tuple[float, float] | None:
     """Recency-weighted (Brier of ``probs``, Brier of the baseline) vs entry outcomes.
 
@@ -288,7 +292,9 @@ def weighted_brier(
     num = den = pos = 0.0
     weights: list[float] = []
     for entry, p in zip(entries, probs, strict=True):
-        w = recency_weight(minutes_between(entry.ts, now) / DAY_MINUTES, half_life_days)
+        w = recency_weight(
+            active_age_days(entry.ts.timestamp(), now.timestamp(), spans), half_life_days
+        )
         weights.append(w)
         o = float(entry.outcome or 0)
         num += w * (p - o) ** 2
@@ -305,10 +311,15 @@ def weighted_brier(
 
 
 def effective_episodes(
-    episodes: Sequence[AbsenceEpisode], now: datetime, half_life_days: float
+    episodes: Sequence[AbsenceEpisode],
+    now: datetime,
+    half_life_days: float,
+    spans: Sequence[tuple[float, float]] = (),
 ) -> float:
     return sum(
-        recency_weight(minutes_between(e.left_at, now) / DAY_MINUTES, half_life_days)
+        recency_weight(
+            active_age_days(e.left_at.timestamp(), now.timestamp(), spans), half_life_days
+        )
         for e in episodes
     )
 
@@ -321,7 +332,12 @@ class ReturnSkill:
     count: int  # returns (unweighted)
 
 
-def return_skill(resolved: Sequence[LogEntry], now: datetime, half_life_days: float) -> ReturnSkill:
+def return_skill(
+    resolved: Sequence[LogEntry],
+    now: datetime,
+    half_life_days: float,
+    spans: Sequence[tuple[float, float]] = (),
+) -> ReturnSkill:
     """Caught returns and false alarms of the signal ``p >= SIGNAL_P`` in the log.
 
     The log holds absences only: a gap longer than ``ABSENCE_GAP_MINUTES`` or a
@@ -343,7 +359,9 @@ def return_skill(resolved: Sequence[LogEntry], now: datetime, half_life_days: fl
     w_ret = w_caught = w_false = 0.0
     count = 0
     for ab in absences:
-        w = recency_weight(minutes_between(ab[-1].ts, now) / DAY_MINUTES, half_life_days)
+        w = recency_weight(
+            active_age_days(ab[-1].ts.timestamp(), now.timestamp(), spans), half_life_days
+        )
         runs, run_has_pos, in_run = 0, False, False
         for e in ab:
             if e.p >= SIGNAL_P:
@@ -374,6 +392,7 @@ def maturity_report(
     fusion: str = "bayes",
     active_model: str = "kernel_bayes",
     candidate_brier: dict[str, float | None] | None = None,
+    trips: Sequence[AbsenceEpisode] = (),
 ) -> MaturityReport:
     """maturity = (1 - e^(-n_eff/15)) x return skill.
 
@@ -382,16 +401,17 @@ def maturity_report(
     The Brier scores are still reported; they no longer drive the maturity (a few
     long absences dominate a per-entry Brier).
     """
-    n_eff = effective_episodes(episodes, now, half_life_days)
+    spans = trip_spans(trips)  # time on trips does not age the data
+    n_eff = effective_episodes(episodes, now, half_life_days, spans)
     data_factor = 1.0 - math.exp(-n_eff / EPISODE_SCALE)
     bs = ref = bss = None
     skill = 0.0
-    scores = weighted_brier(resolved, [e.p for e in resolved], now, half_life_days)
+    scores = weighted_brier(resolved, [e.p for e in resolved], now, half_life_days, spans)
     if scores is not None:
         bs, ref = scores
         if ref > 1e-9:
             bss = 1.0 - bs / ref
-    rs = return_skill(resolved, now, half_life_days)
+    rs = return_skill(resolved, now, half_life_days, spans)
     if rs.count >= MIN_RETURNS_FOR_SKILL and rs.recall is not None:
         raw = rs.recall - FALSE_ALARM_WEIGHT * (rs.false_alarms_per_return or 0.0)
         skill = min(max(raw / RECALL_FULL, 0.0), 1.0)

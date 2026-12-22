@@ -163,6 +163,8 @@ class KernelBayesReturnModel(ReturnModel):
                     self._away_is_holiday = False
                 self._is_home, self._away_since = built.is_home, built.away_since
         self._key_cache = None
+        for trip in self._trips:
+            self._forget_log(trip.left_at, trip.returned_at)
         fix_list = sorted(fixes, key=lambda f: to_utc(f.ts))
         if fix_list and (replace or not self.calibrator.has_observations()):
             self._warm_calibration(fix_list)
@@ -253,10 +255,25 @@ class KernelBayesReturnModel(ReturnModel):
             self._episodes.append(ep)
         elif kind == KIND_TRIP:
             self._trips.append(ep)
+            self._forget_log(ep.left_at, ep.returned_at)
         else:
             return None
         self._prune(ts)
         return ep
+
+    def _forget_log(self, start: datetime, end: datetime) -> None:
+        """Drop the logged predictions of an absence that turned out to be a trip.
+
+        The log (bounded to ``MAX_RESOLVED`` entries) scores the daily routine: a
+        two-week holiday would otherwise fill most of it with "not back within the
+        horizon" entries and push the everyday absences out.
+        """
+
+        def keep(entry: LogEntry) -> bool:
+            return not start <= entry.ts <= end
+
+        self._log.pending = [e for e in self._log.pending if keep(e)]
+        self._log.resolved = [e for e in self._log.resolved if keep(e)]
 
     def _forget_episode(self, left_at: datetime, returned_at: datetime) -> None:
         """Drop the episode/trip closed by an arrival that turned out to be a blip."""
@@ -292,8 +309,8 @@ class KernelBayesReturnModel(ReturnModel):
         """Cached prior keys; rebuilt when the episode lists change (cache only)."""
         if self._key_cache is None:
             self._key_cache = (
-                episode_keys(self._episodes, self.config.timezone),
-                episode_keys(self._trips, self.config.timezone),
+                episode_keys(self._episodes, self.config.timezone, self._trips),
+                episode_keys(self._trips, self.config.timezone, self._trips),
             )
         return self._key_cache
 
@@ -522,6 +539,8 @@ class KernelBayesReturnModel(ReturnModel):
                     )
                 )
             )
+        if minutes_away > self.config.trip_absence_hours * 60.0:
+            return False  # a trip: not the daily routine the log scores
         entry = LogEntry(
             now,
             prediction.probability,
@@ -581,6 +600,7 @@ class KernelBayesReturnModel(ReturnModel):
             self.config.half_life_days,
             fusion=FUSION_ALIAS[self._serving_model()],
             active_model=self._serving_model(),
+            trips=self._trips,
         )
 
     def episodes(self) -> list[AbsenceEpisode]:
@@ -633,6 +653,8 @@ class KernelBayesReturnModel(ReturnModel):
         model._calib_pending = decode_entries(data.get("calib_pending"))
         model._segments = CalibrationSegments.from_dict(data.get("segments") or {})
         model._generation = int(data.get("generation", 0))
+        for trip in model._trips:  # logs of older versions still hold their trips
+            model._forget_log(trip.left_at, trip.returned_at)
         stored_horizon = data.get("horizon_minutes")  # missing: older snapshot, keep
         if stored_horizon is not None and float(stored_horizon) != config.horizon_minutes:
             model.discard_scoring()
