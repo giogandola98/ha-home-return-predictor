@@ -16,6 +16,8 @@ from hrp_core import (
     haversine_m,
 )
 from hrp_core.evidence import (
+    CALIBRATION_MIN_COUNT,
+    CALIBRATION_PRIOR_STRENGTH,
     DEFAULT_LR,
     LR_MAX,
     LRCalibrator,
@@ -66,12 +68,15 @@ def test_calibrator_prior_encodes_default_lrs() -> None:
     cal = LRCalibrator()
     for name, lr in DEFAULT_LR.items():
         assert cal.likelihood_ratio(name) == pytest.approx(lr, rel=1e-6)
-        assert cal.returned[name] + cal.not_returned[name] == pytest.approx(8.0)
+    side = CALIBRATION_PRIOR_STRENGTH * len(DEFAULT_LR)
+    assert sum(cal.returned.values()) >= side
+    assert sum(cal.returned.values()) == pytest.approx(sum(cal.not_returned.values()))
+    assert min(*cal.returned.values(), *cal.not_returned.values()) >= CALIBRATION_MIN_COUNT - 1e-9
     assert cal.likelihood_ratio(None) == 1.0
     for _ in range(500):
         cal.update("approach_fast", True)
         cal.update("away_fast", False)
-    assert cal.likelihood_ratio("approach_fast") == LR_MAX == 50.0  # clamped
+    assert 0.5 * LR_MAX < cal.likelihood_ratio("approach_fast") <= LR_MAX
 
 
 def test_fusion_math() -> None:
@@ -284,3 +289,12 @@ def test_near_home_raises_the_probability() -> None:
     far = model.predict(away_input(day, 465, 11 * 60, approach_fixes(now, 40_000, 0)))
     assert near.evidence_key == "still_near" and far.evidence_key == "still"
     assert near.probability > far.probability
+
+
+def test_one_negative_does_not_collapse_lr() -> None:
+    from hrp_core.evidence import EVIDENCE_KEYS
+
+    for key in EVIDENCE_KEYS:
+        cal = LRCalibrator()
+        cal.update(key, False)
+        assert cal.likelihood_ratio(key) >= 0.6 * DEFAULT_LR[key], key

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from model_helpers import CONFIG, local
+from model_helpers import CONFIG, approach_fixes, away_input, local
 
-from hrp_core import KernelBayesReturnModel
+from hrp_core import KernelBayesReturnModel, ModelConfig, PresenceTransition
 from hrp_core.prior import active_age_days, episode_keys, trip_seconds
-from hrp_core.synthetic import fixed_schedule_person, replay_online, trip
+from hrp_core.synthetic import DEFAULT_START, fixed_schedule_person, replay_online, trip
 
 DAY = 86400.0
 
@@ -22,9 +22,8 @@ def test_active_age_skips_trips() -> None:
 
 
 def test_episode_keys_shift_by_later_trips() -> None:
-    timeline = trip(
-        fixed_schedule_person(days=40, seed=3), local(fixed_schedule_person().start, 0) + timedelta(days=20), days=14
-    )
+    start = local(DEFAULT_START, 0) + timedelta(days=20)
+    timeline = trip(fixed_schedule_person(days=40, seed=3), start, days=14)
     model = KernelBayesReturnModel(CONFIG)
     for _ in replay_online(model, timeline):
         pass
@@ -42,7 +41,7 @@ def test_episode_keys_shift_by_later_trips() -> None:
 
 def _maturity_around_holiday(holiday_days: float) -> tuple[float, float, KernelBayesReturnModel]:
     base = fixed_schedule_person(days=84 + int(holiday_days), seed=5)
-    leave = local(base.start, 0) + timedelta(days=63, hours=9)
+    leave = local(DEFAULT_START, 0) + timedelta(days=63, hours=9)
     timeline = trip(base, leave, days=holiday_days)
     model = KernelBayesReturnModel(CONFIG)
     before: list[float] = []
@@ -66,3 +65,30 @@ def test_holiday_keeps_maturity_and_log() -> None:
     assert not [e for e in log if holiday.left_at <= e.ts <= holiday.returned_at]
     # ...and the habits did not get two weeks older.
     assert after >= 0.9 * before
+
+
+def test_prune_ignores_trip_time() -> None:
+    cfg = ModelConfig(timezone=CONFIG.timezone, half_life_days=2.0)  # retention: 20 days
+    base = fixed_schedule_person(days=15, seed=7)
+    leave = local(DEFAULT_START, 0) + timedelta(days=15)
+    timeline = trip(base, leave, days=30)
+    model = KernelBayesReturnModel(cfg)
+    for _ in replay_online(model, timeline):
+        pass
+    first = min(e.left_at for e in model.episodes())
+    # 30 days of holiday would age the first week past the 20-day retention on the
+    # calendar clock; on the habit clock they are ~15 days old.
+    assert first < local(DEFAULT_START, 0) + timedelta(days=3)
+
+
+def test_no_calibration_on_trip() -> None:
+    model = KernelBayesReturnModel(CONFIG)
+    day = DEFAULT_START
+    left = local(day, 9 * 60)
+    model.observe_transition(PresenceTransition(left, False))
+    now_min = 9 * 60 + 40 * 60
+    fixes = approach_fixes(local(day, now_min), 8_000.0, 40.0)
+    inp = away_input(day, 9 * 60, now_min, fixes)
+    pred = model.predict(inp)
+    model.log_prediction(inp, pred)
+    assert not model._calib_pending  # noqa: SLF001

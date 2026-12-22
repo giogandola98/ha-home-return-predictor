@@ -55,9 +55,11 @@ from .maturity import (
 from .prior import (
     EpisodeKey,
     PriorResult,
+    active_age_days,
     duration_baseline,
     episode_keys,
     estimate_prior,
+    trip_spans,
 )
 
 KERNEL_BAYES = "kernel_bayes"  # the only engine (name kept for the attributes)
@@ -299,9 +301,16 @@ class KernelBayesReturnModel(ReturnModel):
         return self._away_since if self._is_home is False else None
 
     def _prune(self, now: datetime) -> None:
-        cutoff = now - timedelta(days=EPISODE_RETENTION_HALF_LIVES * self.config.half_life_days)
-        self._episodes = [e for e in self._episodes if e.left_at >= cutoff]
-        self._trips = [e for e in self._trips if e.left_at >= cutoff]
+        # Retention runs on the habit clock: the days spent on a trip do not age anything.
+        limit = EPISODE_RETENTION_HALF_LIVES * self.config.half_life_days
+        spans = trip_spans(self._trips)
+        now_ts = now.timestamp()
+
+        def fresh(e: AbsenceEpisode) -> bool:
+            return active_age_days(e.left_at.timestamp(), now_ts, spans) <= limit
+
+        self._episodes = [e for e in self._episodes if fresh(e)]
+        self._trips = [e for e in self._trips if fresh(e)]
         self._key_cache = None
 
     # ----------------------------------------------------------------- prediction
@@ -529,6 +538,8 @@ class KernelBayesReturnModel(ReturnModel):
         left_at = to_utc(model_input.left_at) if model_input.left_at else self._away_since
         minutes_away = max(minutes_between(left_at, now), 0.0) if left_at else 0.0
         cls = prediction.evidence_key
+        if minutes_away > self.config.trip_absence_hours * 60.0:
+            return False  # a trip: not the daily routine the log scores
         if self._segments.observe(now, cls, _iso(left_at), self.config.horizon_minutes):
             # Calibration observation: first time this class is seen in this
             # absence (still/away) or approach segment (approach classes).
@@ -539,8 +550,6 @@ class KernelBayesReturnModel(ReturnModel):
                     )
                 )
             )
-        if minutes_away > self.config.trip_absence_hours * 60.0:
-            return False  # a trip: not the daily routine the log scores
         entry = LogEntry(
             now,
             prediction.probability,

@@ -50,6 +50,7 @@ EVIDENCE_KEYS: tuple[str, ...] = tuple(DEFAULT_LR)
 LR_MIN = 0.05
 LR_MAX = 50.0
 CALIBRATION_PRIOR_STRENGTH = 8.0
+CALIBRATION_MIN_COUNT = 2.0  # pseudo-observations of the rarest class on either side
 MIN_FIXES = 3
 MIN_SPAN_MINUTES = 2.0
 DISTANCE_MAX_AGE_FACTOR = 3.0  # distance valid if last fix within 3 x window
@@ -243,10 +244,19 @@ class LRCalibrator:
         """Restore pseudo-counts that encode DEFAULT_LR exactly."""
         lrs = [DEFAULT_LR[c] for c in EVIDENCE_KEYS]
         k = _solve_scale(lrs)
-        for name, lr in zip(EVIDENCE_KEYS, lrs, strict=True):
-            share = k * lr / (1 + k * lr)
-            self.returned[name] = CALIBRATION_PRIOR_STRENGTH * share
-            self.not_returned[name] = CALIBRATION_PRIOR_STRENGTH * (1 - share)
+        shares = [k * lr / (1 + k * lr) for lr in lrs]
+        # Each side holds at least CALIBRATION_PRIOR_STRENGTH pseudo-observations per class
+        # on average, split between the classes so that P(c | R) / P(c | not R)
+        # reproduces DEFAULT_LR, and no class holds fewer than CALIBRATION_MIN_COUNT on
+        # either side: a single observation then moves a class a little, not from 8.0
+        # down to 0.25.
+        sum_r = sum(shares)
+        sum_n = sum(1 - x for x in shares)
+        smallest = min(min(shares) / sum_r, min(1 - x for x in shares) / sum_n)
+        total = max(CALIBRATION_PRIOR_STRENGTH * len(lrs), CALIBRATION_MIN_COUNT / smallest)
+        for name, share in zip(EVIDENCE_KEYS, shares, strict=True):
+            self.returned[name] = total * share / sum_r
+            self.not_returned[name] = total * (1 - share) / sum_n
 
     def likelihood_ratio(self, approach_class: str | None) -> float:
         """LR = P(c | R) / P(c | not R), clamped; 1.0 when no class."""
