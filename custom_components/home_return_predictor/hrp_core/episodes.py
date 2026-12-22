@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
 from .base import AbsenceEpisode, ModelConfig, PresenceTransition
-from .types import SOURCES, Episode, _utc
+from .types import SOURCES, Episode, to_utc_seconds
 
 KIND_DROP = "drop"
 KIND_TRIP = "trip"
@@ -159,46 +159,58 @@ class EpisodeStore:
     # -- writing -----------------------------------------------------------
     def add(self, ep: Episode) -> None:
         """Insert keeping the order by departure; drop the oldest beyond the cap."""
-        self._insert(ep, "e" if ep.kind == "x" else _NOT_EXCLUDED)
+        self._place(ep, "e")
 
-    def _insert(self, ep: Episode, orig: str) -> None:
-        idx = bisect_right([e.left_at for e in self._items], ep.left_at)
+    def _place(self, ep: Episode, orig: str) -> bool:
+        """Insert ``ep``; ``orig`` is the original kind if ``ep`` is excluded.
+
+        Single place for the invariant: ``_orig`` is a kind in "et" exactly for
+        excluded episodes, else "-". Returns False if the cap dropped ``ep``
+        itself (it was the oldest).
+        """
+        orig = (orig if orig in "et" else "e") if ep.kind == "x" else _NOT_EXCLUDED
+        idx = bisect_right(self._items, ep.left_at, key=lambda e: e.left_at)
+        if idx == 0 and len(self._items) >= MAX_EPISODES:
+            return False
         self._items.insert(idx, ep)
         self._orig.insert(idx, orig)
-        while len(self._items) > MAX_EPISODES:
+        if len(self._items) > MAX_EPISODES:
             del self._items[0]
             del self._orig[0]
+        return True
 
     def merge(self, eps: Iterable[Episode], tolerance: timedelta = MERGE_TOLERANCE) -> int:
         """Merge by departure within ``tolerance``; the newer source wins.
 
         Precedence l > r > m; on a tie the stored episode is kept. Returns the
-        number of episodes added or replaced.
+        number of episodes added or replaced (and still stored after the cap).
         """
         changed = 0
         for ep in eps:
+            idx = bisect_left(self._items, ep.left_at, key=lambda e: e.left_at)
             best: int | None = None
             best_gap: timedelta | None = None
-            for i, cur in enumerate(self._items):
-                gap = abs(cur.left_at - ep.left_at)
-                if gap <= tolerance and (best_gap is None or gap < best_gap):
-                    best, best_gap = i, gap
+            for i in (idx - 1, idx):
+                if 0 <= i < len(self._items):
+                    gap = abs(self._items[i].left_at - ep.left_at)
+                    if gap <= tolerance and (best_gap is None or gap < best_gap):
+                        best, best_gap = i, gap
             if best is None:
-                self.add(ep)
-                changed += 1
+                changed += self._place(ep, "e")
             elif SOURCES.index(ep.source) > SOURCES.index(self._items[best].source):
-                orig = self._orig[best]
+                was_excluded = self._items[best].kind == "x"
                 del self._items[best]
                 del self._orig[best]
-                if orig != _NOT_EXCLUDED:  # keep the user's exclusion
-                    ep = replace(ep, kind="x")
-                self._insert(ep, orig)
-                changed += 1
+                if was_excluded:  # the user's exclusion survives the replacement
+                    self._place(replace(ep, kind="x"), ep.kind)
+                    changed += 1
+                else:
+                    changed += self._place(ep, "e")
         return changed
 
     def exclude(self, start: datetime, end: datetime) -> int:
         """Mark episodes departing in ``[start, end)`` as kind ``x`` (idempotent)."""
-        lo, hi = _utc(start, "start"), _utc(end, "end")
+        lo, hi = to_utc_seconds(start, "start"), to_utc_seconds(end, "end")
         n = 0
         for i, cur in enumerate(self._items):
             if lo <= cur.left_at < hi and cur.kind != "x":
@@ -209,7 +221,7 @@ class EpisodeStore:
 
     def include(self, start: datetime, end: datetime) -> int:
         """Restore the original kind of excluded episodes departing in ``[start, end)``."""
-        lo, hi = _utc(start, "start"), _utc(end, "end")
+        lo, hi = to_utc_seconds(start, "start"), to_utc_seconds(end, "end")
         n = 0
         for i, cur in enumerate(self._items):
             if lo <= cur.left_at < hi and cur.kind == "x":
@@ -235,27 +247,38 @@ class EpisodeStore:
 
     @classmethod
     def from_columns(cls, cols: dict[str, Any]) -> EpisodeStore:
-        if "v" not in cols:
+        """Rebuild from columns; any malformed input raises ValueError."""
+        if not isinstance(cols, dict) or "v" not in cols:
             raise ValueError("episode columns: missing version key")
         if cols["v"] != COLUMNS_VERSION:
             raise ValueError(f"episode columns: unsupported version {cols['v']!r}")
         try:
             lefts, rets = cols["l"], cols["r"]
             kinds, dts, srcs = cols["k"], cols["dt"], cols["src"]
-        except KeyError as err:
-            raise ValueError(f"episode columns: missing {err}") from err
-        n = len(lefts)
-        orig = cols.get("ok", _NOT_EXCLUDED * n)
-        if not (len(rets) == len(kinds) == len(dts) == len(srcs) == len(orig) == n):
-            raise ValueError("episode columns: length mismatch")
+            n = len(lefts)
+            orig = cols.get("ok", _NOT_EXCLUDED * n)
+            if not (len(rets) == len(kinds) == len(dts) == len(srcs) == len(orig) == n):
+                raise ValueError("episode columns: length mismatch")
+            rows = [
+                (
+                    Episode(
+                        datetime.fromtimestamp(lefts[i], UTC),
+                        datetime.fromtimestamp(rets[i], UTC),
+                        kinds[i],
+                        dts[i],
+                        srcs[i],
+                    ),
+                    orig[i],
+                )
+                for i in range(n)
+            ]
+        except (KeyError, TypeError, OverflowError, OSError) as err:
+            raise ValueError(f"episode columns: malformed ({err!r})") from err
+        rows.sort(key=lambda row: row[0].left_at)  # stable
+        rows = rows[-MAX_EPISODES:]
         store = cls()
-        for i in range(n):
-            ep = Episode(
-                datetime.fromtimestamp(lefts[i], UTC),
-                datetime.fromtimestamp(rets[i], UTC),
-                kinds[i],
-                dts[i],
-                srcs[i],
-            )
-            store._insert(ep, orig[i] if ep.kind == "x" else _NOT_EXCLUDED)
+        store._items = [ep for ep, _ in rows]
+        store._orig = [
+            (o if o in "et" else "e") if ep.kind == "x" else _NOT_EXCLUDED for ep, o in rows
+        ]
         return store

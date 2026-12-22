@@ -15,7 +15,7 @@ DAY_TYPES = "wr"
 SOURCES = "mrl"  # ascending precedence: live beats recorder beats migrated
 
 
-def _utc(value: datetime, name: str) -> datetime:
+def to_utc_seconds(value: datetime, name: str) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name} must be timezone-aware")
     # Whole seconds: the stored columns are integer epoch seconds.
@@ -33,8 +33,8 @@ class Episode:
     source: EpisodeSource
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "left_at", _utc(self.left_at, "left_at"))
-        object.__setattr__(self, "returned_at", _utc(self.returned_at, "returned_at"))
+        object.__setattr__(self, "left_at", to_utc_seconds(self.left_at, "left_at"))
+        object.__setattr__(self, "returned_at", to_utc_seconds(self.returned_at, "returned_at"))
         if self.returned_at < self.left_at:
             raise ValueError("returned_at is before left_at")
         if self.kind not in KINDS:

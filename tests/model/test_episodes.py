@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+import time
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
+import pytest
 from model_helpers import CONFIG, away_input, local
 
 from hrp_core import KernelBayesReturnModel, PresenceTransition
-from hrp_core.episodes import MIN_HOME_STAY_MINUTES, build_episodes
+from hrp_core.episodes import MAX_EPISODES, MIN_HOME_STAY_MINUTES, EpisodeStore, build_episodes
+from hrp_core.types import Episode
 
 DAY = date(2026, 3, 2)  # Monday
 
@@ -115,14 +119,6 @@ def test_live_short_home_stay_continues_absence() -> None:
 # --------------------------------------------------------------------------
 # Permanent episode store (v1 phase 2)
 # --------------------------------------------------------------------------
-
-from datetime import UTC, datetime  # noqa: E402
-from zoneinfo import ZoneInfo  # noqa: E402
-
-import pytest  # noqa: E402
-
-from hrp_core.episodes import MAX_EPISODES, EpisodeStore  # noqa: E402
-from hrp_core.types import Episode  # noqa: E402
 
 T0 = datetime(2026, 10, 1, 8, 0, tzinfo=UTC)
 
@@ -253,3 +249,85 @@ def test_routine_is_kind_e_only() -> None:
     store = EpisodeStore([_ep(0, kind="e"), _ep(100, kind="t"), _ep(200, kind="x")])
     assert [e.kind for e in store.routine()] == ["e"]
     assert len(store.all()) == 3
+
+
+def test_merge_tie_keeps_stored_episode() -> None:
+    stored = _ep(0, hours=1, source="r")
+    store = EpisodeStore([stored])
+    assert store.merge([_ep(3, hours=5, source="r")]) == 0
+    assert store.all() == [stored]
+
+
+def test_subsecond_input_truncated_and_round_trips() -> None:
+    left = T0 + timedelta(microseconds=900_000)
+    ep = Episode(left, left + timedelta(hours=1, microseconds=999_999), "e", "w", "l")
+    assert ep.left_at == T0 and ep.returned_at == T0 + timedelta(hours=1, seconds=1)
+    store = EpisodeStore([ep])
+    assert EpisodeStore.from_columns(store.to_columns()).all() == store.all()
+
+
+def test_merge_perf_5000_into_5000() -> None:
+    store = EpisodeStore([_ep(i * 30, hours=0.1, source="m") for i in range(5000)])
+    incoming = [_ep(i * 30 + 1, hours=0.1, source="l") for i in range(5000)]
+    t = time.perf_counter()
+    assert store.merge(incoming) == 5000
+    assert time.perf_counter() - t < 0.5
+    assert len(store) == 5000
+
+
+def test_from_columns_keeps_newest_when_over_cap() -> None:
+    n = MAX_EPISODES + 10
+    cols = {
+        "v": 1,
+        "l": [1_800_000_000 + i * 100 for i in range(n)],
+        "r": [1_800_000_050 + i * 100 for i in range(n)],
+        "k": "e" * n,
+        "dt": "w" * n,
+        "src": "l" * n,
+    }
+    store = EpisodeStore.from_columns(cols)
+    assert len(store) == MAX_EPISODES
+    assert int(store.all()[0].left_at.timestamp()) == 1_800_000_000 + 10 * 100
+
+
+def test_merge_replacing_excluded_stays_excluded_with_new_orig() -> None:
+    store = EpisodeStore([_ep(0, kind="e", source="m")])
+    store.exclude(T0 - timedelta(hours=1), T0 + timedelta(hours=1))
+    assert store.merge([_ep(2, kind="t", source="l")]) == 1
+    assert [e.kind for e in store.all()] == ["x"] and store.all()[0].source == "l"
+    store.include(T0 - timedelta(hours=1), T0 + timedelta(hours=1))
+    assert store.all()[0].kind == "t"
+
+
+def test_x_over_nonexcluded_records_orig_e() -> None:
+    store = EpisodeStore([_ep(0, kind="t", source="m")])
+    store.merge([_ep(1, kind="x", source="l")])
+    store.include(T0 - timedelta(hours=1), T0 + timedelta(hours=1))
+    assert store.all()[0].kind == "e"
+    # same invariant through add()
+    s2 = EpisodeStore([_ep(0, kind="x")])
+    assert s2.to_columns()["ok"] == "e"
+
+
+def test_merge_does_not_count_episode_dropped_by_cap() -> None:
+    store = EpisodeStore([_ep(100_000 + i * 30, hours=0.1) for i in range(MAX_EPISODES)])
+    assert store.merge([_ep(0, hours=0.1)]) == 0  # older than everything: dropped
+    assert len(store) == MAX_EPISODES
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c.__setitem__("r", [None]),
+        lambda c: c.__setitem__("l", ["x"]),
+        lambda c: c.__setitem__("k", "q"),
+        lambda c: c.__setitem__("l", 5),
+        lambda c: c.pop("src"),
+        lambda c: c.__setitem__("l", [10**30]),
+    ],
+)
+def test_from_columns_corrupt_raises_value_error(mutate) -> None:
+    cols = EpisodeStore([_ep(0)]).to_columns()
+    mutate(cols)
+    with pytest.raises(ValueError):
+        EpisodeStore.from_columns(cols)
