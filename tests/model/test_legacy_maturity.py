@@ -1,4 +1,4 @@
-"""Maturity rises with online use."""
+"""v0.4 maturity rises with online use (legacy, TODO(Task 9): remove)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import pytest
 from model_helpers import CONFIG, local
 
 from hrp_core import KernelBayesReturnModel
-from hrp_core.maturity import LogEntry, weighted_brier
+from hrp_core.legacy_maturity import LogEntry, weighted_brier
 from hrp_core.synthetic import fixed_schedule_person, replay_online, rotating_shift_person
 
 
@@ -78,7 +78,7 @@ def test_duration_baseline_ignores_time_of_day() -> None:
 def test_return_skill_counts_caught_returns_and_false_alarms() -> None:
     from datetime import timedelta
 
-    from hrp_core.maturity import return_skill
+    from hrp_core.legacy_maturity import return_skill
 
     start = local(__import__("datetime").date(2026, 3, 2), 480)
     entries = []

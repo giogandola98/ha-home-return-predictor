@@ -18,7 +18,7 @@ from custom_components.home_return_predictor.const import (
 )
 from custom_components.home_return_predictor.hrp_core import KernelBayesReturnModel, ModelConfig
 from custom_components.home_return_predictor.hrp_core.base import PresenceTransition
-from custom_components.home_return_predictor.hrp_core.maturity import LogEntry
+from custom_components.home_return_predictor.hrp_core.legacy_maturity import LogEntry
 
 from .conftest import ALICE, BOB, HOME_LAT, HOME_LON, person_attrs
 

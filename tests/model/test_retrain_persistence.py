@@ -11,7 +11,7 @@ import pytest
 from model_helpers import CONFIG, approach_fixes, away_input, local
 
 from hrp_core import KernelBayesReturnModel, ModelInput, PresenceTransition
-from hrp_core.maturity import LogEntry, decode_entries, encode_entries
+from hrp_core.legacy_maturity import LogEntry, decode_entries, encode_entries
 from hrp_core.synthetic import (
     DEFAULT_START,
     fixed_schedule_person,

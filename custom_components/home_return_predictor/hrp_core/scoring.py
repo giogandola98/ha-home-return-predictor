@@ -13,12 +13,24 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 
+from .alarms import DEFAULT_STEP_MIN, AlarmResult, alarm_runs
 from .base import AbsenceEpisode
 from .episodes import EpisodeStore, minutes_between
-from .evaluation import DurationOnly, Predictor, _checked
+from .evaluation import DurationOnly, Predictor, checked_probability
 from .types import Episode
 
-DEFAULT_STEP_MIN = 10
+__all__ = [
+    "AlarmResult",
+    "ScoreRecord",
+    "alarm_runs",
+    "decode_served",
+    "encode_served",
+    "landmarks",
+    "replay_scores",
+    "score_episode",
+    "to_absence",
+]
+
 MAX_LANDMARKS = 216
 SERVED_SCALE = 200  # served byte = round(p * 200), 0..200
 
@@ -69,71 +81,6 @@ class ScoreRecord:
     served: bytes | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class AlarmResult:
-    hit: bool
-    false_alarms: int
-    lead_min: float | None
-    alarm_entries: int = 0  # landmarks with the signal on
-    true_alarm_entries: int = 0  # ... of which the return was within the horizon
-
-
-def alarm_runs(
-    probs: Sequence[float],
-    outcomes: Sequence[int],
-    threshold: float,
-    off_hysteresis: float = 0.05,
-    *,
-    minutes_to_return: Sequence[float] | None = None,
-    step_min: float = DEFAULT_STEP_MIN,
-) -> AlarmResult:
-    """The single alarm rule (also used by ``evaluation``).
-
-    A run starts at the first landmark with ``p >= threshold`` and stays on while
-    ``p >= threshold - off_hysteresis``. A run containing a landmark whose outcome is 1
-    is a *hit* (the first such run sets ``lead_min``: minutes from its first "on"
-    landmark to the arrival); a run without one is a *false alarm*.
-
-    ``minutes_to_return`` gives the minutes from each landmark to the arrival; when
-    omitted the landmarks are taken to be ``step_min`` apart, the last one a step
-    before the arrival.
-    """
-    if len(probs) != len(outcomes):
-        raise ValueError("probs and outcomes differ in length")
-    n = len(probs)
-    if minutes_to_return is None:
-        minutes_to_return = [(n - i) * float(step_min) for i in range(n)]
-    elif len(minutes_to_return) != n:
-        raise ValueError("minutes_to_return and probs differ in length")
-    off = threshold - off_hysteresis
-    hit, false_alarms, lead = False, 0, None
-    entries = true_entries = 0
-    start: int | None = None
-    positive = False
-
-    def close() -> None:
-        nonlocal hit, false_alarms, lead
-        if not positive:
-            false_alarms += 1
-        elif not hit:
-            hit, lead = True, minutes_to_return[start]  # type: ignore[index]
-
-    for i, (p, y) in enumerate(zip(probs, outcomes, strict=True)):
-        on = p >= threshold if start is None else p >= off
-        if on:
-            if start is None:
-                start, positive = i, False
-            positive = positive or bool(y)
-            entries += 1
-            true_entries += bool(y)
-        elif start is not None:
-            close()
-            start = None
-    if start is not None:
-        close()
-    return AlarmResult(hit, false_alarms, lead, entries, true_entries)
-
-
 def to_absence(episode: Episode, tz: tzinfo | None = None) -> AbsenceEpisode:
     """Adapter to the evaluation ``Predictor`` input (the old type goes away in Phase 3).
 
@@ -151,9 +98,19 @@ def score_episode(
     horizon_min: float,
     *,
     step_min: int = DEFAULT_STEP_MIN,
-    tz: tzinfo | None = None,
+    tz: tzinfo,
 ) -> ScoreRecord:
-    """Score ``episode`` given ``history`` (routine episodes that ended before its departure)."""
+    """Score ``episode`` given ``history`` (routine episodes that ended before its departure).
+
+    ``tz`` is the person's timezone (weekday of the history episodes). ValueError when a
+    history episode returned after ``episode`` left: the score would see the future.
+    """
+    late = [e for e in history if e.returned_at > episode.left_at]
+    if late:
+        raise ValueError(
+            f"history episode returned at {late[0].returned_at.isoformat()}, "
+            f"after the departure {episode.left_at.isoformat()}"
+        )
     return _score(
         tuple(to_absence(e, tz) for e in history), episode, habit, served, horizon_min, step_min
     )
@@ -174,7 +131,7 @@ def _score(
     habit_sum = base_sum = 0.0
     for t in times:
         y = 1.0 if minutes_between(t, episode.returned_at) <= horizon_min else 0.0
-        habit_sum += (_checked("habit", habit(history, episode.left_at, t), t) - y) ** 2
+        habit_sum += (checked_probability("habit", habit(history, episode.left_at, t), t) - y) ** 2
         base_sum += (base(history, episode.left_at, t) - y) ** 2
     return ScoreRecord(int(episode.left_at.timestamp()), len(times), habit_sum, base_sum, served)
 
@@ -186,7 +143,7 @@ def replay_scores(
     *,
     served: Mapping[int, bytes] | None = None,
     step_min: int = DEFAULT_STEP_MIN,
-    tz: tzinfo | None = None,
+    tz: tzinfo,
 ) -> list[ScoreRecord]:
     """Score every routine (kind ``e``) episode of ``store``, oldest first.
 

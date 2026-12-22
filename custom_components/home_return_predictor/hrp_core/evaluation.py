@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from .alarms import alarm_runs
 from .base import AbsenceEpisode, ModelConfig
 from .episodes import build_episodes, minutes_between
 
@@ -115,14 +116,16 @@ def replay(
             outcomes.append(minutes_between(t, ep.returned_at) <= horizon_min)
             t += step
         preds = {
-            name: tuple(_checked(name, fn(history, ep.left_at, now), now) for now in times)
+            name: tuple(
+                checked_probability(name, fn(history, ep.left_at, now), now) for now in times
+            )
             for name, fn in predictors.items()
         }
         results.append(EpisodeResult(ep, scored, tuple(times), tuple(outcomes), preds))
     return results
 
 
-def _checked(name: str, value: Any, now: datetime) -> float:
+def checked_probability(name: str, value: Any, now: datetime) -> float:
     """``value`` as a probability; ValueError unless it is a finite float in [0, 1]."""
     try:
         p = float(value)
@@ -191,12 +194,10 @@ def _alarms(
 ) -> tuple[bool, int, float | None]:
     """(caught, false alarm runs, lead minutes) of one absence.
 
-    Delegates to ``scoring.alarm_runs``, the single alarm rule (runs with the default
+    Delegates to ``alarms.alarm_runs``, the single alarm rule (runs with the default
     off-hysteresis; a run holding an entry whose outcome is positive catches the
     return, one without is a false alarm).
     """
-    from .scoring import alarm_runs  # deferred: scoring imports this module
-
     res = alarm_runs(
         probs,
         [int(y) for y in result.outcomes],

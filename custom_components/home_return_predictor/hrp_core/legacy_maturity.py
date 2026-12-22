@@ -1,4 +1,7 @@
-"""Prediction log, Brier skill vs a duration-only baseline and the maturity score."""
+"""v0.4 prediction log and maturity (kept until Task 9 wires PersonModel).
+
+TODO(Task 9): remove with BayesModel; the v1 maturity is ``maturity.py``.
+"""
 
 from __future__ import annotations
 

@@ -43,7 +43,7 @@ from .fusion import (
     min_travel_minutes,
     position_eta_minutes,
 )
-from .maturity import (
+from .legacy_maturity import (  # TODO(Task 9): remove with BayesModel
     LogEntry,
     PredictionLog,
     compact_entry,

@@ -6,15 +6,18 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from hrp_core import alarms
 from hrp_core.episodes import EpisodeStore
-from hrp_core.evaluation import DurationOnly
+from hrp_core.evaluation import DurationOnly, checked_probability
 from hrp_core.scoring import (
+    AlarmResult,
     alarm_runs,
     decode_served,
     encode_served,
     landmarks,
     replay_scores,
     score_episode,
+    to_absence,
 )
 from hrp_core.types import Episode
 
@@ -103,38 +106,36 @@ def test_trip_and_excluded_yield_no_record() -> None:
     store = _store()
     store.add(_ep(40, 60, "x"))
     store.add(_ep(41, 60 * 40, "t"))
-    records = replay_scores(store, _habit, HORIZON)
+    records = replay_scores(store, _habit, HORIZON, tz=UTC)
     assert len(records) == len(store.routine()) == 13
 
 
 def test_score_episode_matches_hand_computation() -> None:
     hist = [_ep(0, 120)]
     ep = _ep(1, 45)  # landmarks at 10, 20, 30, 40 min; all within 90 min of return
-    rec = score_episode(hist, ep, lambda h, left, now: 0.5, None, HORIZON)
+    rec = score_episode(hist, ep, lambda h, left, now: 0.5, None, HORIZON, tz=UTC)
     assert rec.n == 4 and rec.habit_brier == pytest.approx(4 * 0.25) and rec.served is None
     base = DurationOnly(horizon_min=HORIZON)
-    from hrp_core.scoring import to_absence
-
-    h = (to_absence(hist[0]),)
+    h = (to_absence(hist[0], UTC),)
     expect = sum(
         (base(h, ep.left_at, ep.left_at + timedelta(minutes=m)) - 1) ** 2 for m in (10, 20, 30, 40)
     )
     assert rec.base_brier == pytest.approx(expect)
     with_served = score_episode(
-        hist, ep, lambda h, left, now: 0.5, encode_served([0.5] * 4), HORIZON
+        hist, ep, lambda h, left, now: 0.5, encode_served([0.5] * 4), HORIZON, tz=UTC
     )
     assert with_served.served == bytes([100] * 4)
 
 
 def test_replay_is_deterministic_and_equals_incremental() -> None:
     store = _store()
-    first = replay_scores(store, _habit, HORIZON)
-    assert first == replay_scores(store, _habit, HORIZON)
+    first = replay_scores(store, _habit, HORIZON, tz=UTC)
+    assert first == replay_scores(store, _habit, HORIZON, tz=UTC)
     incremental: list = []
     growing = EpisodeStore()
     for ep in store.routine():
         growing.add(ep)
-        incremental.append(replay_scores(growing, _habit, HORIZON)[-1])
+        incremental.append(replay_scores(growing, _habit, HORIZON, tz=UTC)[-1])
     assert incremental == first
     # history is the routine episodes that ended before the departure, as a tuple
     seen: list = []
@@ -145,5 +146,60 @@ def test_replay_is_deterministic_and_equals_incremental() -> None:
         seen.append(len(history))
         return 0.5
 
-    replay_scores(store, spy, HORIZON)
+    replay_scores(store, spy, HORIZON, tz=UTC)
     assert seen and max(seen) == len(store.routine()) - 1
+
+
+def test_alarms_is_a_leaf_module_re_exported_by_scoring() -> None:
+    assert alarm_runs is alarms.alarm_runs and AlarmResult is alarms.AlarmResult
+    assert checked_probability("p", 0.25, T0) == 0.25
+    with pytest.raises(ValueError):
+        checked_probability("p", 1.5, T0)
+
+
+def test_alarm_runs_length_mismatch_raises() -> None:
+    with pytest.raises(ValueError, match="differ in length"):
+        alarm_runs([0.5, 0.5], [0], 0.6)
+    with pytest.raises(ValueError, match="differ in length"):
+        alarm_runs([0.5, 0.5], [0, 1], 0.6, minutes_to_return=[10.0])
+
+
+def test_served_length_mismatch_raises() -> None:
+    ep = _ep(1, 45)  # 4 landmarks
+    with pytest.raises(ValueError, match="landmarks"):
+        score_episode([], ep, lambda h, left, now: 0.5, encode_served([0.5] * 3), HORIZON, tz=UTC)
+
+
+def test_history_must_end_before_the_departure() -> None:
+    ep = _ep(1, 45)
+    overlapping = Episode(
+        ep.left_at - timedelta(minutes=30), ep.left_at + timedelta(minutes=5), "e", "w", "l"
+    )
+    with pytest.raises(ValueError, match="history"):
+        score_episode([overlapping], ep, lambda h, left, now: 0.5, None, HORIZON, tz=UTC)
+
+
+def test_tz_is_required() -> None:
+    ep = _ep(1, 45)
+    with pytest.raises(TypeError):
+        score_episode([], ep, lambda h, left, now: 0.5, None, HORIZON)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        replay_scores(_store(), _habit, HORIZON)  # type: ignore[call-arg]
+
+
+def test_replay_scores_attaches_served_bytes_by_index() -> None:
+    store = _store()
+    routine = store.routine()
+    target = routine[3]
+    n = len(landmarks(target.left_at, target.returned_at))
+    data = encode_served([0.7] * n)
+    records = replay_scores(
+        store, _habit, HORIZON, served={int(target.left_at.timestamp()): data}, tz=UTC
+    )
+    by_index = {r.index: r for r in records}
+    assert by_index[int(target.left_at.timestamp())].served == data
+    assert sum(r.served is not None for r in records) == 1
+    plain = replay_scores(store, _habit, HORIZON, tz=UTC)
+    assert [(r.habit_brier, r.base_brier) for r in records] == [
+        (r.habit_brier, r.base_brier) for r in plain
+    ]

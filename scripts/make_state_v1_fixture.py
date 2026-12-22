@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components" / "home_return_predictor"))
 
 from hrp_core import KernelBayesReturnModel, ModelConfig, PresenceTransition  # noqa: E402
-from hrp_core.maturity import MAX_RESOLVED  # noqa: E402
+from hrp_core.legacy_maturity import MAX_RESOLVED  # noqa: E402
 from hrp_core.synthetic import (  # noqa: E402
     DEFAULT_START,
     DEFAULT_TZ,

@@ -84,7 +84,7 @@ from .hrp_core.base import (
     ReturnModel,
 )
 from .hrp_core.episodes import EpisodeStore
-from .hrp_core.maturity import decode_entries
+from .hrp_core.legacy_maturity import decode_entries
 from .hrp_core.migrate import (
     LEGACY_KEY,
     from_epoch,
