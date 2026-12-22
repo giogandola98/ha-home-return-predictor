@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 from hrp_core.base import AbsenceEpisode
 from hrp_core.clock import EvidenceClock, observed_days
 
-UTC = UTC
 ROME = ZoneInfo("Europe/Rome")
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import bisect
 import random
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 
 from .base import ModelInput, PositionFix, Prediction, PresenceTransition, ReturnModel
@@ -565,3 +565,209 @@ def replay_online(
         model.resolve(ab.returned_at + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)
         if on_absence_end is not None:
             on_absence_end(ab.returned_at)
+
+
+# --- Scenario catalogue --------------------------------------------------------------------
+# Seeded synthetic people for the evaluation harness; every entry is ``seed -> Timeline``.
+
+SCENARIO_DAYS = 120
+_DST_START = date(2026, 2, 23)  # window covers the 2026-03-29 CET -> CEST switch (Europe/Rome)
+
+
+def _day_of(i: int, start: date = DEFAULT_START) -> date:
+    return start + timedelta(days=i)
+
+
+def _drop_window(timeline: Timeline, first_day: int, n_days: int) -> tuple[datetime, datetime]:
+    """UTC bounds of ``n_days`` local days starting at day index ``first_day``."""
+    lo = _local(_day_of(first_day), 0, timeline.tz)
+    hi = _local(_day_of(first_day + n_days), 0, timeline.tz)
+    return lo, hi
+
+
+def _holiday(seed: int, days: float, km: float) -> Timeline:
+    base = fixed_schedule_person(SCENARIO_DAYS, seed)
+    start = _local(_day_of(50), 6 * 60, base.tz)
+    return trip(base, start, seed=seed + 1, days=days, km=km)
+
+
+def _holiday_driving_far(seed: int) -> Timeline:
+    tl = _holiday(seed, 14.5, 1000.0)
+    hol = next(a for a in tl.absences if a.kind == "trip")
+    rng = random.Random(seed + 7)
+    fixes = list(tl.fixes)
+    day = hol.left_at + timedelta(days=1)
+    while day < hol.returned_at - timedelta(days=1):  # daily outing driving around the resort
+        t = day + timedelta(hours=rng.uniform(1, 5))
+        for k in range(rng.randint(8, 16)):
+            fixes.append(
+                PositionFix(
+                    ts=t + timedelta(minutes=3 * k),
+                    distance_m=1_000_000 + rng.uniform(-25_000, 25_000),
+                    accuracy_m=rng.uniform(5, 40),
+                )
+            )
+        day += timedelta(days=1)
+    fixes.sort(key=lambda f: f.ts)
+    tl.fixes, tl._fix_times = fixes, [f.ts for f in fixes]
+    return tl
+
+
+def _two_short_trips(seed: int) -> Timeline:
+    base = fixed_schedule_person(SCENARIO_DAYS, seed)
+    first = trip(base, _local(_day_of(30), 9 * 60, base.tz), seed=seed + 1, days=2.5, km=250.0)
+    return trip(first, _local(_day_of(80), 9 * 60, base.tz), seed=seed + 2, days=3.0, km=400.0)
+
+
+def _silent_window(seed: int, *, keep_truth: bool) -> Timeline:
+    base = fixed_schedule_person(SCENARIO_DAYS, seed)
+    lo, hi = _drop_window(base, 50, 14)
+    if not keep_truth:  # ill at home: really nobody leaves
+        kept = [a for a in base.absences if a.returned_at < lo or a.left_at >= hi]
+        return _rebuild(base, kept, seed + 1, "android")
+    # tracker outage: the person lives normally, nothing is reported (``absences`` stays
+    # the ground truth, ``transitions``/``fixes`` are what the tracker delivered)
+    base.transitions = [t for t in base.transitions if not lo <= t.ts < hi]
+    base.fixes = [f for f in base.fixes if not lo <= f.ts < hi]
+    base.zone_events = [e for e in base.zone_events if not lo <= e.ts < hi]
+    base.homeward = [h for h in base.homeward if not lo <= h < hi]
+    base._fix_times = [f.ts for f in base.fixes]
+    return base
+
+
+def _shifted(seed: int, *, leave_h: float, return_h: float) -> Timeline:
+    """Office worker whose work-day departure/return move by the given hours after day 60."""
+    base = fixed_schedule_person(SCENARIO_DAYS, seed)
+    cut = _local(_day_of(60), 0, base.tz)
+    out: list[Absence] = []
+    for a in base.absences:
+        if a.kind == "work" and a.left_at >= cut:
+            left = a.left_at + timedelta(hours=leave_h)
+            back = a.returned_at + timedelta(hours=return_h)
+            drive_by = a.drive_by_at if a.drive_by_at and left < a.drive_by_at < back else None
+            a = replace(a, left_at=left, returned_at=back, drive_by_at=drive_by)
+        out.append(a)
+    return _rebuild(base, out, seed + 1, "android")
+
+
+def _irregular(seed: int) -> Timeline:
+    rng = random.Random(seed)
+    out: list[Absence] = []
+    for i in range(SCENARIO_DAYS):
+        day = _day_of(i)
+        for _ in range(rng.choice((0, 1, 1, 2, 3))):
+            begin = rng.uniform(6 * 60, 22 * 60)
+            minutes = rng.uniform(240, 600) if rng.random() < 0.15 else rng.uniform(20, 240)
+            out.append(
+                Absence(
+                    _local(day, begin, DEFAULT_TZ),
+                    _local(day, begin + minutes, DEFAULT_TZ),
+                    "errand",
+                    rng.uniform(2, 30),
+                )
+            )
+    return _build("irregular", DEFAULT_TZ, out, rng)
+
+
+def _sparse(seed: int) -> Timeline:
+    rng = random.Random(seed)
+    out: list[Absence] = []
+    for week in range(SCENARIO_DAYS // 7):
+        for d in rng.sample(range(7), 2):  # two outings a week
+            day = _day_of(week * 7 + d)
+            begin = rng.uniform(9 * 60, 19 * 60)
+            out.append(
+                Absence(
+                    _local(day, begin, DEFAULT_TZ),
+                    _local(day, begin + rng.uniform(60, 240), DEFAULT_TZ),
+                    "errand",
+                    rng.uniform(3, 15),
+                )
+            )
+    return _build("sparse", DEFAULT_TZ, out, rng)
+
+
+def _retiree(seed: int) -> Timeline:
+    rng = random.Random(seed)
+    out: list[Absence] = []
+    for i in range(SCENARIO_DAYS):
+        day = _day_of(i)
+        if rng.random() < 0.85:
+            out += _outings(rng, day, DEFAULT_TZ, [(9 * 60, 11 * 60)], (20, 75))
+        if rng.random() < 0.3:
+            out += _outings(rng, day, DEFAULT_TZ, [(16 * 60, 17 * 60 + 30)], (20, 60))
+        _maybe_bounce(rng, day, DEFAULT_TZ, out)
+    return _build("retiree", DEFAULT_TZ, out, rng)
+
+
+def _evening_worker(
+    seed: int, *, days: int, start: date, extra: list[Absence] | None = None
+) -> Timeline:
+    """Leaves ~20:30 Mon-Sat, back ~02:00 the next day (every absence spans midnight)."""
+    rng = random.Random(seed)
+    out: list[Absence] = list(extra or [])
+    for i in range(days):
+        day = _day_of(i, start)
+        if day.weekday() < 6:
+            out.append(
+                Absence(
+                    _local(day, 20 * 60 + 30 + rng.gauss(0, 10), DEFAULT_TZ),
+                    _local(day, 26 * 60 + rng.gauss(0, 20), DEFAULT_TZ),
+                    "evening",
+                    rng.uniform(8, 14),
+                )
+            )
+    return _build("evening", DEFAULT_TZ, out, rng)
+
+
+def _dst_change(seed: int) -> Timeline:
+    # the night out of Sat 28 -> Sun 29 March spans the switch (02:00 -> 03:00 local)
+    night_out = Absence(
+        _local(date(2026, 3, 28), 22 * 60, DEFAULT_TZ),
+        _local(date(2026, 3, 29), 5 * 60, DEFAULT_TZ),
+        "errand",
+        6.0,
+    )
+    base = fixed_schedule_person(100, seed, start=_DST_START)
+    return _rebuild(base, [*base.absences, night_out], seed + 1, "android")
+
+
+def _couple_pair(seed: int) -> tuple[Timeline, Timeline]:
+    return couple(SCENARIO_DAYS, seed, together_share=COUPLE_TOGETHER_SHARE)
+
+
+COUPLE_TOGETHER_SHARE = 0.9
+
+
+def couple_scenario_pair(seed: int) -> tuple[Timeline, Timeline]:
+    """Both partners of the "couple" scenario (the scenario itself is the first person)."""
+    return _couple_pair(seed)
+
+
+def _no_gps(seed: int) -> Timeline:
+    tl = fixed_schedule_person(SCENARIO_DAYS, seed)
+    tl.fixes, tl._fix_times, tl.zone_events, tl.homeward = [], [], [], []
+    return tl
+
+
+SCENARIOS: dict[str, Callable[[int], Timeline]] = {
+    "office": lambda seed: fixed_schedule_person(SCENARIO_DAYS, seed),
+    "rotating_shift": lambda seed: rotating_shift_person(SCENARIO_DAYS, seed),
+    "irregular": _irregular,
+    "sparse": _sparse,
+    "retiree": _retiree,
+    "couple": lambda seed: _couple_pair(seed)[0],
+    "holiday_14d": lambda seed: _holiday(seed, 14.5, 450.0),
+    "two_short_trips": _two_short_trips,
+    "ill_at_home_14d": lambda seed: _silent_window(seed, keep_truth=False),
+    "tracker_outage_14d": lambda seed: _silent_window(seed, keep_truth=True),
+    "departure_shift": lambda seed: _shifted(seed, leave_h=3.0, return_h=3.0),
+    "return_shift": lambda seed: _shifted(seed, leave_h=0.0, return_h=2.5),
+    "no_gps": _no_gps,
+    "ios_sparse_gps": lambda seed: iphone_fixes(fixed_schedule_person(SCENARIO_DAYS, seed), seed),
+    "android_dense_gps": lambda seed: fixed_schedule_person(SCENARIO_DAYS, seed),
+    "daily_drive_by": lambda seed: fixed_schedule_person(SCENARIO_DAYS, seed, drive_by_rate=1.0),
+    "holiday_driving_far": _holiday_driving_far,
+    "dst_change": _dst_change,
+    "across_midnight": lambda seed: _evening_worker(seed, days=SCENARIO_DAYS, start=DEFAULT_START),
+}

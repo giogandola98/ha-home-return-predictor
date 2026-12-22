@@ -3,6 +3,9 @@
 An observed day is a local date (in the given timezone) on which at least one
 non-trip absence episode departs. Days without observations (holidays, outages,
 long trips) therefore do not age the evidence.
+
+Episodes must be timezone-aware (``left_at`` is converted to the given tz). Trips are
+matched against the episodes by value (dataclass equality), not by identity.
 """
 
 from __future__ import annotations
@@ -18,17 +21,13 @@ def _local_date(episode: AbsenceEpisode, tz: tzinfo) -> date:
     return episode.left_at.astimezone(tz).date()
 
 
-def _trip_ids(trips: Iterable[AbsenceEpisode]) -> set[AbsenceEpisode]:
-    return set(trips)
-
-
 def observed_days(
     episodes: Sequence[AbsenceEpisode],
     tz: tzinfo,
     trips: Iterable[AbsenceEpisode] = (),
 ) -> list[date]:
     """Sorted distinct local dates with at least one non-trip departure."""
-    skip = _trip_ids(trips)
+    skip = set(trips)
     return sorted({_local_date(e, tz) for e in episodes if e not in skip})
 
 
