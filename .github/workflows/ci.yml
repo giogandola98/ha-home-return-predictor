@@ -34,3 +34,5 @@ jobs:
         run: pytest tests/integration tests/blueprint -q
       - name: Simulation smoke test
         run: python scripts/simulate.py --days 45 --seed 1
+      - name: Prequential evaluation (baselines)
+        run: python scripts/evaluate.py --scenario all --check baseline

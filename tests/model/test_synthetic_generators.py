@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 from hrp_core.house_metric import empty_periods
 from hrp_core.synthetic import (
@@ -106,3 +106,172 @@ def test_workplace_zone_exit_to_home_time_is_stable() -> None:
     for ab, ex in zip(tl.absences, exits, strict=True):
         assert ab.left_at < ex.ts < ab.returned_at
         assert 18.5 <= _minutes(ex.ts, ab.returned_at) <= 21.5
+
+
+# --- scenario catalogue (Task 3) ---------------------------------------------------------
+
+EXPECTED_SCENARIOS = {
+    "office",
+    "rotating_shift",
+    "irregular",
+    "sparse",
+    "retiree",
+    "couple",
+    "holiday_14d",
+    "two_short_trips",
+    "ill_at_home_14d",
+    "tracker_outage_14d",
+    "departure_shift",
+    "return_shift",
+    "no_gps",
+    "ios_sparse_gps",
+    "android_dense_gps",
+    "daily_drive_by",
+    "holiday_driving_far",
+    "dst_change",
+    "across_midnight",
+}
+
+
+def _long(tl, hours):
+    return [a for a in tl.absences if _minutes(a.left_at, a.returned_at) > hours * 60]
+
+
+def _max_silent_days(tl) -> float:
+    ts = [t.ts for t in tl.transitions]
+    return max((_minutes(a, b) / 1440 for a, b in zip(ts, ts[1:], strict=False)), default=0.0)
+
+
+def test_scenarios_catalogue_is_complete_and_deterministic() -> None:
+    from hrp_core.synthetic import SCENARIOS
+
+    assert set(SCENARIOS) == EXPECTED_SCENARIOS
+    for name, build in SCENARIOS.items():
+        tl = build(5)
+        assert tl.absences and tl.transitions, name
+        again = build(5)
+        assert again.absences == tl.absences and again.transitions == tl.transitions, name
+        assert again.fixes == tl.fixes, name
+        other = build(6)
+        assert other.absences != tl.absences, name
+
+
+def test_holiday_has_exactly_one_absence_over_13_days() -> None:
+    from hrp_core.synthetic import SCENARIOS
+
+    for name in ("holiday_14d", "holiday_driving_far"):
+        tl = SCENARIOS[name](3)
+        assert len(_long(tl, 13 * 24)) == 1, name
+    far = SCENARIOS["holiday_driving_far"](3)
+    hol = _long(far, 13 * 24)[0]
+    mid = far.fixes_between(hol.left_at + timedelta(days=2), hol.returned_at - timedelta(days=2))
+    assert mid and min(f.distance_m for f in mid) > 900_000
+
+
+def test_two_short_trips_and_no_long_absence() -> None:
+    from hrp_core.synthetic import SCENARIOS
+
+    tl = SCENARIOS["two_short_trips"](3)
+    trips = [a for a in tl.absences if a.kind == "trip"]
+    assert len(trips) == 2 and not _long(tl, 6 * 24)
+
+
+def test_couple_scenario_joint_return_share_and_pair_helper() -> None:
+    from hrp_core.synthetic import SCENARIOS, couple_scenario_pair
+
+    a, b = couple_scenario_pair(8)
+    assert SCENARIOS["couple"](8).absences == a.absences
+    share = sum(1 for x in a.absences if x.kind == "together") / len(a.absences)
+    joint = {(x.left_at, x.returned_at) for x in b.absences if x.kind == "together"}
+    assert {(x.left_at, x.returned_at) for x in a.absences if x.kind == "together"} == joint
+    periods = empty_periods(
+        {
+            "a": [(t.ts, t.is_home) for t in a.transitions],
+            "b": [(t.ts, t.is_home) for t in b.transitions],
+        },
+        step_minutes=5,
+    )
+    assert 0.4 <= sum(1 for p in periods if len(p.arrivals) == 2) / len(periods) <= 0.6, share
+
+
+def test_outage_and_ill_have_a_14_day_silent_stretch_at_home() -> None:
+    from hrp_core.synthetic import SCENARIOS
+
+    for name in ("tracker_outage_14d", "ill_at_home_14d"):
+        tl = SCENARIOS[name](2)
+        assert _max_silent_days(tl) >= 14, name
+        assert tl.transitions[-1].is_home, name  # recorded home
+    out = SCENARIOS["tracker_outage_14d"](2)
+    ts = [t.ts for t in out.transitions]
+    gap = max(zip(ts, ts[1:], strict=False), key=lambda p: p[1] - p[0])
+    assert not out.fixes_between(gap[0] + timedelta(seconds=1), gap[1] - timedelta(seconds=1))
+    ill = SCENARIOS["ill_at_home_14d"](2)
+    ts = [t.ts for t in ill.transitions]
+    gap = max(zip(ts, ts[1:], strict=False), key=lambda p: p[1] - p[0])
+    assert not [a for a in ill.absences if gap[0] < a.left_at < gap[1]]
+
+
+def test_gps_scenarios_and_shifts() -> None:
+    from hrp_core.synthetic import SCENARIOS
+
+    assert SCENARIOS["no_gps"](1).fixes == []
+    assert SCENARIOS["ios_sparse_gps"](1).style == "iphone"
+    assert SCENARIOS["android_dense_gps"](1).style == "android"
+    assert len(SCENARIOS["ios_sparse_gps"](1).fixes) < len(SCENARIOS["android_dense_gps"](1).fixes)
+    assert sum(1 for a in SCENARIOS["daily_drive_by"](1).absences if a.drive_by_at) > 40
+
+    def mean_leave(tl, lo, hi):
+        w = [a for a in tl.absences if a.kind == "work"][lo:hi]
+        return sum(
+            (a.left_at.astimezone(tl.tz).hour * 60 + a.left_at.astimezone(tl.tz).minute) for a in w
+        ) / len(w)
+
+    dep = SCENARIOS["departure_shift"](1)
+    assert mean_leave(dep, -20, None) - mean_leave(dep, 0, 20) > 150
+    ret = SCENARIOS["return_shift"](1)
+    assert abs(mean_leave(ret, -20, None) - mean_leave(ret, 0, 20)) < 30
+
+    def mean_return(tl, lo, hi):
+        w = [a for a in tl.absences if a.kind == "work"][lo:hi]
+        return sum(
+            (a.returned_at.astimezone(tl.tz).hour * 60 + a.returned_at.astimezone(tl.tz).minute)
+            for a in w
+        ) / len(w)
+
+    assert abs(mean_return(ret, -20, None) - mean_return(ret, 0, 20) - 150) < 20
+
+
+def test_dst_and_midnight_scenarios() -> None:
+    from hrp_core.synthetic import SCENARIOS
+
+    dst = SCENARIOS["dst_change"](1)
+    # the night out leaves on Sat 2026-03-28 and returns on Sun 2026-03-29, across the
+    # 02:00 -> 03:00 switch (Europe/Rome)
+    night_out = [
+        a
+        for a in dst.absences
+        if a.left_at.astimezone(dst.tz).date() == date(2026, 3, 28)
+        and a.returned_at.astimezone(dst.tz).date() == date(2026, 3, 29)
+    ]
+    assert len(night_out) == 1
+    assert night_out[0].left_at.astimezone(dst.tz).utcoffset() == timedelta(hours=1)
+    assert night_out[0].returned_at.astimezone(dst.tz).utcoffset() == timedelta(hours=2)
+    # and the autumn switch: the night out of Sat 24 -> Sun 25 October (03:00 -> 02:00)
+    autumn = [
+        a
+        for a in dst.absences
+        if a.left_at.astimezone(dst.tz).date() == date(2026, 10, 24)
+        and a.returned_at.astimezone(dst.tz).date() == date(2026, 10, 25)
+    ]
+    assert len(autumn) == 1
+    assert autumn[0].left_at.astimezone(dst.tz).utcoffset() == timedelta(hours=2)
+    assert autumn[0].returned_at.astimezone(dst.tz).utcoffset() == timedelta(hours=1)
+    # local 22:00 -> 05:00 lasts 8 real hours across the 25-hour day
+    assert autumn[0].returned_at - autumn[0].left_at == timedelta(hours=8)
+    mid = SCENARIOS["across_midnight"](1)
+    crossing = [
+        a
+        for a in mid.absences
+        if a.left_at.astimezone(mid.tz).date() != a.returned_at.astimezone(mid.tz).date()
+    ]
+    assert len(crossing) > 60
