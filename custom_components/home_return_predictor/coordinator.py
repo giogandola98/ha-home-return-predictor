@@ -91,6 +91,7 @@ from .hrp_core.base import (
 )
 from .hrp_core.house import (
     CO_ARRIVAL_WINDOW_MINUTES,
+    COLOCATION_MAX_AGE_MINUTES,
     CoArrival,
     co_arrival_from_episodes,
     colocated_pairs,
@@ -372,8 +373,12 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # House co-arrival share (spec §4.8): learnt live, O(persons) per arrival.
         self.co_arrival = CoArrival()
         # A first arrival into the empty house waiting for the 5-min window:
-        # (arrival time, {other person away then: its arrival or None})
-        self._co_pending: tuple[datetime, dict[str, datetime | None]] | None = None
+        # (who, arrival time, {other person away then: its arrival or None})
+        self._co_pending: tuple[str, datetime, dict[str, datetime | None]] | None = None
+        # When each pair was last seen co-located: a first arrival of a pair that was
+        # in the same car is handled by the co-location, it does not teach rho (I4)
+        self._co_together: dict[frozenset[str], datetime] = {}
+        self._colocation_failed = False  # logged once
         # Counted once from the stored absences (a store written before 0.7.0);
         # the live outcomes meanwhile are kept to be added to it.
         self._co_warm_owed = False
@@ -788,31 +793,58 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         return PresenceTransition(ts=ts, is_home=is_home)
 
     # ------------------------------------------------------------------ co-arrival
+    def _colocated(self, tracks: dict[str, Any], now: datetime) -> set[frozenset[str]]:
+        """The co-located pairs now (remembered for the co-arrival rule); a failure of
+        the test is no co-location, logged once at debug level (no coordinates)."""
+        try:
+            pairs = colocated_pairs(tracks, now)
+        except Exception as err:  # noqa: BLE001  # the house must not fail the update
+            if not self._colocation_failed:
+                self._colocation_failed = True
+                _LOGGER.debug("The co-location test failed (%s): none assumed", type(err).__name__)
+            return set()
+        horizon = now - timedelta(minutes=COLOCATION_MAX_AGE_MINUTES)
+        self._co_together = {p: t for p, t in self._co_together.items() if t >= horizon}
+        for pair in pairs:
+            self._co_together[pair] = now
+        return pairs
+
     @callback
     def _co_arrived(self, person_id: str, ts: datetime) -> None:
         """A person came home (before ``is_home`` is updated): O(persons).
 
         A first arrival into the empty house waits ``CO_ARRIVAL_WINDOW_MINUTES`` for
-        the others who were away; one of them arriving within it makes it joint.
+        the others who were away; one of them arriving within it makes it joint. The
+        first person coming home again within it (a presence flap) changes nothing. A
+        first arrival of a person co-located with another in the last
+        ``COLOCATION_MAX_AGE_MINUTES`` is not an observation.
         """
+        window = timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES)
         pending = self._co_pending
         if pending is not None:
-            first, others = pending
-            if person_id in others and ts - first <= timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES):
-                others[person_id] = ts
-                self._co_resolve()
-                return
+            who, first, others = pending
+            if ts - first <= window:
+                if person_id == who:
+                    return  # a flap of the first arrival: still the same one
+                if person_id in others:
+                    others[person_id] = ts
+                    self._co_resolve()
+                    return
             self._co_resolve()
         others_away = [pid for pid in self.persons if pid != person_id]
-        if others_away and all(self.persons[pid].is_home is False for pid in others_away):
-            self._co_pending = (ts, dict.fromkeys(others_away))
+        if not others_away or any(self.persons[pid].is_home is not False for pid in others_away):
+            return
+        recent = ts - timedelta(minutes=COLOCATION_MAX_AGE_MINUTES)
+        if any(person_id in pair and seen >= recent for pair, seen in self._co_together.items()):
+            return  # arrived in the same car: the co-location's business, not rho's
+        self._co_pending = (person_id, ts, dict.fromkeys(others_away))
 
     @callback
     def _co_resolve(self, now: datetime | None = None) -> None:
         """Count the pending first arrival (all of it, or once its window is over)."""
         if (pending := self._co_pending) is None:
             return
-        first, others = pending
+        _who, first, others = pending
         window = timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES)
         if now is not None and now - first <= window and None in others.values():
             return  # still waiting
@@ -1012,7 +1044,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 translation_placeholders={"person": person_id, "error": str(err)},
             ) from err
         self._schedule_save()
-        together = colocated_pairs(
+        together = self._colocated(
             {
                 pid: self.persons[pid].fixes
                 for pid, r in results.items()

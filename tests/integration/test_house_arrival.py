@@ -417,3 +417,107 @@ async def test_a_live_co_arrival_during_the_warm_up_is_kept(
     co = coordinator.co_arrival
     assert (co.joint, co.total) == (4, 11)
     assert not coordinator._co_warm_owed
+
+
+# ------------------------------------------------------------------ fix round 1
+async def _plain_setup(hass: HomeAssistant, persons: list[str]) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Home Return Predictor",
+        unique_id=DOMAIN,
+        data={CONF_PERSONS: persons, CONF_HOME_ZONE: "zone.home"},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await entry.runtime_data.async_wait_rescore()
+    return entry
+
+
+async def test_a_presence_flap_of_the_first_arrival_is_one_observation(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """I2: Alice comes home, flaps out and in again, Bob arrives: one joint arrival,
+    the same count the warm-up gets from the stored absences."""
+    from custom_components.home_return_predictor.coordinator import _warm_co_arrival
+
+    entry = await _plain_setup(hass, [ALICE, BOB])
+    coordinator = entry.runtime_data
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (0, 0)
+    await _leave(hass, ALICE, "Alice")
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=2))
+    for state in ("home", "not_home", "home"):  # the flap at the zone edge
+        attrs = person_attrs("Alice") if state == "home" else _drive_attrs("Alice", 150)
+        hass.states.async_set(ALICE, state, attrs)
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(minutes=1))
+    hass.states.async_set(BOB, "home", person_attrs("Bob"))
+    await hass.async_block_till_done()
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (1, 1)
+    freezer.tick(timedelta(minutes=30))  # both stays confirmed: the absences close
+    await coordinator.async_refresh()
+    await coordinator._async_snapshot_dirty()
+    columns = {pid: rt.snapshot["episodes"] for pid, rt in coordinator.persons.items()}
+    warm = _warm_co_arrival(columns, dt_util.utcnow())
+    assert (warm.joint, warm.total) == (1, 1)
+
+
+async def test_arrivals_in_the_same_car_do_not_teach_rho(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """I4: a pair co-located in the 10 min before the first arrival is not an
+    observation (the car is handled by the co-location, not by rho)."""
+    entry = await _plain_setup(hass, [ALICE, BOB])
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=3))
+    for minute in range(6):
+        north = 5_000 - 833 * minute
+        hass.states.async_set(ALICE, "not_home", _drive_attrs("Alice", north))
+        freezer.tick(timedelta(seconds=40))
+        hass.states.async_set(BOB, "not_home", _drive_attrs("Bob", north - 555 + 80, 30))
+        freezer.tick(timedelta(seconds=20))
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+    assert coordinator.data.house.together == [[ALICE, BOB]]
+    freezer.tick(timedelta(minutes=2))
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    hass.states.async_set(BOB, "home", person_attrs("Bob"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=10))
+    await coordinator.async_refresh()
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (0, 0)
+
+
+async def test_co_arrival_attribute_needs_two_persons(
+    hass: HomeAssistant, setup_home: None
+) -> None:
+    entry = await _plain_setup(hass, [ALICE])
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    attrs = hass.states.get("sensor.house_return_probability").attributes
+    assert "co_arrival" not in attrs and attrs["together"] == []
+
+
+async def test_a_failing_colocation_test_does_not_fail_the_update(
+    hass: HomeAssistant, setup_home: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from custom_components.home_return_predictor import coordinator as module
+
+    entry = await _plain_setup(hass, [ALICE, BOB])
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    await _leave(hass, BOB, "Bob")
+    caplog.set_level(logging.DEBUG, logger=module.__name__)
+    with patch.object(module, "colocated_pairs", side_effect=ValueError("boom")):
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert coordinator.data.house.together == []
+    logged = [r for r in caplog.records if "co-location" in r.getMessage()]
+    assert len(logged) == 1 and logged[0].levelno == logging.DEBUG
+    assert str(HOME_LAT) not in logged[0].getMessage()
