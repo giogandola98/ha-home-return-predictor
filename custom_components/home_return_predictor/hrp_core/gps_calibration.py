@@ -196,7 +196,10 @@ CELL_DEFAULT_LR: dict[str, float] = {
 }
 BUFFER_SIZE = 200  # last observations kept per cell
 INTERCEPT_BOUND = math.log(50.0)  # |b| <= ln 50
-PRIOR_VARIANCE = 1.0  # b ~ N(b0, PRIOR_VARIANCE), spec §4.6
+# b ~ N(b0, PRIOR_VARIANCE). Ruling (Task 14): 0.3, not the spec's literal N(b0, 1), which
+# contradicts its own "one observation moves b by at most ~0.25" and A10 (<= 0.3). One
+# observation moves b by < PRIOR_VARIANCE (worst case ~0.299, margin ~0.001: keep <= 0.3).
+PRIOR_VARIANCE = 0.3
 _OFFSET_BOUND = math.log((1.0 - PRIOR_CLAMP) / PRIOR_CLAMP)  # habit clamp 0.02..0.98
 _Z_DECIMALS = 4
 _NEWTON_STEPS = 50

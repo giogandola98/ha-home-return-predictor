@@ -13,6 +13,7 @@ from hrp_core.gps_calibration import (
     CELL_DEFAULT_LR,
     CELLS,
     INTERCEPT_BOUND,
+    PRIOR_VARIANCE,
     CellCalibration,
     calibrations_from_dict,
     calibrations_to_dict,
@@ -129,7 +130,7 @@ def test_intercept_is_the_map_estimate() -> None:
         cal.observe(z, o)
     b = cal.intercept()
     sig = lambda x: 1.0 / (1.0 + math.exp(-x))  # noqa: E731
-    grad = -(b - b0) + sum((1.0 if o else 0.0) - sig(z + b) for z, o in data)
+    grad = -(b - b0) / PRIOR_VARIANCE + sum((1.0 if o else 0.0) - sig(z + b) for z, o in data)
     assert grad == pytest.approx(0.0, abs=1e-8)
 
 
@@ -251,18 +252,15 @@ def test_one_corrupt_cell_keeps_the_others() -> None:
     assert back["approach_near"].to_dict() == {"z": [], "o": []}
 
 
-# ----------------------------------------------------------- A10 (spec conflict)
-@pytest.mark.xfail(
-    strict=True,
-    reason="spec §4.6 prior N(b0, 1) lets one negative move approach_near by ~0.54 at "
-    "prior 0.2 (A10 asks <= 0.3); needs a ruling on the prior variance",
-)
-def test_a10_one_negative_moves_any_cell_at_most_0_3() -> None:
+# ------------------------------------------------------------------------ A10
+@pytest.mark.parametrize("outcome", [False, True])
+def test_a10_one_observation_moves_any_cell_at_most_0_3(outcome: bool) -> None:
+    """Worst case over every cell and prior (PRIOR_VARIANCE 0.3 ruling; thin margin)."""
     moves = []
     for cell in CELLS:
-        for p_habit in (0.02, 0.2, 0.5, 0.98):
+        for p_habit in (0.02, 0.2, 0.5, 0.8, 0.98):
             cal = CellCalibration(_b0(cell))
             before = cal.intercept()
-            cal.observe(habit_offset(p_habit), False)
+            cal.observe(habit_offset(p_habit), outcome)
             moves.append(abs(cal.intercept() - before))
     assert max(moves) <= 0.3
