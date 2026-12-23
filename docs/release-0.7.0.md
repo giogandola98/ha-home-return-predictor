@@ -21,7 +21,10 @@ sub-classes are gone: the speed already enters through the GPS ETA. Each cell le
 one number, the intercept `b` of a logistic model that takes the habit probability as
 its offset: `P(home within the horizon) = σ(logit(habits at the horizon) + b)`. The
 start value of `b` is the log of the old default likelihood ratio, and one observation
-moves it by at most 0.3, so a single drive past home cannot flip a cell.
+moves a moving or approach cell by at most 0.3, so a single drive past home cannot flip
+it. The two `silent` cells (no position change to read) start from a guess and learn
+faster: one observation moves them by up to about 1, so a phone that is silent at work
+every day corrects their default within a few days.
 
 What you may notice:
 

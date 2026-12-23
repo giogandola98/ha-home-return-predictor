@@ -253,6 +253,19 @@ INTERCEPT_BOUND = math.log(50.0)  # |b| <= ln 50
 # contradicts its own "one observation moves b by at most ~0.25" and A10 (<= 0.3). One
 # observation moves b by < PRIOR_VARIANCE (worst case ~0.299, margin ~0.001: keep <= 0.3).
 PRIOR_VARIANCE = 0.3
+# Ruling C1 (Phase 4): A10 binds the moving and approach cells only. The silent cells
+# carry no kinematic evidence and their default is a guess, so they keep the spec's
+# N(b0, 1): one observation moves them by up to ~1 (real data: they need it).
+SILENT_CELLS: tuple[str, ...] = ("silent_near", "silent_far")
+SILENT_PRIOR_VARIANCE = 1.0
+A10_CELLS: tuple[str, ...] = tuple(c for c in CELLS if c not in SILENT_CELLS)
+
+
+def prior_variance(cell: str) -> float:
+    """The prior variance of ``b`` for ``cell`` (``CellCalibration``)."""
+    return SILENT_PRIOR_VARIANCE if cell in SILENT_CELLS else PRIOR_VARIANCE
+
+
 _OFFSET_BOUND = math.log((1.0 - PRIOR_CLAMP) / PRIOR_CLAMP)  # habit clamp 0.02..0.98
 _Z_DECIMALS = 4
 _NEWTON_STEPS = 50
@@ -301,13 +314,15 @@ def _finite_number(x: Any) -> bool:
 class CellCalibration:
     """Offset-logistic intercept of one cell: ``P(return <= H) = sigmoid(logit p_habit + b)``.
 
-    ``b`` is the MAP estimate under ``b ~ N(b0, PRIOR_VARIANCE)`` on the last BUFFER_SIZE
+    ``b`` is the MAP estimate under ``b ~ N(b0, variance)`` (``prior_variance`` of the
+    cell: PRIOR_VARIANCE, the silent cells SILENT_PRIOR_VARIANCE) on the last BUFFER_SIZE
     observations ``(logit p_habit, outcome)``, bounded to ``|b| <= ln 50``. The log
     posterior is strictly concave, so the bounded optimum is the clamped unconstrained one.
     """
 
-    def __init__(self, b0: float) -> None:
+    def __init__(self, b0: float, variance: float = PRIOR_VARIANCE) -> None:
         self.b0 = _clamp(float(b0), INTERCEPT_BOUND) if _finite_number(b0) else 0.0
+        self.variance = float(variance)
         self._z: deque[float] = deque(maxlen=BUFFER_SIZE)
         self._o: deque[bool] = deque(maxlen=BUFFER_SIZE)
         self._b: float | None = None
@@ -336,8 +351,8 @@ class CellCalibration:
             return b
         data = list(zip(self._z, self._o, strict=True))
         for _ in range(_NEWTON_STEPS):
-            grad = -(b - self.b0) / PRIOR_VARIANCE
-            hess = 1.0 / PRIOR_VARIANCE
+            grad = -(b - self.b0) / self.variance
+            hess = 1.0 / self.variance
             for z, o in data:
                 s = sigmoid(z + b)
                 grad += (1.0 if o else 0.0) - s
@@ -359,12 +374,12 @@ class CellCalibration:
         return {"z": list(self._z), "o": [1 if o else 0 for o in self._o]}
 
     @classmethod
-    def from_dict(cls, data: Any, b0: float) -> CellCalibration:
+    def from_dict(cls, data: Any, b0: float, variance: float = PRIOR_VARIANCE) -> CellCalibration:
         """Restore :meth:`to_dict` output; anything malformed gives the defaults (no data).
 
         A buffer longer than BUFFER_SIZE keeps its last BUFFER_SIZE observations.
         """
-        cal = cls(b0)
+        cal = cls(b0, variance)
         if not isinstance(data, dict):
             return cal
         zs, os_ = data.get("z"), data.get("o")
@@ -381,7 +396,10 @@ class CellCalibration:
 
 def default_calibrations() -> dict[str, CellCalibration]:
     """One calibration per cell at ``b0 = ln(CELL_DEFAULT_LR)``."""
-    return {cell: CellCalibration(math.log(CELL_DEFAULT_LR[cell])) for cell in CELLS}
+    return {
+        cell: CellCalibration(math.log(CELL_DEFAULT_LR[cell]), prior_variance(cell))
+        for cell in CELLS
+    }
 
 
 def calibrations_to_dict(cals: Mapping[str, CellCalibration]) -> dict[str, Any]:
@@ -393,7 +411,9 @@ def calibrations_from_dict(data: Any) -> dict[str, CellCalibration]:
     """Restore the ``gps.cells`` block; a missing or corrupt cell starts from its default."""
     block = data if isinstance(data, dict) else {}
     return {
-        cell: CellCalibration.from_dict(block.get(cell), math.log(CELL_DEFAULT_LR[cell]))
+        cell: CellCalibration.from_dict(
+            block.get(cell), math.log(CELL_DEFAULT_LR[cell]), prior_variance(cell)
+        )
         for cell in CELLS
     }
 

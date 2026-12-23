@@ -9,11 +9,14 @@ import pytest
 
 from hrp_core.evidence import CLASS_NAMES, NEAR_DISTANCE_M
 from hrp_core.gps_calibration import (
+    A10_CELLS,
     BUFFER_SIZE,
     CELL_DEFAULT_LR,
     CELLS,
     INTERCEPT_BOUND,
     PRIOR_VARIANCE,
+    SILENT_CELLS,
+    SILENT_PRIOR_VARIANCE,
     CellCalibration,
     calibrations_from_dict,
     calibrations_to_dict,
@@ -269,14 +272,50 @@ def test_one_corrupt_cell_keeps_the_others() -> None:
 # ------------------------------------------------------------------------ A10
 @pytest.mark.parametrize("outcome", [False, True])
 def test_a10_one_observation_moves_any_cell_at_most_0_3(outcome: bool) -> None:
-    """Worst case over every cell and prior (PRIOR_VARIANCE 0.3 ruling; thin margin)."""
+    """Worst case over every cell A10 binds (moving and approach cells, PRIOR_VARIANCE
+    0.3 ruling; thin margin) and every prior."""
     # Empty buffer here. With a full buffer (200) one observation also evicts the oldest,
     # which can double the move; the part 2 A10 scenario runs with a non-full buffer.
     moves = []
-    for cell in CELLS:
+    assert set(A10_CELLS) == set(CELLS) - set(SILENT_CELLS) and len(A10_CELLS) == 6
+    for cell in A10_CELLS:
         for p_habit in (0.02, 0.2, 0.5, 0.8, 0.98):
-            cal = CellCalibration(_b0(cell))
+            cal = default_calibrations()[cell]
             before = cal.intercept()
             cal.observe(habit_offset(p_habit), outcome)
             moves.append(abs(cal.intercept() - before))
     assert max(moves) <= 0.3
+
+
+# ------------------------------------------------------------------ C1 (silent cells)
+@pytest.mark.parametrize("outcome", [False, True])
+def test_one_silent_observation_moves_b_at_most_1(outcome: bool) -> None:
+    """C1 ruling: the silent cells keep the spec's N(b0, 1) prior; one observation moves
+    them by at most 1.0, and more than A10 allows the moving cells."""
+    assert SILENT_CELLS == ("silent_near", "silent_far") and SILENT_PRIOR_VARIANCE == 1.0
+    moves = []
+    for cell in SILENT_CELLS:
+        for p_habit in (0.02, 0.2, 0.5, 0.8, 0.98):
+            cal = default_calibrations()[cell]
+            before = cal.intercept()
+            cal.observe(habit_offset(p_habit), outcome)
+            moves.append(abs(cal.intercept() - before))
+    assert 0.3 < max(moves) <= 1.0
+
+
+@pytest.mark.parametrize("cell", ["silent_near", "silent_far"])
+@pytest.mark.parametrize("outcome", [False, True])
+def test_five_consistent_silent_outcomes_move_b_their_way(cell: str, outcome: bool) -> None:
+    cal = default_calibrations()[cell]
+    b = [cal.intercept()]
+    for _ in range(5):
+        cal.observe(habit_offset(0.2), outcome)
+        b.append(cal.intercept())
+    steps = [after - before for before, after in zip(b, b[1:], strict=False)]
+    assert all(step > 0 for step in steps) if outcome else all(step < 0 for step in steps)
+    narrow = CellCalibration(_b0(cell), PRIOR_VARIANCE)  # a moving cell's prior
+    for _ in range(5):
+        narrow.observe(habit_offset(0.2), outcome)
+    assert abs(b[-1] - b[0]) > 1.5 * abs(narrow.intercept() - _b0(cell))  # faster
+    restored = calibrations_from_dict(calibrations_to_dict({cell: cal}))[cell]
+    assert restored.intercept() == pytest.approx(cal.intercept())  # the variance survives

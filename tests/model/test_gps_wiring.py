@@ -13,6 +13,7 @@ from hrp_core import ModelInput, PersonModel, PositionFix, PresenceTransition
 from hrp_core.evaluation import replay_full
 from hrp_core.evidence import P_MAX, P_MIN
 from hrp_core.gps_calibration import (
+    A10_CELLS,
     CELL_DEFAULT_LR,
     CELLS,
     GpsCalibration,
@@ -117,7 +118,8 @@ def test_a_return_inside_the_horizon_is_a_positive() -> None:
 
 @pytest.mark.parametrize("cell", CELLS)
 def test_a10_one_did_not_return_through_the_model(cell: str) -> None:
-    """A10: one "did not return" on any cell moves its intercept by <= 0.3."""
+    """A10: one "did not return" moves the intercept of a cell A10 binds by <= 0.3; a
+    silent cell (ruling C1, N(b0, 1)) by <= 1.0."""
     model = PersonModel(CONFIG)
     model.observe_transition(PresenceTransition(local(DAY, LEFT), False))
     before = model.gps.cells[cell].intercept()
@@ -125,7 +127,8 @@ def test_a10_one_did_not_return_through_the_model(cell: str) -> None:
     assert model.observe_gps(inp, model.predict(inp))
     _come_home(model)  # at 17:45: the 11:00 observation did not return within 90 min
     assert len(model.gps.cells[cell]) == 1
-    assert 0.0 < before - model.gps.cells[cell].intercept() <= 0.3
+    limit = 0.3 if cell in A10_CELLS else 1.0
+    assert 0.0 < before - model.gps.cells[cell].intercept() <= limit
 
 
 # ---------------------------------------------------------------- persistence

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -21,6 +22,7 @@ from hrp_core.evidence import (
     position_eta_minutes,
 )
 from hrp_core.gps_calibration import (
+    A10_CELLS,
     CELL_DEFAULT_LR,
     CELLS,
     GpsCalibration,
@@ -253,10 +255,13 @@ def test_near_home_raises_the_probability() -> None:
 
 
 def test_one_negative_does_not_collapse_lr() -> None:
+    """A10 cells: within exp(-0.3) of the default; the silent cells (N(b0, 1), ruling
+    C1) within exp(-1)."""
     for cell in CELLS:
         gps = GpsCalibration()
         gps.cells[cell].observe(habit_offset(0.98), False)
-        assert gps.likelihood_ratio(cell) >= 0.6 * CELL_DEFAULT_LR[cell], cell
+        floor = 0.6 if cell in A10_CELLS else math.exp(-1.0)
+        assert gps.likelihood_ratio(cell) >= floor * CELL_DEFAULT_LR[cell], cell
 
 
 def test_calibration_still_learns() -> None:
