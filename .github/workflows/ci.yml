@@ -34,7 +34,5 @@ jobs:
         run: pytest tests/integration tests/blueprint -q
       - name: Simulation smoke test
         run: python scripts/simulate.py --days 45 --seed 1
-      - name: Prequential evaluation (baselines)
-        run: python scripts/evaluate.py --scenario all --check baseline
-      - name: Acceptance thresholds (spec §5.4 A1, A2, A3, A5; seeds 1-3)
-        run: python scripts/evaluate.py --scenario all --check thresholds
+      - name: Prequential evaluation (baselines; spec §5.4 A1, A2, A3, A5; seeds 1-3)
+        run: python scripts/evaluate.py --scenario all --check baseline thresholds

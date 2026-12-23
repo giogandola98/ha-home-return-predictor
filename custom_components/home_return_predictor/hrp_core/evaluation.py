@@ -402,6 +402,73 @@ class Homeward:
         return habit.probability(s, weights, self.horizon_min)
 
 
+class Upgraded(Homeward):
+    """Homeward on a store upgraded at ``cutoff`` from a release without learnt weights.
+
+    Before ``cutoff`` it predicts at equal shares (the old release served something
+    else; those absences are not compared). From ``cutoff`` on it learns as
+    ``PersonModel`` does after the upgrade: the weights start equal, warm up over the
+    last ``warmup`` routine absences stored before ``cutoff`` (0: none, the
+    pre-0.6 behaviour), then learn every later absence as it closes.
+    """
+
+    def __init__(
+        self,
+        cutoff: datetime,
+        *,
+        warmup: int,
+        tz: tzinfo | None,
+        horizon_min: float = DEFAULT_HORIZON_MIN,
+        trip_hours: float = DEFAULT_TRIP_HOURS,
+    ) -> None:
+        super().__init__(tz=tz, horizon_min=horizon_min, trip_hours=trip_hours)
+        self.cutoff, self.warmup = cutoff, warmup
+        self._cache = _HistoryCache(self._build_upgraded)
+
+    def _learn_upgraded(self, episodes: list[StoredEpisode]) -> None:
+        ordered = sorted(episodes, key=lambda e: (e.returned_at, e.left_at))
+        before = [e for e in ordered if e.kind == "e" and e.left_at < self.cutoff]
+        sequence = (before[-self.warmup :] if self.warmup > 0 else []) + [
+            e for e in ordered if e.left_at >= self.cutoff
+        ]
+        keys = [(e.left_at, e.returned_at) for e in sequence]
+        if keys[: len(self._done)] != self._done:  # not an extension: start over
+            self._done, self._ensemble = [], Ensemble.equal(len(EXPERTS))
+        for ep in sequence[len(self._done) :]:
+            if ep.kind == "e":
+                past = [e for e in ordered if e.returned_at <= ep.left_at]
+                losses, n = expert_losses(Habit(past, self.tz), ep, self.horizon_min)
+                if n:
+                    self._ensemble.update(losses, n)
+            self._done.append((ep.left_at, ep.returned_at))
+
+    def _build_upgraded(
+        self, history: Sequence[Episode], after_cutoff: bool
+    ) -> tuple[Habit, tuple[float, ...]]:
+        episodes = to_episodes(history, self.tz, trip_hours=self.trip_hours)
+        if not after_cutoff:
+            return Habit(episodes, self.tz), tuple(Ensemble.equal(len(EXPERTS)).weights)
+        self._learn_upgraded(episodes)
+        return Habit(episodes, self.tz), tuple(self._ensemble.weights)
+
+    def weights(  # type: ignore[override]
+        self, history: Sequence[Episode], after_cutoff: bool = True
+    ) -> tuple[float, ...]:
+        return self._cache.get(history, after_cutoff)[1]
+
+    def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
+        habit, weights = self._cache.get(history, left_at >= self.cutoff)
+        s = Situation(left_at, now, day_type(left_at, self.tz))
+        return habit.probability(s, weights, self.horizon_min)
+
+
+def upgrade_cutoff(episodes: Sequence[Episode]) -> datetime:
+    """The upgrade moment of the catch-up comparison: the middle of the stored span."""
+    first = min(e.left_at for e in episodes)
+    last = max(e.returned_at for e in episodes)
+    return first + (last - first) / 2
+
+
 SLOT_MIN = 15
 SLOTS_PER_DAY = 24 * 60 // SLOT_MIN
 

@@ -294,6 +294,18 @@ def test_evaluate_script_scenario_and_check(tmp_path: Path) -> None:
     st = _run("--storage", str(_storage(tmp_path)), "--tz", "Europe/Rome")
     assert st.returncode == 0, st.stderr
     assert "person.a" in st.stdout
+    assert "upgrade catch-up person.a" in st.stdout  # learnt / upgraded / equal
+
+
+def test_evaluate_script_runs_both_checks_and_the_upgrade_rows() -> None:
+    out = _run(
+        "--scenario", "sparse", "--seeds", "1", "--upgrade", "--check", "baseline", "thresholds"
+    )
+    assert "check baseline" in out.stdout + out.stderr
+    assert "== acceptance" in out.stdout  # both gates in one run
+    catchup = out.stdout.split("== upgrade catch-up sparse", 1)[1]
+    for name in ("homeward", "upgraded", "equal"):
+        assert name in catchup
 
 
 def test_predictions_do_not_change_when_the_future_is_cut_off() -> None:
@@ -523,3 +535,36 @@ def test_a5_ignores_a_v04_bin_with_fewer_than_100_entries() -> None:
     results[0] = replace(first, predictions={**first.predictions, "v0.4": (0.5,) * 49})
     (a5,) = [c for c in acceptance({"x": results}) if c.id == "A5" and c.scope == "[0.43,0.57)"]
     assert a5.limit == pytest.approx(0.10)
+
+
+# ------------------------------------------------------------------- upgraded stores
+def _office_history(days: int = 60) -> tuple[tuple[AbsenceEpisode, ...], datetime]:
+    tl = SCENARIOS["office"](1)
+    eps = observed_absences(tl, ModelConfig(timezone=tl.tz))
+    eps = [e for e in eps if e.left_at < eps[0].left_at + timedelta(days=days)]
+    first, last = eps[0].left_at, eps[-1].returned_at
+    return tuple(eps), first + (last - first) / 2
+
+
+def test_upgraded_with_the_whole_past_learns_as_homeward() -> None:
+    """An upgrade that warms up over every stored absence ends where live learning is."""
+    history, cutoff = _office_history()
+    tz = DEFAULT_TZ
+    learnt = evaluation.Homeward(tz=tz).weights(history)
+    warm = evaluation.Upgraded(cutoff, warmup=len(history), tz=tz)
+    assert warm.weights(history, after_cutoff=True) == pytest.approx(learnt, abs=1e-12)
+
+
+def test_upgraded_without_warmup_learns_only_after_the_cutoff() -> None:
+    history, cutoff = _office_history()
+    tz = DEFAULT_TZ
+    cold = evaluation.Upgraded(cutoff, warmup=0, tz=tz)
+    after = tuple(e for e in history if e.left_at >= cutoff)
+    assert after and len(after) < len(history)
+    k = len(cold.weights(history, after_cutoff=True))
+    # before the cutoff the upgrade has not happened: equal shares, nothing learnt
+    assert cold.weights(history, after_cutoff=False) == pytest.approx([1 / k] * k)
+    partial = evaluation.Upgraded(cutoff, warmup=3, tz=tz)
+    w_cold = cold.weights(history, after_cutoff=True)
+    w_partial = partial.weights(history, after_cutoff=True)
+    assert w_cold != pytest.approx(w_partial)
