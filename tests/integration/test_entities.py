@@ -112,14 +112,16 @@ async def test_leave_approach_and_house(
     assert float(house.state) == 100
     assert house.attributes["persons_home"] == [ALICE]
 
-    # Alice leaves too -> house = 1 - prod(1 - p_i).
+    # Alice leaves too -> house = (1 - rho)(1 - prod(1 - p_i)) + rho max p_i (0.7.0)
     hass.states.async_set(ALICE, "not_home", person_attrs("Alice", _offset(20_000), HOME_LON))
     await hass.async_block_till_done()
     await coordinator.async_refresh()
     data = coordinator.data
     p_alice = data.persons[ALICE].prediction.probability
     p_bob = data.persons[BOB].prediction.probability
-    expected = 1 - (1 - p_alice) * (1 - p_bob)
+    rho = data.house.rho
+    assert rho == coordinator.co_arrival.rho() == 1 / 3  # nothing learnt yet: the prior
+    expected = (1 - rho) * (1 - (1 - p_alice) * (1 - p_bob)) + rho * max(p_alice, p_bob)
     house = hass.states.get("sensor.house_return_probability")
     assert house.attributes["occupied"] is False
     assert float(house.state) == round(expected * 100, 1)

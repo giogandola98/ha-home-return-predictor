@@ -45,6 +45,10 @@ from custom_components.home_return_predictor.hrp_core.base import (
     Prediction,
     PresenceTransition,
 )
+from custom_components.home_return_predictor.hrp_core.survival import (
+    GRID,
+    ArrivalDistribution,
+)
 
 from .conftest import ALICE, BOB, HOME_LAT, HOME_LON, person_attrs
 
@@ -56,9 +60,21 @@ def _offset(meters_north: float) -> float:
     return HOME_LAT + meters_north / 111_195
 
 
+def _forced_distribution(p: float, eta: timedelta | None, horizon: float) -> Any:
+    """A served distribution with ``F(horizon) == p``: mass ``p`` at the ETA (at the
+    horizon when the ETA is later or unknown), the rest after two days."""
+    at = min(eta.total_seconds() / 60.0, horizon) if eta is not None else horizon
+    values = tuple(0.0 if x < at else (p if x < 2 * 1440 else 1.0) for x in GRID)
+    return ArrivalDistribution(values)
+
+
 @pytest.fixture
 def forced() -> Generator[dict[str, tuple[float, timedelta | None]]]:
-    """Force (probability, eta offset) per person on top of the real model output."""
+    """Force (probability, eta offset) per person on top of the real model output.
+
+    0.7.0: the house reads the served distributions (A16), so the forced prediction
+    carries one whose value at the horizon is the forced probability.
+    """
     values: dict[str, tuple[float, timedelta | None]] = {}
     original = HRPCoordinator._compute
 
@@ -66,10 +82,15 @@ def forced() -> Generator[dict[str, tuple[float, timedelta | None]]]:
         computed = original(self, runtime, model_input)
         if computed.prediction is not None and runtime.entity_id in values:
             p, eta = values[runtime.entity_id]
+            dist = None
+            if computed.arrival is not None:
+                dist = _forced_distribution(p, eta, self.model_config.horizon_minutes)
+                computed.arrival = dist
             computed.prediction = dataclasses.replace(
                 computed.prediction,
                 probability=p,
                 eta=model_input.now + eta if eta is not None else None,
+                distribution=dist,
             )
         return computed
 
@@ -351,7 +372,11 @@ async def test_house_eta_from_medium_probability(
     freezer: FrozenDateTimeFactory,
     forced: dict[str, tuple[float, timedelta | None]],
 ) -> None:
-    """House ETA uses away persons with p >= 0.25 even when nobody is 'returning'."""
+    """House ETA with a medium house probability, even when nobody is 'returning'.
+
+    0.7.0: the house ETA is the median of the house distribution (gate: its F(H) >=
+    0.25), ``eta_person`` the person most likely home by then; the candidates stay
+    per person."""
     coordinator = loaded_entry.runtime_data
     freezer.tick(timedelta(minutes=1))
     await _leave(hass, ALICE, "Alice")
@@ -362,10 +387,14 @@ async def test_house_eta_from_medium_probability(
     await hass.async_block_till_done()
     assert hass.states.get("binary_sensor.house_someone_returning").state == "off"
     eta_state = hass.states.get("sensor.house_next_return_eta")
-    expected = coordinator.data.persons[ALICE].prediction.eta
-    assert coordinator.data.house.next_eta == expected
+    house = coordinator.data.house
+    median = house.arrival.quantile(0.5)
+    expected = house.arrival_now + timedelta(minutes=median)
+    assert 10 < median <= 30  # Bob's 20 % at 10 min is not enough for a median
+    assert house.next_eta == expected
     assert dt_util.parse_datetime(eta_state.state) == expected.replace(microsecond=0)
     assert eta_state.attributes["eta_person"] == ALICE
+    expected = coordinator.data.persons[ALICE].prediction.eta
     # Per-person candidates (probability in %), Bob excluded (< 25 %).
     candidates = [
         {"person": ALICE, "probability": 45.0, "eta": expected.isoformat(), "advisory": True}

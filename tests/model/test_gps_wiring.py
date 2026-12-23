@@ -47,6 +47,17 @@ def _fixes_for(cell: str, minute: float = 11 * 60) -> list[PositionFix]:
 
 
 # ------------------------------------------------------------------- serving
+def test_reason_says_gps_none_without_any_fix() -> None:
+    """Spec §4.6: router-based presence is habits only, and the reason says so."""
+    model = PersonModel(CONFIG)
+    model.observe_transition(PresenceTransition(local(DAY, LEFT), False))
+    pred = model.predict(away_input(DAY, LEFT, 11 * 60, []))
+    assert pred.evidence_key is None and pred.reason["gps"] == "none"
+    for cell in ("approach_near", "silent_far"):
+        pred = model.predict(away_input(DAY, LEFT, 11 * 60, _fixes_for(cell)))
+        assert pred.reason["gps"] == cell.split("_")[0]
+
+
 @pytest.mark.parametrize("cell", CELLS)
 def test_predict_classifies_into_the_cell_and_fuses_offset_logistic(cell: str) -> None:
     model = PersonModel(CONFIG)

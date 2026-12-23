@@ -138,5 +138,15 @@
     "update_failed": {
       "message": "La prédiction a échoué pour {person} : {error}"
     }
+  },
+  "issues": {
+    "no_gps_tracker": {
+      "title": "{person} n'a pas de traceur GPS",
+      "description": "Aucun des traceurs de {person} (`{entity_id}`) ne fournit de coordonnées. Homeward continue de prévoir les retours à partir des seules habitudes (la raison affiche `gps: none`), mais il ne peut pas voir un retour en cours : la probabilité ne monte qu'à l'heure habituelle du retour, et en `auto` le mode live pourrait ne jamais être atteint.\n\nPour utiliser le GPS, ajoutez à la personne un traceur avec coordonnées (par exemple l'application Companion de Home Assistant). Si {person} n'a pas un tel appareil, vous pouvez ignorer cet avertissement."
+    },
+    "home_zone_missing": {
+      "title": "Zone de domicile {zone} introuvable",
+      "description": "La zone de domicile `{zone}` configurée dans Homeward n'existe pas ou n'a pas de coordonnées. Sans elle, la distance au domicile ne peut pas être mesurée, donc aucune donnée GPS n'est utilisée, et avec une zone autre que `zone.home` personne ne peut être détecté à la maison.\n\nRecréez la zone, ou reconfigurez Homeward avec une zone existante. Cet avertissement disparaît dès que la zone a des coordonnées."
+    }
   }
 }

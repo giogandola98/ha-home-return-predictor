@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -16,7 +19,7 @@ from custom_components.home_return_predictor.const import (
     DOMAIN,
 )
 from custom_components.home_return_predictor.hrp_core.base import PresenceTransition
-from custom_components.home_return_predictor.hrp_core.survival import first_arrival
+from custom_components.home_return_predictor.hrp_core.house import house_distribution
 
 from .conftest import ALICE, BOB, HOME_LAT, HOME_LON, person_attrs
 
@@ -130,7 +133,8 @@ async def test_next_arrival_is_the_configured_quantile_of_the_served_distributio
     hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
 ) -> None:
     """0.6.0: each person serves one distribution (its F(H) is the probability); the
-    house is the first arrival of those, and the sensor its configured quantile."""
+    house is the first arrival of those (0.7.0: with the co-arrival share), and the
+    sensor its configured quantile."""
     entry = await _setup(hass, {CONF_ARRIVAL_QUANTILE: 0.5})
     coordinator = entry.runtime_data
     await _leave(hass, ALICE, "Alice")
@@ -145,7 +149,8 @@ async def test_next_arrival_is_the_configured_quantile_of_the_served_distributio
         assert dist is not None and result.arrival is dist
         assert result.prediction.probability == dist.cdf(coordinator.model_config.horizon_minutes)
         served[pid] = dist
-    house = first_arrival(served.values())
+    # 0.7.0: the first arrival mixes independence and joint returns (spec §4.8)
+    house = house_distribution(served, data.house.rho, set())
     assert data.house.arrival.values == house.values
     minutes = house.quantile(0.5)
     state = hass.states.get(NEXT).state
@@ -168,3 +173,247 @@ async def test_published_probability_state_is_f_of_h(
         dist = coordinator.data.persons[ALICE].prediction.distribution
         state = float(hass.states.get("sensor.alice_return_probability").state)
         assert state == round(dist.cdf(horizon) * 100, 1)
+
+
+# ------------------------------------------------------- Task 15: spec §4.8
+def _house_dist(coordinator):
+    data = coordinator.data
+    served = {pid: r.arrival for pid, r in data.persons.items() if r.arrival is not None}
+    return house_distribution(served, data.house.rho, {frozenset(g) for g in data.house.together})
+
+
+async def test_every_house_number_is_read_from_one_distribution(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """A16 for the house: probability, ETA, next arrival and expected absence all come
+    from the served house distribution ``(1 - rho) F_ind + rho F_max``."""
+    entry = await _setup(hass, {})
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    await _leave(hass, BOB, "Bob")
+    horizon = coordinator.model_config.horizon_minutes
+    for _ in range(3):
+        freezer.tick(timedelta(hours=2))
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        house = coordinator.data.house
+        dist = house.arrival
+        assert dist is not None and dist.values == _house_dist(coordinator).values
+        assert 0 < house.rho < 1
+        assert house.probability == dist.cdf(horizon)
+        assert house.away_probability == dist.cdf(horizon)
+        state = float(hass.states.get("sensor.house_return_probability").state)
+        assert state == round(dist.cdf(horizon) * 100, 1)
+        median = dist.quantile(0.5)
+        if dist.cdf(horizon) >= 0.25 and median is not None:
+            assert house.next_eta == house.arrival_now + timedelta(minutes=median)
+        else:
+            assert house.next_eta is None
+        absence = hass.states.get(ABSENCE)
+        assert float(absence.state) == round(median / 60.0, 2)
+    # someone home: the ETA and the away probability still come from the away persons'
+    # house distribution; the empty-house sensors are unknown
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    house = coordinator.data.house
+    assert house.probability == 1.0 and house.arrival is None
+    bob = coordinator.data.persons[BOB].arrival
+    assert house.away_probability == bob.cdf(horizon)
+
+
+async def test_co_arrival_share_is_learnt_live_and_stored(
+    hass: HomeAssistant,
+    setup_home: None,
+    freezer: FrozenDateTimeFactory,
+    hass_storage: dict,
+) -> None:
+    entry = await _setup(hass, {})
+    coordinator = entry.runtime_data
+    await coordinator.async_wait_rescore()  # the warm-up from the stored absences
+    start = (coordinator.co_arrival.joint, coordinator.co_arrival.total)
+    await _leave(hass, ALICE, "Alice")
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=2))
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=3))
+    hass.states.async_set(BOB, "home", person_attrs("Bob"))  # 3 min later: together
+    await hass.async_block_till_done()
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (
+        start[0] + 1,
+        start[1] + 1,
+    )
+    # out again; Bob back first, Alice 20 min later: not together (resolved on update)
+    await _leave(hass, ALICE, "Alice")
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=1))
+    hass.states.async_set(BOB, "home", person_attrs("Bob"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=6))
+    await coordinator.async_refresh()
+    freezer.tick(timedelta(minutes=14))
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    co = coordinator.co_arrival
+    assert (co.joint, co.total) == (start[0] + 1, start[1] + 2)
+    assert coordinator.data.house.rho == pytest.approx(co.rho())
+    await hass.config_entries.async_unload(entry.entry_id)
+    stored = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]
+    assert stored["house"] == {"co": {"j": co.joint, "n": co.total}}
+
+
+def _drive_attrs(name: str, north_m: float, east_m: float = 0.0) -> dict:
+    return person_attrs(name, HOME_LAT + north_m / 111_195, HOME_LON + east_m / 78_600)
+
+
+async def test_two_persons_in_the_same_car_count_as_one(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await _setup(hass, {})
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=3))
+    for minute in range(6):  # both drive home together at 50 km/h, 80 m apart
+        north = 9_000 - 833 * minute
+        hass.states.async_set(ALICE, "not_home", _drive_attrs("Alice", north))
+        freezer.tick(timedelta(seconds=40))
+        # Bob's phone reports 40 s later, 80 m behind in the same car
+        hass.states.async_set(BOB, "not_home", _drive_attrs("Bob", north - 833 * 40 / 60 + 80, 30))
+        freezer.tick(timedelta(seconds=20))
+        await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    house = coordinator.data.house
+    assert house.together == [[ALICE, BOB]]
+    a, b = (coordinator.data.persons[p].arrival for p in (ALICE, BOB))
+    assert house.arrival.values == pytest.approx(
+        [max(x, y) for x, y in zip(a.values, b.values, strict=True)]
+    )
+    assert hass.states.get("sensor.house_return_probability").attributes["together"] == [
+        [ALICE, BOB]
+    ]
+    # Bob parks 5 km away: no longer together
+    for _ in range(6):
+        hass.states.async_set(BOB, "not_home", _drive_attrs("Bob", 5_000, 5_000))
+        freezer.tick(timedelta(minutes=1))
+        hass.states.async_set(ALICE, "not_home", _drive_attrs("Alice", 4_000))
+        await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert coordinator.data.house.together == []
+
+
+async def test_co_arrival_is_warmed_from_the_stored_absences(
+    hass: HomeAssistant, setup_home: None
+) -> None:
+    """A store without the house block (0.6.0 and older): the share is counted once
+    from the stored absences, in the background, then stored."""
+    now = dt_util.utcnow()
+    history = {}
+    for pid, late in ((ALICE, 0), (BOB, 2)):  # Bob 2 min after Alice: together
+        rows = []
+        for i in range(1, 21):
+            left = now - timedelta(days=i, hours=10)
+            rows += [
+                PresenceTransition(left + timedelta(minutes=10 * (pid == BOB)), False),
+                PresenceTransition(left + timedelta(hours=8, minutes=late), True),
+            ]
+        history[pid] = (rows, [])
+
+    async def _history(_hass, person_id, *_args, **_kwargs):
+        return history[person_id]
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Home Return Predictor",
+        unique_id=DOMAIN,
+        data={CONF_PERSONS: [ALICE, BOB], CONF_HOME_ZONE: "zone.home"},
+    )
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.home_return_predictor.coordinator.async_load_person_history",
+        side_effect=_history,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        await coordinator.async_wait_rescore()
+    co = coordinator.co_arrival
+    assert (co.joint, co.total) == (20, 20)
+    await coordinator.async_refresh()  # the next update serves it
+    assert coordinator.data.house.rho == pytest.approx(21 / 23)
+
+
+async def test_coordinates_never_reach_store_or_diagnostics(
+    hass: HomeAssistant,
+    setup_home: None,
+    freezer: FrozenDateTimeFactory,
+    hass_storage: dict,
+) -> None:
+    from custom_components.home_return_predictor.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    entry = await _setup(hass, {})
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    await _leave(hass, BOB, "Bob")
+    sent = []
+    for minute in range(5):
+        north = 7_654.321 - 700 * minute
+        attrs = _drive_attrs("Alice", north, 1_234.5)
+        sent += [attrs["latitude"], attrs["longitude"]]
+        hass.states.async_set(ALICE, "not_home", attrs)
+        hass.states.async_set(BOB, "not_home", _drive_attrs("Bob", north, 1_234.5))
+        freezer.tick(timedelta(minutes=1))
+        await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert coordinator.persons[ALICE].fixes[-1].latitude is not None  # runtime only
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    await hass.config_entries.async_unload(entry.entry_id)
+    text = json.dumps(diagnostics, default=str) + json.dumps(
+        hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]
+    )
+    for value in sent:
+        assert f"{value}"[:9] not in text
+    assert "latitude" not in text and "longitude" not in text
+
+
+async def test_a_live_co_arrival_during_the_warm_up_is_kept(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """Snapshot rule: the stored absences are counted without any lock; an arrival seen
+    meanwhile is added on top of the count instead of being lost."""
+    import threading
+
+    from custom_components.home_return_predictor import coordinator as module
+    from custom_components.home_return_predictor.hrp_core.house import CoArrival
+
+    started, release = threading.Event(), threading.Event()
+
+    def _slow_count(columns, until):  # noqa: ANN001, ANN202
+        started.set()
+        release.wait(5)
+        return CoArrival(joint=3, total=10)
+
+    entry = await _setup(hass, {})  # the history goes in after the warm-up started
+    coordinator = entry.runtime_data
+    await coordinator.async_wait_rescore()
+    coordinator._co_warm_owed = True  # as after an upgrade: owed, history stored
+    await coordinator._async_snapshot_dirty()
+    with patch.object(module, "_warm_co_arrival", _slow_count):
+        task = hass.async_create_task(coordinator._async_warm_co_arrival())
+        await hass.async_add_executor_job(started.wait, 5)
+        await _leave(hass, ALICE, "Alice")
+        await _leave(hass, BOB, "Bob")
+        freezer.tick(timedelta(hours=1))
+        hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(minutes=1))
+        hass.states.async_set(BOB, "home", person_attrs("Bob"))
+        await hass.async_block_till_done()
+        release.set()
+        await task
+    co = coordinator.co_arrival
+    assert (co.joint, co.total) == (4, 11)
+    assert not coordinator._co_warm_owed

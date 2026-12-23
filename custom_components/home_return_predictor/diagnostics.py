@@ -112,6 +112,11 @@ async def async_get_config_entry_diagnostics(
             "storage_schema": 3,
             "persons": persons,
             "house": asdict(data.house) if data else None,
+            "co_arrival": {
+                "joint": coordinator.co_arrival.joint,
+                "total": coordinator.co_arrival.total,
+                "rho": round(coordinator.co_arrival.rho(), 3),
+            },
         },
         TO_REDACT,
     )

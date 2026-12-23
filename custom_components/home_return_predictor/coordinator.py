@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -90,10 +89,19 @@ from .hrp_core.base import (
     Prediction,
     PresenceTransition,
 )
+from .hrp_core.house import (
+    CO_ARRIVAL_WINDOW_MINUTES,
+    CoArrival,
+    co_arrival_from_episodes,
+    colocated_pairs,
+    episodes_of_columns,
+    house_distribution,
+)
 from .hrp_core.maturity import MaturityReport
 from .hrp_core.migrate import from_epoch, person_block, to_epoch
-from .hrp_core.model import PersonModel, run_rescore
-from .hrp_core.survival import ArrivalDistribution, first_arrival
+from .hrp_core.model import GPS_NONE, PersonModel, run_rescore
+from .hrp_core.survival import ArrivalDistribution
+from .repairs import InputDiagnostics
 from .storage import (
     QUARANTINE_KEY,
     QUARANTINE_MAX_BLOCKS,
@@ -107,6 +115,7 @@ _LOGGER = logging.getLogger(__name__)
 type HRPConfigEntry = ConfigEntry[HRPCoordinator]
 
 REASON_STATE_UNKNOWN = "state unknown"
+HOUSE_KEY = "house"  # {"co": CoArrival.to_dict()}: absent while the warm-up is owed
 OBSERVE_FLUSH_TIMEOUT = 10.0  # seconds to wait for pending observations on unload
 BUFFER_FLUSH_MINUTES = 30  # the open-absence buffer is persisted at most this often
 
@@ -202,27 +211,37 @@ class PersonResult:
 
 @dataclass
 class HouseResult:
-    """Aggregate over all persons with a known presence."""
+    """Aggregate over all persons with a known presence.
+
+    Every house number is read from one distribution, the first arrival of the
+    persons away (``house.house_distribution``, spec §4.8): ``away_probability`` is
+    its ``F(horizon)``, ``next_eta`` its median, ``arrival`` the distribution itself
+    while the house is empty (A16 for the house).
+    """
 
     probability: float | None  # None when no person has a known presence
     occupied: bool
     persons_home: list[str]
     returning_persons: list[str]
+    # Median of the house distribution, when its F(horizon) >= HOUSE_ETA_MIN_PROBABILITY
     next_eta: datetime | None
     mode: str
-    away_probability: float = 0.0  # combined return probability of persons away
-    eta_person: str | None = None  # person whose ETA is ``next_eta``
+    away_probability: float = 0.0  # F(horizon) of the house distribution of those away
+    # The person away most likely home by ``next_eta`` (the likely first arrival)
+    eta_person: str | None = None
     persons_unknown: list[str] = field(default_factory=list)
     # (person, probability 0..1, ETA) of away persons with p >= HOUSE_ETA_MIN_PROBABILITY,
     # sorted by ETA (None last): each return judged on its own (blueprint).
     candidates: list[tuple[str, float, datetime | None]] = field(default_factory=list)
-    # First-arrival distribution of the persons away (None when someone is home or
-    # nobody away has habits yet); minutes count from ``arrival_now``.
+    # The house distribution while the house is empty (None when someone is home);
+    # minutes count from ``arrival_now``.
     arrival: ArrivalDistribution | None = None
     arrival_now: datetime | None = None
     arrival_quantile: float = DEFAULT_ARRIVAL_QUANTILE
     arrival_persons: dict[str, ArrivalDistribution] = field(default_factory=dict)
     empty_since: datetime | None = None  # the last person left at (house empty)
+    rho: float = 0.0  # co-arrival share used by the house distribution
+    together: list[list[str]] = field(default_factory=list)  # co-located persons now
 
     @property
     def advisory(self) -> bool:
@@ -284,6 +303,8 @@ def build_reason(prediction: Prediction, left_at: datetime | None) -> str:
         evidence.append(f"GPS LR {prediction.likelihood_ratio:.1f}")
     evidence.append(f"P {prediction.probability:.2f}")
     parts.append(", ".join(evidence))
+    if prediction.reason.get("gps") == GPS_NONE:
+        parts.append("gps: none")  # habits only (spec §4.6)
     if prediction.eta is not None:
         parts.append(f"ETA {_fmt_dt(prediction.eta)}")
     if active := prediction.reason.get("active_model"):
@@ -348,6 +369,16 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # Stored data of persons no longer configured: kept so re-adding restores them.
         self._stored_other_persons: dict[str, Any] = {}
         self._quarantine: dict[str, list[Any]] = {}  # unreadable person blocks, kept
+        # House co-arrival share (spec §4.8): learnt live, O(persons) per arrival.
+        self.co_arrival = CoArrival()
+        # A first arrival into the empty house waiting for the 5-min window:
+        # (arrival time, {other person away then: its arrival or None})
+        self._co_pending: tuple[datetime, dict[str, datetime | None]] | None = None
+        # Counted once from the stored absences (a store written before 0.7.0);
+        # the live outcomes meanwhile are kept to be added to it.
+        self._co_warm_owed = False
+        self._co_live: list[bool] | None = None
+        self._inputs = InputDiagnostics(hass, entry.entry_id)
 
     # ------------------------------------------------------------------ helpers
 
@@ -431,6 +462,11 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._stored_other_persons = {
             pid: pdata for pid, pdata in stored_persons.items() if pid not in self.person_ids
         }
+        house = stored.get(HOUSE_KEY)
+        if isinstance(house, dict) and "co" in house:
+            self.co_arrival = CoArrival.from_dict(house.get("co"))
+        else:
+            self._co_warm_owed = True
         quarantine = stored.get(QUARANTINE_KEY)
         self._quarantine = {
             pid: list(blocks)
@@ -501,14 +537,52 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # Replayed once the entry is set up (``async_start_rescore``): the first
         # refresh needs the person locks the replay would hold.
         self._to_rescore = to_rescore
-        if to_bootstrap:
+        if to_bootstrap or self._co_warm_owed:
             self._background.append(
                 self.config_entry.async_create_background_task(
-                    self.hass,
-                    self.async_retrain(to_bootstrap, bootstrap=True),
-                    f"{DOMAIN}_bootstrap",
+                    self.hass, self._async_bootstrap(to_bootstrap), f"{DOMAIN}_bootstrap"
                 )
             )
+        self._async_check_inputs()
+
+    async def _async_bootstrap(self, person_ids: list[str]) -> None:
+        """Merge the recorder history of ``person_ids``, then warm the co-arrival
+        share from the stored absences if it is owed."""
+        if person_ids:
+            await self.async_retrain(person_ids, bootstrap=True)
+        if self._co_warm_owed:
+            await self._async_warm_co_arrival()
+
+    async def _async_warm_co_arrival(self) -> None:
+        """Count the co-arrivals of the stored absences (snapshot rule, Phase 3).
+
+        The episode columns of the snapshots are taken under the lock (they are never
+        mutated: a changed store builds new ones), counted in the executor without
+        any lock up to the snapshot time, and applied under the lock with the live
+        outcomes seen meanwhile added on top.
+        """
+        if self._unloading:
+            return
+        async with self._lock:
+            columns = {pid: (rt.snapshot or {}).get("episodes") for pid, rt in self.persons.items()}
+            until = dt_util.utcnow()
+            self._co_live = []
+        co = CoArrival()
+        stored = [cols for cols in columns.values() if isinstance(cols, dict) and cols.get("l")]
+        if len(stored) > 1:  # else no house history to count
+            try:
+                co = await self.hass.async_add_executor_job(_warm_co_arrival, columns, until)
+            except Exception as err:  # noqa: BLE001  # the house must not fail the setup
+                _LOGGER.warning("Counting the stored co-arrivals failed (%r): learnt live", err)
+        async with self._lock:
+            live, self._co_live = self._co_live or [], None
+            if self._unloading or not self._co_warm_owed:
+                return
+            for joint in live:
+                co.add(joint)
+            self.co_arrival, self._co_warm_owed = co, False
+            self._mark_changed()
+        self._schedule_save()  # the next update serves the new share
 
     @callback
     def async_start_rescore(self) -> None:
@@ -704,12 +778,50 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # last_changed is exact for state changes (and across restarts); coordinate
         # based detection (non-default zones) only moves last_updated.
         ts = state.last_changed if previous is None or at_setup else state.last_updated
+        if is_home and previous is False and not at_setup:
+            self._co_arrived(runtime.entity_id, ts)
         runtime.is_home = is_home
         runtime.left_at = None if is_home else ts
         self._mark_changed()
         if previous is None:
             return None
         return PresenceTransition(ts=ts, is_home=is_home)
+
+    # ------------------------------------------------------------------ co-arrival
+    @callback
+    def _co_arrived(self, person_id: str, ts: datetime) -> None:
+        """A person came home (before ``is_home`` is updated): O(persons).
+
+        A first arrival into the empty house waits ``CO_ARRIVAL_WINDOW_MINUTES`` for
+        the others who were away; one of them arriving within it makes it joint.
+        """
+        pending = self._co_pending
+        if pending is not None:
+            first, others = pending
+            if person_id in others and ts - first <= timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES):
+                others[person_id] = ts
+                self._co_resolve()
+                return
+            self._co_resolve()
+        others_away = [pid for pid in self.persons if pid != person_id]
+        if others_away and all(self.persons[pid].is_home is False for pid in others_away):
+            self._co_pending = (ts, dict.fromkeys(others_away))
+
+    @callback
+    def _co_resolve(self, now: datetime | None = None) -> None:
+        """Count the pending first arrival (all of it, or once its window is over)."""
+        if (pending := self._co_pending) is None:
+            return
+        first, others = pending
+        window = timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES)
+        if now is not None and now - first <= window and None in others.values():
+            return  # still waiting
+        self._co_pending = None
+        before = self.co_arrival.joint
+        self.co_arrival.observe(first, others.values())
+        if self._co_live is not None:
+            self._co_live.append(self.co_arrival.joint > before)
+        self._mark_changed()
 
     async def _async_observe(
         self, runtime: PersonRuntime, transition: PresenceTransition, holiday: bool
@@ -891,6 +1003,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 elif runtime.below_since is None:
                     runtime.below_since = now
                 results[person_id] = result
+        self._co_resolve(now)
         if failures and not results:
             person_id, err = next(iter(failures.items()))
             raise UpdateFailed(
@@ -899,10 +1012,30 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 translation_placeholders={"person": person_id, "error": str(err)},
             ) from err
         self._schedule_save()
-        house = self._aggregate(
-            results, list(failures), now=now, arrival_quantile=self.arrival_quantile
+        together = colocated_pairs(
+            {
+                pid: self.persons[pid].fixes
+                for pid, r in results.items()
+                if r.is_home is False and r.arrival is not None
+            },
+            now,
         )
+        house = self._aggregate(
+            results,
+            list(failures),
+            now=now,
+            arrival_quantile=self.arrival_quantile,
+            horizon_minutes=self.model_config.horizon_minutes,
+            rho=self.co_arrival.rho(),
+            colocated=together,
+        )
+        self._async_check_inputs()
         return HRPData(persons=results, house=house)
+
+    @callback
+    def _async_check_inputs(self) -> None:
+        """Repair issues for the input problems (``repairs.InputDiagnostics``)."""
+        self._inputs.async_check(self.person_ids, self.home_zone_id, self.home_zone is not None)
 
     @callback
     def _should_fire(self, runtime: PersonRuntime, now: datetime) -> bool:
@@ -948,7 +1081,12 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         *,
         now: datetime | None = None,
         arrival_quantile: float = DEFAULT_ARRIVAL_QUANTILE,
+        horizon_minutes: float = DEFAULT_HORIZON_MINUTES,
+        rho: float = 0.0,
+        colocated: set[frozenset[str]] | None = None,
     ) -> HouseResult:
+        """The house from the persons' results: one distribution for the persons away
+        (``house_distribution``), every house number read from it."""
         persons_home = [pid for pid, r in results.items() if r.is_home is True]
         away = {
             pid: r.prediction
@@ -957,11 +1095,18 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         }
         unknown = [pid for pid, r in results.items() if r.state_unknown] + list(failed or [])
         returning = [pid for pid, r in results.items() if r.returning]
-        away_probability = 1.0 - math.prod(1.0 - p.probability for p in away.values())
+        arrival_persons = {
+            pid: r.arrival
+            for pid, r in results.items()
+            if r.is_home is False and r.arrival is not None
+        }
+        colocated = {pair for pair in colocated or () if pair <= arrival_persons.keys()}
+        dist = house_distribution(arrival_persons, rho, colocated) if arrival_persons else None
+        away_probability = dist.cdf(horizon_minutes) if dist is not None else 0.0
         probability: float | None
         if persons_home:
             probability = 1.0
-        elif away:
+        elif dist is not None:
             probability = away_probability
         else:
             probability = None
@@ -973,8 +1118,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             ),
             key=lambda c: (c[2] is None, c[2] or datetime.min, c[0]),
         )
-        eta_candidates = [(eta, pid) for pid, _p, eta in candidates if eta is not None]
-        next_eta, eta_person = min(eta_candidates) if eta_candidates else (None, None)
+        next_eta = eta_person = None
+        if dist is not None and now is not None and away_probability >= HOUSE_ETA_MIN_PROBABILITY:
+            median = dist.quantile(0.5)
+            if median is not None:
+                next_eta = now + timedelta(minutes=median)
+                # the person most likely home by then
+                eta_person = max(
+                    sorted(arrival_persons), key=lambda p: arrival_persons[p].cdf(median)
+                )
         if away:
             # away_probability, candidates and next ETA come from every away person:
             # live only when none of them is still learning.
@@ -984,12 +1136,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             mode_source = returning or known or list(results)
             live = any(results[pid].effective_mode == MODE_LIVE for pid in mode_source)
         mode = MODE_LIVE if live else MODE_LEARNING
-        arrival_persons = {
-            pid: r.arrival
-            for pid, r in results.items()
-            if r.is_home is False and r.arrival is not None
-        }
-        house_arrival = None if persons_home else first_arrival(arrival_persons.values())
+        house_arrival = None if persons_home else dist
         lefts = [r.left_at for r in results.values() if r.is_home is False and r.left_at]
         empty_since = max(lefts) if lefts and not persons_home and not unknown else None
         return HouseResult(
@@ -1008,6 +1155,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             arrival_quantile=arrival_quantile,
             arrival_persons=arrival_persons if house_arrival is not None else {},
             empty_since=empty_since,
+            rho=rho,
+            together=sorted(sorted(pair) for pair in colocated),
         )
 
     # ------------------------------------------------------------------ storage
@@ -1024,6 +1173,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 model=rt.snapshot or {},
             )
         data: StoredData = {"schema": STORAGE_SCHEMA, "persons": persons}
+        if not self._co_warm_owed:  # 0.6.0 and older ignore it and drop it on save
+            data[HOUSE_KEY] = {"co": self.co_arrival.to_dict()}
         if self._quarantine:
             data[QUARANTINE_KEY] = self._quarantine
         return data
@@ -1142,6 +1293,14 @@ def _load_model(pdata: dict[str, Any], config: ModelConfig) -> PersonModel:
     if "episodes" not in pdata:
         return PersonModel(config)
     return PersonModel.from_dict(pdata, config)
+
+
+def _warm_co_arrival(columns: dict[str, Any], until: datetime) -> CoArrival:
+    """Co-arrival counts of the stored absences (executor, no lock: the columns of a
+    snapshot are never mutated)."""
+    return co_arrival_from_episodes(
+        {pid: episodes_of_columns(cols) for pid, cols in columns.items()}, until
+    )
 
 
 def _take_snapshot(runtime: PersonRuntime) -> None:

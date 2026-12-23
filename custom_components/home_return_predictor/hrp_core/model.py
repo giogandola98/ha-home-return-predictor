@@ -117,6 +117,7 @@ ACTIVE_MODEL = "ensemble"
 # equal shares: ~0.5 s CPU each at 2000 stored episodes.
 WARMUP_ABSENCES = 60
 FUSION = "bayes"  # the GPS likelihood ratio on the habit odds, applied as pi
+GPS_NONE = "none"  # reason["gps"] without any fix: habits only (router-based presence)
 
 
 def shift_label(local_hour: int) -> str:
@@ -653,6 +654,8 @@ class PersonModel:
             "prior": round(p_habit, 4),
             "approach_class": ev.approach_class,
             "evidence": key,
+            # spec §4.6: "none" without any fix (habits only), else the cell's motion
+            "gps": key.split("_", 1)[0] if key is not None else GPS_NONE,
             "approach_speed_kmh": round(ev.speed_kmh, 1) if ev.speed_kmh is not None else None,
             "distance_km": round(ev.distance_m / 1000.0, 2) if ev.distance_m is not None else None,
             "lr": round(lr, 3),
