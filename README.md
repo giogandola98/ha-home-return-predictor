@@ -616,7 +616,8 @@ fusion of the Bayesian terms, served only while they beat the built-in model on 
 holdout. Measured on the house metric (`engine_compare.py`, removed with the engines;
 see the pull request that retired them), the built-in kernel prior × calibrated GPS evidence was never worse, while the selection
 on autocorrelated log entries could keep a learnt champion after a trip. Since state
-version 2 **one engine serves** (`active_model` is always `kernel_bayes`):
+version 2 **one engine serves** (`active_model` was `kernel_bayes` until 0.5.0 and is
+`ensemble` since 0.6.0):
 
 - the option *Challenger model* is no longer shown; its stored value is read and
   ignored (never deleted), numpy is never installed;
@@ -691,12 +692,14 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
   immediately on on/off changes; everything else within 2 minutes at most.
 - Guests and untracked people are invisible to the model: use the "someone home"
   source (e.g. an `input_boolean` or a group) to include them.
-- Other models: all Home Assistant code talks to the model through the abstract
-  `ReturnModel` interface (`hrp_core/base.py`: `load_history`,
-  `observe_transition`, `predict`, `observe_gps`, `resolve`, `to_dict`/`from_dict`),
-  wrapped per person by `hrp_core.model.PersonModel` (episode store, scores,
-  maturity); in the future other backends (e.g. survival models or other ML libraries)
-  can be added as new implementations without touching entities and blueprints.
+- Architecture: the Home Assistant code talks to one `hrp_core.model.PersonModel` per
+  person (`load_history`, `observe_transition`, `predict`, `observe_gps`,
+  `observe_landmark`, `resolve`, `to_dict`/`from_dict`); `hrp_core` is pure Python
+  with no Home Assistant import. The habit side is the nine experts and their
+  ensemble (`experts.py`, `habit.py`, `ensemble.py`) on the arrival distribution of
+  `survival.py`; the GPS side is `evidence.py` and `gps_calibration.py`. Every
+  prediction carries its distribution, from which the entities read the probability,
+  the ETA and the house arrival.
 
 ---
 

@@ -60,6 +60,23 @@ The GPS evidence and its self-calibrating likelihood ratios are the same as in 0
 sets the chance of being home within the horizon, and while the person is driving
 home that chance sits around the GPS ETA, so the ETA follows the drive.
 
+### Changed attribute values (update templates that use them)
+
+These attributes keep their names but take new values. A template, automation or
+dashboard card that compares them with the old values needs updating:
+
+- `active_model` is `ensemble` instead of `kernel_bayes`, on the return sensors, the
+  `returning` binary sensor and the maturity sensor;
+- `parts.eta_source` (reason sensor) is `habit` or `gps`; 0.5.0 used `habit`,
+  `position` and `fused`;
+- `parts.probability_bayes` is `null` when there is no GPS evidence (no likelihood
+  ratio applied); 0.5.0 always gave a number;
+- `parts.leading_expert` is new: the habit expert with the largest weight (for
+  example `departure_aware_short`).
+
+The reason text changed too ("habit P …, GPS LR …, P …"; the GPS ratio only when
+there is GPS evidence).
+
 ### New maturity attributes
 
 `sensor.<p>_model_maturity` gains:
@@ -97,9 +114,11 @@ move its weight to the short-memory experts, a little longer than 0.5.0 needed.
 Nothing to do. On the first start:
 
 1. the stored absences are read as they are (same store, schema 3);
-2. the habit side of the maturity window is replayed with the new model (once, in
-   the background: seconds per person, up to about a minute on a Raspberry Pi for a
-   person with thousands of stored absences);
+2. the habit side of the maturity window is replayed with the new model, once, in
+   the background after the integration has started: about 15 s per person with
+   2000 stored absences on a desktop CPU, a few times longer on a Raspberry Pi. The
+   entities show the stored maturity meanwhile, and the person's updates wait for
+   the replay;
 3. the ensemble starts at equal weights and learns from the next absences.
 
 ## Going back to 0.5.0

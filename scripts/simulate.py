@@ -22,6 +22,7 @@ sys.path.insert(
 
 from hrp_core import ModelConfig, PersonModel  # noqa: E402
 from hrp_core.episodes import MIN_HOME_STAY_MINUTES  # noqa: E402
+from hrp_core.model import ACTIVE_MODEL  # noqa: E402
 from hrp_core.synthetic import (  # noqa: E402
     DEFAULT_TZ,
     Timeline,
@@ -52,7 +53,7 @@ def simulate(
         reports[ts.astimezone(timeline.tz).date()] = (
             report.maturity,
             report.episodes,
-            "kernel_bayes",
+            ACTIVE_MODEL,
         )
 
     for rec in replay_online(
@@ -70,7 +71,7 @@ def simulate(
     stats["state_bytes"] = len(json.dumps(state))
     rows: list[dict[str, object]] = []
     history: list[list[tuple[float, bool]]] = []
-    last = (0.0, 0, "kernel_bayes")
+    last = (0.0, 0, ACTIVE_MODEL)
     for day in sorted(per_day):
         recs = per_day[day]
         history.append(recs)
