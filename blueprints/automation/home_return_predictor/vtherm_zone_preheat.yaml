@@ -1,8 +1,8 @@
 blueprint:
-  name: Home Return Predictor - VTherm zone pre-heat
+  name: Homeward - VTherm zone pre-heat
   description: >
     Switches the **preset** (never the temperature) of one heating zone made of
-    Versatile Thermostat (VTherm) entities, using Home Return Predictor.
+    Versatile Thermostat (VTherm) entities, using Homeward.
 
 
     Priority (highest first): VTherm protections (window open, safety, power
@@ -11,7 +11,7 @@ blueprint:
     person's ETA, judged on that person's own probability, only if the zone
     schedule is active at the expected arrival).
     With someone at home a predicted return can only *upgrade* a zone.
-    Optional (Room Thermal Model): a `preheat_now` sensor decides *when* to pre-heat
+    Optional (Heatcast): a `preheat_now` sensor decides *when* to pre-heat
     instead of probability and ETA, and an expected-absence sensor avoids the deep
     setback when the house will be empty only for a few hours.
 
@@ -22,7 +22,7 @@ blueprint:
   domain: automation
   homeassistant:
     min_version: 2024.10.0
-  source_url: https://github.com/giogandola98/ha-home-return-predictor/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml
+  source_url: https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml
   input:
     zone:
       name: Zone
@@ -83,7 +83,7 @@ blueprint:
                 - switch
                 - binary_sensor
     prediction:
-      name: Home Return Predictor
+      name: Homeward
       icon: mdi:home-clock
       input:
         house_probability_sensor:
@@ -125,7 +125,7 @@ blueprint:
           name: Pre-heat-now sensor (optional)
           description: >
             binary_sensor that is `on` when this zone must start pre-heating, e.g.
-            Room Thermal Model `binary_sensor.<zone>_preheat_now` fed by
+            Heatcast `binary_sensor.<zone>_preheat_now` fed by
             `sensor.house_next_arrival`. When set, the predicted return is `on` ->
             comfort (if the zone schedule is active at its `arrival_at_latch` /
             `arrival` attribute), `off` -> no return; probability, ETA and pre-heat
@@ -180,7 +180,7 @@ blueprint:
         preheat_sensor:
           name: Pre-heat minutes sensor (optional)
           description: >
-            Sensor giving the needed minutes, e.g. Room Thermal Model
+            Sensor giving the needed minutes, e.g. Heatcast
             `sensor.<zone>_preheat_minutes` or Ecronika ha-preheat
             `sensor.<zone>_predicted_duration`. Used when numeric, otherwise the
             fixed value above is used.
@@ -610,7 +610,7 @@ actions:
           then:
             - action: logbook.log
               data:
-                name: Home Return Predictor
+                name: Homeward
                 entity_id: "{{ ent }}"
                 message: >-
                   {{ current }} -> {{ decision.preset }} ({{ decision.reason }}{{ ''

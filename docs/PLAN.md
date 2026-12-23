@@ -1,4 +1,4 @@
-# Implementation plan — Home Return Predictor
+# Implementation plan — Homeward
 
 > Written before any code. Execution starts immediately after (per instructions).
 > Note: the formal plan-mode tool blocks on user approval; since the brief says
@@ -7,7 +7,7 @@
 ## 1. Repository layout
 
 ```
-ha-home-return-predictor/
+ha-homeward/
 ├── custom_components/home_return_predictor/
 │   ├── __init__.py            # setup/unload entry, services registration
 │   ├── manifest.json          # iot_class calculated, deps person/zone/recorder, no requirements

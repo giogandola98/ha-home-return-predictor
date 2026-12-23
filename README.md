@@ -1,4 +1,8 @@
-# Home Return Predictor
+# Homeward
+
+> Predicts when each person will get home, so automations such as pre-heating can start in time.
+
+> Formerly *Home Return Predictor*. The integration domain is still `home_return_predictor` and changes to `homeward` at 1.0, with an automatic migration.
 
 A custom Home Assistant integration that **learns when each member of the household
 comes home** and publishes, per person and for the whole house, the **probability of
@@ -10,9 +14,7 @@ through the included blueprint, but the sensors can be used in any automation.
 - Domain: `home_return_predictor`
 - No external dependencies, no cloud services: everything runs locally.
 - Install via HACS (custom repository) or by manual copy.
-- Related: [Room Thermal Model](https://github.com/giogandola98/ha-room-thermal-model),
-  a companion integration that learns how long each room takes to heat up and feeds
-  the blueprint's pre-heat minutes (see [Thermal plugins](#thermal-plugins-comparison-and-recommended-setup)).
+- Companion: [Heatcast](https://github.com/giogandola98/ha-heatcast). Heatcast learns how fast each room heats so the pre-heat starts at the right time, and feeds the blueprint's pre-heat minutes (see [Thermal plugins](#thermal-plugins-comparison-and-recommended-setup)).
 
 ---
 
@@ -191,9 +193,9 @@ and enable the blueprint once you are convinced.
 ### Via HACS
 
 1. HACS → ⋮ menu → **Custom repositories**.
-2. URL: `https://github.com/giogandola98/ha-home-return-predictor`, category
+2. URL: `https://github.com/giogandola98/ha-homeward`, category
    **Integration** → Add.
-3. Search for "Home Return Predictor" → Download → **restart Home Assistant**.
+3. Search for "Homeward" → Download → **restart Home Assistant**.
 
 ### Manual
 
@@ -213,7 +215,7 @@ and may differ from before. See the
 
 ## Configuration and options
 
-Settings → Devices & services → Add integration → **Home Return Predictor**: choose
+Settings → Devices & services → Add integration → **Homeward**: choose
 the people and the home zone (default `zone.home`). History is imported from the
 recorder immediately.
 
@@ -252,7 +254,7 @@ House:
 | `sensor.house_return_probability` | % that at least one away person returns within the horizon; **100 when someone is home** |
 | `sensor.house_next_return_eta` | Earliest ETA among away people with probability ≥ 25% (attribute `eta_person`), so the blueprint can also use the "medium probability" band |
 | `binary_sensor.house_someone_returning` | On when at least one person is returning |
-| `sensor.house_next_arrival` | Timestamp of the first arrival home at the configured quantile (default q25), recomputed at every update and always in the future while the house is empty; `unknown` with someone home or without habits. No probability gate and no 90-min horizon: built for preheating (e.g. as `arrival_sensor` of Room Thermal Model) |
+| `sensor.house_next_arrival` | Timestamp of the first arrival home at the configured quantile (default q25), recomputed at every update and always in the future while the house is empty; `unknown` with someone home or without habits. No probability gate and no 90-min horizon: built for preheating (e.g. as `arrival_sensor` of Heatcast) |
 | `sensor.house_expected_absence` | Median remaining time with the house empty (hours); `unknown` with someone home |
 
 All house entities have the attributes `occupied`, `persons_home`,
@@ -320,10 +322,10 @@ event per absence may now see two (or more) on such days.
 **Import.** Use Settings → Automations → Blueprints → **Import blueprint** with these
 URLs:
 
-- `https://github.com/giogandola98/ha-home-return-predictor/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml`
-- `https://github.com/giogandola98/ha-home-return-predictor/blob/main/blueprints/automation/home_return_predictor/presence_bridge.yaml`
+- `https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml`
+- `https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/presence_bridge.yaml`
 
-[![Import VTherm zone preheat](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://github.com/giogandola98/ha-home-return-predictor/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml)
+[![Import VTherm zone preheat](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml)
 
 Alternatively copy the YAML files to `<config>/blueprints/automation/home_return_predictor/`.
 Then create one automation per zone.
@@ -343,7 +345,7 @@ Then create one automation per zone.
 | Someone-home source | `zone.home` | Zone state = number of people; also person/group/binary_sensor |
 | Act on predictions only in live mode | **on** | See [Modes](#modes-learning-live-auto) |
 | Fixed pre-heat minutes | 30 | |
-| Pre-heat minutes sensor | — | When numeric it overrides the fixed value (e.g. `sensor.<zone>_preheat_minutes` from [Room Thermal Model](https://github.com/giogandola98/ha-room-thermal-model), or `sensor.<zone>_predicted_duration` from ha-preheat) |
+| Pre-heat minutes sensor | — | When numeric it overrides the fixed value (e.g. `sensor.<zone>_preheat_minutes` from [Heatcast](https://github.com/giogandola98/ha-heatcast), or `sensor.<zone>_predicted_duration` from ha-preheat) |
 | **Comfort preset** | `comfort` | Zone in use, bed (night zones), return very likely |
 | **Medium-probability preset** | `eco` | Return with medium probability |
 | **Absent preset** | `frost` | Nobody home and no likely return |
@@ -353,7 +355,7 @@ Then create one automation per zone.
 | Medium probability threshold | 40% | ≥ threshold → medium-probability preset |
 | Hysteresis | 5% | Prevents ping-pong between presets |
 | Write decisions to the logbook | off | Useful to understand why a preset was chosen |
-| Pre-heat-now sensor | — | `binary_sensor.<zone>_preheat_now` from Room Thermal Model: when set it decides *when* to pre-heat (`on` → comfort if the schedule is active at its `arrival_at_latch`/`arrival`), probability/ETA/window are not used. See [below](#with-room-thermal-model) |
+| Pre-heat-now sensor | — | `binary_sensor.<zone>_preheat_now` from Heatcast: when set it decides *when* to pre-heat (`on` → comfort if the schedule is active at its `arrival_at_latch`/`arrival`), probability/ETA/window are not used. See [below](#with-heatcast) |
 | Expected absence sensor | — | `sensor.house_expected_absence`: with nobody home and `q25` below the threshold, the short-absence preset replaces the absent one |
 | Short absence threshold | 12 h | |
 | **Short-absence preset** | `eco` | Nobody home, back within the threshold |
@@ -378,7 +380,7 @@ by tests.
 Golden rule: **only one "brain" changes a zone's presets.**
 
 ```
-Home Return Predictor  →  who returns, when, how certain (sensors only)
+Homeward  →  who returns, when, how certain (sensors only)
           │
 VTherm zone blueprint  →  the ONLY caller of climate.set_preset_mode
           │
@@ -471,34 +473,34 @@ it is ignored.
 
 ## Thermal plugins: comparison and recommended setup
 
-Home Return Predictor knows **when** someone arrives; it does not know **how long a
+Homeward knows **when** someone arrives; it does not know **how long a
 room takes to heat up**. For the pre-heat minutes you can use a fixed value or a
 thermal plugin.
 
 | Project | What it does | Compatibility with preset-based VTherm |
 |---|---|---|
-| [Room Thermal Model](https://github.com/giogandola98/ha-room-thermal-model) (companion integration) | Generic per-zone learnt RC thermal model (time constant, heating rate, dead time), trained on all history, with outdoor temperature / weather forecast. **Does not control anything**: sensors only. Per zone `sensor.<zone>_preheat_minutes`, `sensor.<zone>_model_maturity`, and with an arrival sensor (`sensor.house_next_arrival`, see [below](#with-room-thermal-model)) `sensor.<zone>_preheat_start`, `binary_sensor.<zone>_preheat_now` | **Recommended**: use `sensor.<zone>_preheat_minutes` as the blueprint's pre-heat minutes sensor. Designed to pair with this integration, no second controller |
+| [Heatcast](https://github.com/giogandola98/ha-heatcast) (companion integration) | Generic per-zone learnt RC thermal model (time constant, heating rate, dead time), trained on all history, with outdoor temperature / weather forecast. **Does not control anything**: sensors only. Per zone `sensor.<zone>_preheat_minutes`, `sensor.<zone>_model_maturity`, and with an arrival sensor (`sensor.house_next_arrival`, see [below](#with-heatcast)) `sensor.<zone>_preheat_start`, `binary_sensor.<zone>_preheat_now` | **Recommended**: use `sensor.<zone>_preheat_minutes` as the blueprint's pre-heat minutes sensor. Designed to pair with this integration, no second controller |
 | [Ecronika/ha-preheat](https://github.com/Ecronika/ha-preheat) (v2.11.x) | Learns per-zone thermal mass, heat loss and dead time (Radiator/Floor/AC profiles). **Does not write setpoints**: it is driven by its own blueprint (comfort/eco). Per-zone entities `binary_sensor.<zone>_preheat_active`, `sensor.<zone>_next_preheat_start`, `sensor.<zone>_predicted_duration` (minutes); house `sensor.preheat_house_next_arrival`, `binary_sensor.preheat_house_incoming`. Requires a per-zone occupancy `binary_sensor`; `schedule_entity` and `global_presence` optional. Has its own arrival predictor | **Good** alternative source of minutes: use `sensor.<zone>_predicted_duration` in our blueprint. **Do not** run its control blueprint at the same time (one controller only). Our ETA cannot be injected as its target; `binary_sensor.house_someone_returning` can be passed as a presence hint via the *presence bridge* blueprint (inferred usage, not documented by ha-preheat) |
 | [nic6911/ha-predictive-heating](https://github.com/nic6911/ha-predictive-heating) | Aimed at underfloor heating; writes setpoints with `climate.set_temperature` (an advisory mode exists); entities `sensor.*_recommended_setpoint`, `*_predicted_temperature`; no presence/occupancy/schedule/arrival inputs | **Not recommended** with radiators + VTherm: a manual temperature change sets the VTherm preset to `none` and conflicts with preset-based control |
 | [silkyclouds/ha-smart-preheat](https://github.com/silkyclouds/ha-smart-preheat) | YAML package for a single room; physical formula `minutes = 60·ΔT·C / (P − UA·(T_target − T_out))` with hand-tuned C, UA, P; exposes `sensor.preheat_minutes_needed`; writes setpoints itself via `script.preheat_apply` | Only as a **source of minutes**, removing the control script |
 
 **Recommended setup for radiators + thermostatic valves + VTherm**
 
-1. **Home Return Predictor**: who returns, when, how certain.
+1. **Homeward**: who returns, when, how certain.
 2. **VTherm zone blueprint**: the only controller, presets only.
 3. **Pre-heat minutes**: `sensor.<zone>_preheat_minutes` from
-   [Room Thermal Model](https://github.com/giogandola98/ha-room-thermal-model)
+   [Heatcast](https://github.com/giogandola98/ha-heatcast)
    (learnt per zone); alternatively `sensor.<zone>_predicted_duration` from Ecronika
    ha-preheat (radiator profile) without its control blueprint; or, to start with, a
    fixed number (30–45 min for radiators).
 4. **VTherm**: presence and motion **disabled**; windows and safety **enabled**.
 
-### With Room Thermal Model
+### With Heatcast
 
 The 90-minute return probability can give at most ~90 minutes of lead, while a
 living room after a night setback may need 3–4 hours. The recommended chain:
 
-1. Room Thermal Model, per zone: `arrival_sensor` = `sensor.house_next_arrival` (the
+1. Heatcast, per zone: `arrival_sensor` = `sensor.house_next_arrival` (the
    q25 of the first arrival, default; option `arrival_quantile`). Its
    `binary_sensor.<zone>_preheat_now` turns on at `arrival - lead` (lead at its own
    quantile, e.g. p80 of the warm-up time).
@@ -667,3 +669,9 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
   wrapped per person by `hrp_core.model.PersonModel` (episode store, scores,
   maturity); in the future other backends (e.g. survival models or other ML libraries)
   can be added as new implementations without touching entities and blueprints.
+
+---
+
+## Contributing
+
+Contributions of every size are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md), ask questions or share ideas in [GitHub Discussions](https://github.com/giogandola98/ha-homeward/discussions), and please read the [Code of Conduct](CODE_OF_CONDUCT.md) and the [AI policy](AI_POLICY.md).

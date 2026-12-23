@@ -1,4 +1,4 @@
-# "Debug" view for Home Return Predictor — standard Home Assistant cards only.
+# "Debug" view for Homeward — standard Home Assistant cards only.
 # Paste under `views:` in the dashboard raw configuration editor.
 # Replace `PERSON_A` / `PERSON_B` with your person object ids
 # (person.alice -> alice). The other entity ids are fixed by the integration.
@@ -18,7 +18,7 @@
           - entity: sensor.house_next_return_eta
             name: Next return (90-min ETA)
             format: time
-          # With Room Thermal Model: the arrival quantile it pre-heats for, and the
+          # With Heatcast: the arrival quantile it pre-heats for, and the
           # expected empty time that picks the setback depth.
           - entity: sensor.house_next_arrival
             name: Next arrival (q25)

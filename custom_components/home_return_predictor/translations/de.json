@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Home Return Predictor",
+        "title": "Homeward",
         "description": "Wähle die zu verfolgenden Personen und die Zone, die das Zuhause darstellt.",
         "data": {
           "persons": "Personen",
@@ -18,13 +18,13 @@
       "no_persons": "Wähle mindestens eine Person aus."
     },
     "abort": {
-      "already_configured": "Home Return Predictor ist bereits eingerichtet."
+      "already_configured": "Homeward ist bereits eingerichtet."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Home Return Predictor-Optionen",
+        "title": "Homeward-Optionen",
         "data": {
           "persons": "Personen",
           "return_threshold": "Rückkehrschwelle",
@@ -130,10 +130,10 @@
   },
   "exceptions": {
     "not_loaded": {
-      "message": "Home Return Predictor ist nicht eingerichtet."
+      "message": "Homeward ist nicht eingerichtet."
     },
     "unknown_person": {
-      "message": "{entity_id} wird von Home Return Predictor nicht verfolgt."
+      "message": "{entity_id} wird von Homeward nicht verfolgt."
     },
     "update_failed": {
       "message": "Vorhersage für {person} fehlgeschlagen: {error}"

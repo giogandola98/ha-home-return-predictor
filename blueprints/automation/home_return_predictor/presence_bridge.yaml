@@ -1,5 +1,5 @@
 blueprint:
-  name: Home Return Predictor - presence bridge
+  name: Homeward - presence bridge
   description: >
     Mirrors "someone is returning" (and optionally "someone is home") into an
     input_boolean, for tools that only accept an on/off presence or occupancy
@@ -8,7 +8,7 @@ blueprint:
   domain: automation
   homeassistant:
     min_version: 2024.10.0
-  source_url: https://github.com/giogandola98/ha-home-return-predictor/blob/main/blueprints/automation/home_return_predictor/presence_bridge.yaml
+  source_url: https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/presence_bridge.yaml
   input:
     target:
       name: Target input_boolean
