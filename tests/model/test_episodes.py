@@ -379,3 +379,27 @@ def test_from_columns_rejects_invalid_original_kind(bad) -> None:
     cols["ok"] = bad
     with pytest.raises(ValueError):
         EpisodeStore.from_columns(cols)
+
+
+def test_merge_reimporting_an_excluded_row_is_no_change() -> None:
+    """Phase 2 follow-up (a): the stored row is kind ``x`` with original kind ``e``;
+    the same absence re-imported as ``e`` leaves the store as it is."""
+    store = EpisodeStore([_ep(0, kind="e", source="r")])
+    store.exclude(T0 - timedelta(hours=1), T0 + timedelta(hours=1))
+    before = store.to_columns()
+    assert store.merge([_ep(0, kind="e", source="r")]) == 0
+    assert store.to_columns() == before
+    # a re-import with another original kind is a real change
+    assert store.merge([_ep(0, kind="t", source="r")]) == 1
+    assert store.to_columns()["ok"] == "t"
+
+
+def test_merge_finds_overlaps_when_stored_rows_overlap_each_other() -> None:
+    """Phase 2 follow-up (b): no one-row lookback. A long stored row overlapped by a
+    shorter later one must still be found by an incoming row inside it."""
+    long_row = _ep(0, hours=10, source="m")
+    short_row = _ep(60, hours=1, source="m")
+    store = EpisodeStore([long_row, short_row])  # add() does not dedupe
+    incoming = _ep(300, hours=1, source="r")  # 05:00-06:00, inside long_row only
+    assert store.merge([incoming]) == 1
+    assert store.all() == [short_row, incoming]

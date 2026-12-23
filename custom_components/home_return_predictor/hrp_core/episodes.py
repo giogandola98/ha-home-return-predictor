@@ -144,6 +144,9 @@ class EpisodeStore:
     def __init__(self, episodes: Iterable[Episode] = ()) -> None:
         self._items: list[Episode] = []
         self._orig: list[str] = []  # original kind while excluded, else "-"
+        # Upper bound of every stored duration (never lowered on removal): any row
+        # overlapping a time t departs after t - _max_span, which bounds the lookback.
+        self._max_span = timedelta(0)
         for ep in episodes:
             self.add(ep)
 
@@ -175,6 +178,7 @@ class EpisodeStore:
             return False
         self._items.insert(idx, ep)
         self._orig.insert(idx, orig)
+        self._max_span = max(self._max_span, ep.duration)
         if len(self._items) > MAX_EPISODES:
             del self._items[0]
             del self._orig[0]
@@ -200,7 +204,7 @@ class EpisodeStore:
             matches = self._matches(ep, tolerance)
             if any(SOURCES.index(self._items[i].source) > rank for i in matches):
                 continue
-            if len(matches) == 1 and self._items[matches[0]] == ep:
+            if len(matches) == 1 and self._same(matches[0], ep):
                 continue  # already stored as is
             excluded = [i for i in matches if self._items[i].kind == "x"]
             for i in sorted(matches, reverse=True):
@@ -212,16 +216,24 @@ class EpisodeStore:
                 changed += self._place(ep, "e")
         return changed
 
+    def _same(self, i: int, ep: Episode) -> bool:
+        """Whether merging ``ep`` over row ``i`` would leave the row as it is
+        (an excluded row re-imported with its original kind counts as identical)."""
+        cur = self._items[i]
+        if cur == ep:
+            return True
+        return cur.kind == "x" and self._orig[i] == ep.kind and replace(ep, kind="x") == cur
+
     def _matches(self, ep: Episode, tolerance: timedelta) -> list[int]:
         """Indices of stored episodes ``ep`` would duplicate (see :meth:`merge`).
 
-        Stored episodes do not overlap each other, so only the one departing just
-        before the window can reach into it from the past.
+        Stored rows may overlap each other (``add`` and ``from_columns`` do not
+        dedupe), so every row departing up to ``_max_span`` before ``ep`` is
+        checked, not only the previous one.
         """
-        lo = bisect_left(self._items, ep.left_at - tolerance, key=lambda e: e.left_at)
+        start = ep.left_at - max(tolerance, self._max_span)
+        lo = bisect_left(self._items, start, key=lambda e: e.left_at)
         out: list[int] = []
-        if lo > 0 and self._items[lo - 1].returned_at > ep.left_at:
-            out.append(lo - 1)
         end = max(ep.returned_at, ep.left_at + tolerance)
         i = lo
         while i < len(self._items) and self._items[i].left_at <= end:
@@ -316,6 +328,7 @@ class EpisodeStore:
         rows = rows[-MAX_EPISODES:]
         store = cls()
         store._items = [ep for ep, _ in rows]
+        store._max_span = max((ep.duration for ep in store._items), default=timedelta(0))
         store._orig = [
             (o if o in "et" else "e") if ep.kind == "x" else _NOT_EXCLUDED for ep, o in rows
         ]

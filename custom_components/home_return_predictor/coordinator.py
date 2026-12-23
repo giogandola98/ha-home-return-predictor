@@ -404,9 +404,31 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                         await asyncio.wait([future])
                     except asyncio.CancelledError:
                         continue
+                if not future.cancelled() and (err := future.exception()) is not None:
+                    # Retrieved so asyncio does not log "Future exception was never
+                    # retrieved"; the caller is gone, so it is only logged here.
+                    _LOGGER.debug("Model job failed after its caller was cancelled: %r", err)
                 raise
 
     # ------------------------------------------------------------------ setup
+
+    def _quarantine_block(self, person_id: str, block: Any, reason: object) -> None:
+        """Keep an unreadable stored person block under ``quarantine``.
+
+        Never let the next save overwrite the permanent history: the raw block is
+        preserved on every save (newest last, at most ``QUARANTINE_MAX_BLOCKS``).
+        """
+        blocks = self._quarantine.setdefault(person_id, [])
+        blocks.append(block)
+        del blocks[:-QUARANTINE_MAX_BLOCKS]
+        self._mark_changed()
+        _LOGGER.error(
+            "Stored episodes of %s are unreadable (%s): starting over from the "
+            "recorder history; the stored block is kept under %r in the store",
+            person_id,
+            reason,
+            QUARANTINE_KEY,
+        )
 
     async def _async_setup(self) -> None:
         """Load stored models, catch up presence, subscribe, bootstrap history."""
@@ -426,6 +448,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         to_bootstrap: list[str] = []
         for person_id in self.person_ids:
             pdata = stored_persons.get(person_id)
+            if pdata is not None and not isinstance(pdata, dict):
+                self._quarantine_block(person_id, pdata, "not a mapping")
             if not isinstance(pdata, dict):
                 pdata = {}
             presence = pdata.get("presence")
@@ -438,19 +462,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                         _load_model, pdata, self.model_config
                     )
                 except (KeyError, TypeError, ValueError, AttributeError) as err:
-                    # Never let the next save overwrite the permanent history: the raw
-                    # block is kept under ``quarantine`` (preserved on every save).
-                    blocks = self._quarantine.setdefault(person_id, [])
-                    blocks.append(pdata)
-                    del blocks[:-QUARANTINE_MAX_BLOCKS]
-                    self._mark_changed()
-                    _LOGGER.error(
-                        "Stored episodes of %s are unreadable (%s): starting over from the "
-                        "recorder history; the stored block is kept under %r in the store",
-                        person_id,
-                        err,
-                        QUARANTINE_KEY,
-                    )
+                    self._quarantine_block(person_id, pdata, err)
             is_home = presence.get("is_home")
             runtime = PersonRuntime(
                 entity_id=person_id,

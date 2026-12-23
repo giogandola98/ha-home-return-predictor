@@ -321,3 +321,26 @@ async def test_malformed_gps_block_does_not_fail_the_setup(
     model = entry.runtime_data.persons[A].model
     assert model.episode_counts() == episodes
     assert "quarantine" not in hass_storage[KEY]["data"]
+
+
+@pytest.mark.parametrize("raw", [["not", "a", "dict"], "garbage", 42])
+async def test_non_dict_person_block_is_quarantined(
+    hass: HomeAssistant, hass_storage: dict[str, Any], caplog: pytest.LogCaptureFixture, raw: Any
+) -> None:
+    """Phase 2 follow-up (d): a stored person block that is not a dict is kept under
+    ``quarantine`` instead of being silently replaced by an empty person."""
+    hass_storage[KEY] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": KEY,
+        "data": {"schema": 3, "persons": {A: raw}},
+    }
+    hass.states.async_set(A, "home", person_attrs("A"))
+    with caplog.at_level(logging.ERROR):
+        entry = await _setup(hass)
+    assert "unreadable" in caplog.text
+    assert entry.runtime_data.persons[A].model.episode_counts() == {"e": 0, "t": 0, "x": 0}
+    await entry.runtime_data.storage.async_save(entry.runtime_data._store_data())
+    data = hass_storage[KEY]["data"]
+    assert data["quarantine"][A] == [raw]
+    assert isinstance(data["persons"][A], dict)
