@@ -132,8 +132,14 @@ It is built in three steps.
    minutes, and mixes the two by that share `ρ = (joint + 1) / (total + 3)` (a third
    at the start; counted from the stored absences on the first start of 0.7.0). Two
    people whose latest positions are within 300 m of each other while both are moving
-   are in the same car right now: they count as one. The coordinates are used in
-   memory only, never stored, logged or shown in diagnostics.
+   are in the same car right now: they count as one. An arrival of two people who
+   were in the same car in the 10 minutes before is not counted for `ρ` (the car is
+   the co-location's business). The count from the stored absences, which keep no
+   positions, cannot tell them apart: it is a starting point that the live counting
+   refines. With three or more people one `ρ` for the whole household is an
+   approximation (it mixes "all independent" and "all together"); removing a person
+   keeps the counts. The coordinates are used in memory only, never stored, logged
+   or shown in diagnostics.
 
 A person **at home** has probability 100% and `returning` off.
 
@@ -304,7 +310,7 @@ House:
 All house entities have the attributes `occupied`, `persons_home`,
 `returning_persons`, `mode`, `advisory`, `away_probability` (the house distribution
 of the persons away at the horizon, also with someone home), `co_arrival` (the learnt
-share `ρ` of joint returns), `together` (lists of persons in the same car now) and
+share `ρ` of joint returns; only with two or more persons), `together` (lists of persons in the same car now) and
 `candidates` (the binary sensor also `returning_names`). `candidates` is the list of away people with
 probability ≥ 25%, sorted by ETA: `[{person, probability, eta, advisory}]` with
 `probability` in **%** (like the sensors), `eta` in ISO 8601 (or `null`) and

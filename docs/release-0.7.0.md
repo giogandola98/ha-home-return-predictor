@@ -63,7 +63,13 @@ persons away:
 - `ρ` is learnt: each time someone comes home to an empty house, Homeward notes
   whether a second person arrived within 5 minutes; `ρ = (joint + 1) / (total + 3)`. On
   the first start of 0.7.0 it is counted once from the stored absences (in the
-  background), then it keeps learning at every arrival;
+  background), then it keeps learning at every arrival. A live arrival of two people
+  who were in the same car in the 10 minutes before is not counted (the co-location
+  handles it); the stored absences keep no positions, so the first count includes
+  them: a prior that the live counting refines. A presence flap of the first person
+  home within the 5 minutes is the same arrival;
+- with three or more people, one `ρ` for the household is an approximation; removing
+  a person keeps the counts;
 - two people whose latest positions are within **300 m** of each other while both
   move are in the same car: they count as one person until they part.
 
@@ -80,7 +86,8 @@ What changes in the entities:
   distribution (quantile, median, q25/q75).
 - The `away_probability` attribute is the same distribution at the horizon, also with
   someone home.
-- New attributes on the house entities: `co_arrival` (the share `ρ`) and `together`
+- New attributes on the house entities: `co_arrival` (the share `ρ`, with two or more
+  persons) and `together`
   (lists of persons in the same car now). The diagnostics show the counts behind `ρ`.
 
 Coordinates are used **in memory only**: they are never stored, logged or included in
@@ -96,7 +103,8 @@ Settings → Repairs shows a warning (one per problem, dismissible) when:
 - the **home zone** does not exist or has no coordinates.
 
 The warning disappears by itself when the problem is fixed, when the person is removed
-from Homeward, or when the integration is removed. A tracker that is unavailable at
+from Homeward, or when the integration is disabled or removed. It survives a restart
+(a tracker not reporting yet keeps it) and a dismissed warning stays dismissed. A tracker that is unavailable at
 start-up does not raise it.
 
 ### Numbers
