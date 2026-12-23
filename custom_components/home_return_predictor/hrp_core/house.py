@@ -93,13 +93,26 @@ class CoArrival:
         return cls(joint=j, total=n)
 
 
+def same_departure(left: datetime | None, other: datetime | None) -> bool:
+    """Two persons who left within ``CO_ARRIVAL_WINDOW_MINUTES`` of each other are
+    taken to be in the same car: their arrivals do not teach the co-arrival share
+    (the GPS co-location misses most shared trips of a phone reporting every few
+    minutes; fix round 1 of Task 15)."""
+    if left is None or other is None:
+        return False
+    return abs((left - other).total_seconds()) <= CO_ARRIVAL_WINDOW_MINUTES * 60.0
+
+
 def co_arrival_from_episodes(
     episodes: Mapping[str, Iterable[tuple[float, float, str]]], until: datetime
 ) -> CoArrival:
     """The co-arrival counts the stored absences imply (warm-up after an upgrade).
 
     ``episodes``: per person ``(left epoch, returned epoch, kind)``. A first arrival is
-    a return while every person was away; only first arrivals before ``until`` count.
+    a return while every person was away; only first arrivals before ``until`` count,
+    and not those of a pair that left together (``same_departure``). The stored
+    absences keep no positions: the GPS co-location of the live rule is not applied
+    (a prior that the live counting refines).
     O(E log E) over all the persons' episodes: run on a snapshot, outside the locks.
     """
     events: list[tuple[float, int, str, float]] = []
@@ -115,15 +128,18 @@ def co_arrival_from_episodes(
     events.sort()
     away: dict[str, int] = {}
     back_of: dict[str, float] = {}
+    left_of: dict[str, float] = {}
     limit = until.timestamp()
     window = CO_ARRIVAL_WINDOW_MINUTES * 60.0
     for ts, leaving, pid, back in events:
         if leaving:
             away[pid] = away.get(pid, 0) + 1
-            back_of[pid] = back
+            back_of[pid], left_of[pid] = back, ts
             continue
         if len(away) == len(persons) and ts < limit:
-            co.add(any(abs(back_of[q] - ts) <= window for q in persons if q != pid))
+            others = [q for q in persons if q != pid]
+            if not any(abs(left_of[q] - left_of[pid]) <= window for q in others):
+                co.add(any(abs(back_of[q] - ts) <= window for q in others))
         away[pid] -= 1
         if not away[pid]:
             del away[pid]

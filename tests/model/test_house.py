@@ -218,6 +218,13 @@ def test_co_arrival_from_stored_episodes() -> None:
     assert co_arrival_from_episodes({"a": episodes["a"]}, until=T0 + timedelta(days=9)).total == 0
 
 
+def test_a_pair_that_left_together_is_no_co_arrival_observation() -> None:
+    """Fix round 1: left within 5 min of each other = the same car (no GPS needed)."""
+    episodes = {"a": [_ep(0, 8), _ep(24, 32)], "b": [_ep(0.05, 8.03), _ep(25, 32.05)]}
+    co = co_arrival_from_episodes(episodes, until=T0 + timedelta(days=3))
+    assert (co.joint, co.total) == (1, 1)  # day 0 left together: not counted
+
+
 # -------------------------------------------------------------- privacy
 def test_coordinates_never_reach_the_stored_blocks() -> None:
     tz = UTC

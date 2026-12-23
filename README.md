@@ -133,10 +133,10 @@ It is built in three steps.
    at the start; counted from the stored absences on the first start of 0.7.0). Two
    people whose latest positions are within 300 m of each other while both are moving
    are in the same car right now: they count as one. An arrival of two people who
-   were in the same car in the 10 minutes before is not counted for `ρ` (the car is
-   the co-location's business). The count from the stored absences, which keep no
-   positions, cannot tell them apart: it is a starting point that the live counting
-   refines. With three or more people one `ρ` for the whole household is an
+   left within 5 minutes of each other, or were in the same car in the 10 minutes
+   before, is not counted for `ρ` (`ρ` is about people coming back on their own at
+   the same time). The count from the stored absences applies the departure rule
+   only (they keep no positions): a starting point that the live counting refines. With three or more people one `ρ` for the whole household is an
    approximation (it mixes "all independent" and "all together"); removing a person
    keeps the counts. The coordinates are used in memory only, never stored, logged
    or shown in diagnostics.

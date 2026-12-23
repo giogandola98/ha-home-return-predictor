@@ -833,11 +833,17 @@ def replay_house(
     scored (Brier of F(H) for the learnt rho, 0 and 1; q25 coverage, informative).
     At each first arrival into the empty house the learner observes as the
     integration does (skipped when the arriving person was co-located with another
-    in the 10 min before), and the ground truth counts the same with the timelines'
-    shared trajectories in place of the GPS. Persons are not stepped while someone is
-    home (not needed for the house).
+    in the 10 min before, or left within 5 min of another), and the ground truth
+    counts the same with the timelines' shared trajectories in place of the GPS.
+    Persons are not stepped while someone is home (not needed for the house).
     """
-    from .house import CO_ARRIVAL_WINDOW_MINUTES, CoArrival, colocated_pairs, house_distribution
+    from .house import (
+        CO_ARRIVAL_WINDOW_MINUTES,
+        CoArrival,
+        colocated_pairs,
+        house_distribution,
+        same_departure,
+    )
     from .model import PersonModel
     from .synthetic import DEFAULT_START
 
@@ -924,7 +930,8 @@ def replay_house(
             seen = any(
                 str(i) in pair for m in probes for pair in pairs_at(ts - timedelta(minutes=m))
             )
-            if not seen:  # the learner (the integration's rule, I4)
+            seen = seen or any(same_departure(a.left_at, ab.left_at) for a in others.values())
+            if not seen:  # the learner (the integration's rules)
                 co.observe(ts, [a.returned_at for a in others.values()])
             shared = ab.seed is not None and any(a.seed == ab.seed for a in others.values())
             if not shared:  # the truth: the same definition on the timelines

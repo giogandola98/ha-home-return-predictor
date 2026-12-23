@@ -233,6 +233,7 @@ async def test_co_arrival_share_is_learnt_live_and_stored(
     await coordinator.async_wait_rescore()  # the warm-up from the stored absences
     start = (coordinator.co_arrival.joint, coordinator.co_arrival.total)
     await _leave(hass, ALICE, "Alice")
+    freezer.tick(timedelta(minutes=30))  # not together (fix round 1: left together is)
     await _leave(hass, BOB, "Bob")
     freezer.tick(timedelta(hours=2))
     hass.states.async_set(ALICE, "home", person_attrs("Alice"))
@@ -246,6 +247,7 @@ async def test_co_arrival_share_is_learnt_live_and_stored(
     )
     # out again; Bob back first, Alice 20 min later: not together (resolved on update)
     await _leave(hass, ALICE, "Alice")
+    freezer.tick(timedelta(minutes=30))
     await _leave(hass, BOB, "Bob")
     freezer.tick(timedelta(hours=1))
     hass.states.async_set(BOB, "home", person_attrs("Bob"))
@@ -405,6 +407,7 @@ async def test_a_live_co_arrival_during_the_warm_up_is_kept(
         task = hass.async_create_task(coordinator._async_warm_co_arrival())
         await hass.async_add_executor_job(started.wait, 5)
         await _leave(hass, ALICE, "Alice")
+        freezer.tick(timedelta(minutes=30))  # apart (left together is no observation)
         await _leave(hass, BOB, "Bob")
         freezer.tick(timedelta(hours=1))
         hass.states.async_set(ALICE, "home", person_attrs("Alice"))
@@ -445,6 +448,7 @@ async def test_a_presence_flap_of_the_first_arrival_is_one_observation(
     coordinator = entry.runtime_data
     assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (0, 0)
     await _leave(hass, ALICE, "Alice")
+    freezer.tick(timedelta(minutes=30))
     await _leave(hass, BOB, "Bob")
     freezer.tick(timedelta(hours=2))
     for state in ("home", "not_home", "home"):  # the flap at the zone edge
@@ -471,6 +475,7 @@ async def test_arrivals_in_the_same_car_do_not_teach_rho(
     entry = await _plain_setup(hass, [ALICE, BOB])
     coordinator = entry.runtime_data
     await _leave(hass, ALICE, "Alice")
+    freezer.tick(timedelta(minutes=30))  # apart: only the GPS says "same car"
     await _leave(hass, BOB, "Bob")
     freezer.tick(timedelta(hours=3))
     for minute in range(6):
@@ -521,3 +526,23 @@ async def test_a_failing_colocation_test_does_not_fail_the_update(
     logged = [r for r in caplog.records if "co-location" in r.getMessage()]
     assert len(logged) == 1 and logged[0].levelno == logging.DEBUG
     assert str(HOME_LAT) not in logged[0].getMessage()
+
+
+async def test_arrivals_of_a_pair_that_left_together_do_not_teach_rho(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """Fix round 1: left within 5 min of each other is the same car, GPS or not."""
+    entry = await _plain_setup(hass, [ALICE, BOB])
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    freezer.tick(timedelta(minutes=2))
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=2))
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=1))
+    hass.states.async_set(BOB, "home", person_attrs("Bob"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=10))
+    await coordinator.async_refresh()
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (0, 0)

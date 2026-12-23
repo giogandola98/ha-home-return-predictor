@@ -97,6 +97,7 @@ from .hrp_core.house import (
     colocated_pairs,
     episodes_of_columns,
     house_distribution,
+    same_departure,
 )
 from .hrp_core.maturity import MaturityReport
 from .hrp_core.migrate import from_epoch, person_block, to_epoch
@@ -817,7 +818,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         the others who were away; one of them arriving within it makes it joint. The
         first person coming home again within it (a presence flap) changes nothing. A
         first arrival of a person co-located with another in the last
-        ``COLOCATION_MAX_AGE_MINUTES`` is not an observation.
+        ``COLOCATION_MAX_AGE_MINUTES``, or who left together with another
+        (``same_departure``), is not an observation.
         """
         window = timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES)
         pending = self._co_pending
@@ -837,6 +839,9 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         recent = ts - timedelta(minutes=COLOCATION_MAX_AGE_MINUTES)
         if any(person_id in pair and seen >= recent for pair, seen in self._co_together.items()):
             return  # arrived in the same car: the co-location's business, not rho's
+        left = self.persons[person_id].left_at
+        if any(same_departure(left, self.persons[pid].left_at) for pid in others_away):
+            return  # left together: the same car, GPS or not
         self._co_pending = (person_id, ts, dict.fromkeys(others_away))
 
     @callback

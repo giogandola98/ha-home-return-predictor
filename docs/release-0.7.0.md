@@ -63,10 +63,10 @@ persons away:
 - `ρ` is learnt: each time someone comes home to an empty house, Homeward notes
   whether a second person arrived within 5 minutes; `ρ = (joint + 1) / (total + 3)`. On
   the first start of 0.7.0 it is counted once from the stored absences (in the
-  background), then it keeps learning at every arrival. A live arrival of two people
-  who were in the same car in the 10 minutes before is not counted (the co-location
-  handles it); the stored absences keep no positions, so the first count includes
-  them: a prior that the live counting refines. A presence flap of the first person
+  background), then it keeps learning at every arrival. An arrival of two people who
+  left within 5 minutes of each other, or (live only) were in the same car in the 10
+  minutes before, is not counted; the stored absences keep no positions, so the first
+  count uses the departures only: a prior that the live counting refines. A presence flap of the first person
   home within the 5 minutes is the same arrival;
 - with three or more people, one `ρ` for the household is an approximation; removing
   a person keeps the counts;
@@ -110,21 +110,25 @@ start-up does not raise it.
 ### Numbers
 
 `python scripts/evaluate.py --scenario all --check baseline thresholds` (seeds 1–3,
-also the CI gate). The habit side is unchanged from 0.6.0 (A1–A5: same values; the gate is about 2.5 minutes longer for A12). The
+also the CI gate). The habit side is unchanged from 0.6.0 (A1–A5: same values; the gate is about 3 minutes longer for A12). The
 house is new (A12, the couple scenario, both partners replayed as one house, 10-minute
 landmarks of every empty period):
 
-| q25 coverage of the house's first arrival (target 0.25) | seed 1 | seed 2 | seed 3 |
+| A12 (couple scenario) | seed 1 | seed 2 | seed 3 |
 |---|---|---|---|
-| independent persons (0.6.0) | 0.090 | 0.092 | 0.078 |
-| 0.7.0 (learnt `ρ`, same car) | 0.112 | 0.115 | 0.100 |
-| each partner's own q25, same steps | 0.134 | 0.150 | 0.125 |
+| learnt `ρ` | 0.090 | 0.102 | 0.112 |
+| true co-arrival rate (independent trips, the other within 5 min) | 0.081 | 0.105 | 0.105 |
+| q25 coverage: independent (0.6.0) / 0.7.0 / persons (informative) | 0.090 / 0.097 / 0.134 | 0.092 / 0.099 / 0.150 | 0.078 / 0.083 / 0.125 |
 
-The house aggregation moves the coverage towards 0.25 and stays within 0.08 of the
-coverage of its inputs. The absolute 0.25 is not reached on the synthetic schedules:
-their returns are more regular than the habit kernels assume, so each person's own
-q25 is early (the same effect the reliability check A5 allows for). On real data the
-persons' own coverage was 0.24 (0.6.0 replay).
+Brier of the house probability within the horizon, pooled over 16 858 steps: 0.0458
+with the learnt `ρ`, 0.0463 with `ρ = 0` (0.6.0's independence), 0.0476 with `ρ = 1`.
+The gate requires the learnt `ρ` within 0.10 of the true rate on every seed and its
+Brier no worse than the better extreme plus 0.002.
+
+Without the departure rule the learnt `ρ` was 0.37–0.43: the synthetic phones report
+every few minutes, so the GPS co-location sees only about a third of the trips made
+together, and the rest taught `ρ`. The q25 coverage stays below 0.25 because each
+person's own q25 is early on the synthetic schedules (the effect A5 allows for).
 
 ## Upgrading
 
