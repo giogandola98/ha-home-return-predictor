@@ -827,15 +827,21 @@ async def test_cancelled_model_job_keeps_the_lock_until_the_job_finished(
 
 
 async def test_cancelled_model_job_retrieves_the_job_exception(
-    hass: HomeAssistant, loaded_entry: MockConfigEntry
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Phase 2 follow-up (c): a job failing after its caller was cancelled must not
-    leave 'Future exception was never retrieved' behind."""
+    leave 'Future exception was never retrieved' behind; it is logged as a warning."""
+    import gc
+
     coordinator = loaded_entry.runtime_data
     runtime = coordinator.persons[ALICE]
     started, release = threading.Event(), threading.Event()
     futures: list[asyncio.Future[Any]] = []
     real_add = hass.async_add_executor_job
+    reported: list[str] = []
+    loop = asyncio.get_running_loop()
+    old_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, ctx: reported.append(str(ctx.get("message"))))
 
     def job() -> None:
         started.set()
@@ -847,19 +853,24 @@ async def test_cancelled_model_job_retrieves_the_job_exception(
         futures.append(future)
         return future
 
-    with patch.object(hass, "async_add_executor_job", add_job):
-        task = hass.async_create_task(coordinator._async_model_job(runtime, job))
+    try:
+        with patch.object(hass, "async_add_executor_job", add_job):
+            task = hass.async_create_task(coordinator._async_model_job(runtime, job))
+            await asyncio.sleep(0)
+        await real_add(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert task.cancelled() and not runtime.lock.locked()
+        assert len(futures) == 1 and futures[0].done()
+        futures.clear()
+        del task
+        gc.collect()
         await asyncio.sleep(0)
-    await real_add(started.wait, 5)
-    task.cancel()
-    await asyncio.sleep(0.05)
-    release.set()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
-    assert task.cancelled() and not runtime.lock.locked()
-    (future,) = futures
-    assert future.done()
-    # asyncio logs the "never retrieved" error from __del__ iff this flag is still set
-    # (checked before the test itself retrieves the exception, which clears it)
-    assert future._log_traceback is False  # type: ignore[attr-defined]
-    assert isinstance(future.exception(), RuntimeError)
+    finally:
+        loop.set_exception_handler(old_handler)
+    assert not any("never retrieved" in m for m in reported), reported
+    assert "job failed after cancel" in caplog.text
+    assert any(r.levelname == "WARNING" and "cancelled" in r.getMessage() for r in caplog.records)

@@ -267,3 +267,37 @@ def test_departure_kernel_is_circular_over_midnight() -> None:
     s = Situation(_at(day, 0, 15), _at(day, 1), "w")  # 45 min after 23:30, over midnight
     ((_, w),) = residuals(_expert("departure", aware=False), history, s)
     assert w == pytest.approx(math.exp(-0.5 * (45 / 75) ** 2))
+
+
+def test_elapsed_minutes_are_real_minutes_across_the_dst_night() -> None:
+    """Fix round 1: local-aware inputs sharing one tzinfo must not give wall-clock time."""
+    night = date(2026, 3, 29)  # spring forward in Rome: 02:00 -> 03:00
+    s = Situation(_at(night, 1, tz=ROME), _at(night, 9, tz=ROME), "r")
+    assert s.elapsed_minutes == 420
+    assert s.left_at.tzinfo is UTC and s.now.tzinfo is UTC
+    past = _ep(_at(date(2026, 3, 22), 1, tz=ROME), 600, tz=ROME)  # 01:00 -> 11:00
+    history = prepare([past], None, ROME)
+    for expert in _views("departure") + _views("duration"):
+        assert [round(r) for r, _ in residuals(expert, history, s)] == [180], expert.name
+
+
+def test_clock_view_dst_behaviour_is_pinned() -> None:
+    """The clock view works on wall-clock offsets (documented in the module):
+    the current absence is right across DST, a past DST-crossing episode is off by
+    the shift."""
+    # current absence across spring forward; past 01:00 -> 10:00 local (540 min)
+    past = _ep(_at(date(2026, 3, 22), 1, tz=ROME), 540, tz=ROME)
+    night = date(2026, 3, 29)
+    s = Situation(_at(night, 1, tz=ROME), _at(night, 9, tz=ROME), "r")
+    clock = _expert("clock", aware=False)
+    ((r, _),) = residuals(clock, prepare([past], None, ROME), s)
+    assert round(r) == 60  # back at 10:00 local, as that episode was
+    # past episode across spring forward: 01:00 -> 10:00 local is 480 real minutes
+    crossing = Episode(_at(night, 1, tz=ROME), _at(night, 10, tz=ROME), "e", "r", "l")
+    history = prepare([crossing], None, ROME)
+    week = date(2026, 4, 5)
+    at_8 = Situation(_at(week, 1, tz=ROME), _at(week, 8, tz=ROME), "r")
+    ((r, _),) = residuals(clock, history, at_8)
+    assert round(r) == 60  # wall clock says 120 (it returned at 10:00): off by the shift
+    at_9 = Situation(_at(week, 1, tz=ROME), _at(week, 9, tz=ROME), "r")
+    assert residuals(clock, history, at_9) == []  # "already over" although it ran to 10:00

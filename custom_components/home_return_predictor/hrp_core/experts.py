@@ -29,7 +29,7 @@ import math
 from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, tzinfo
+from datetime import UTC, date, datetime, tzinfo
 from typing import Literal
 
 from .clock import EvidenceClock
@@ -47,7 +47,11 @@ SHORT_MEMORY_HALF_LIFE_DAYS = 30.0
 
 @dataclass(frozen=True, slots=True)
 class Situation:
-    """The absence being predicted: departure, the current time, the day type."""
+    """The absence being predicted: departure, the current time, the day type.
+
+    Both datetimes are normalised to UTC, so elapsed time is real time even when
+    the inputs share a local tzinfo across a DST change.
+    """
 
     left_at: datetime
     now: datetime
@@ -58,6 +62,7 @@ class Situation:
             value = getattr(self, name)
             if value.tzinfo is None or value.utcoffset() is None:
                 raise ValueError(f"{name} must be timezone-aware")
+            object.__setattr__(self, name, value.astimezone(UTC))
         if self.now < self.left_at:
             raise ValueError("now is before left_at")
         if self.day_type not in DAY_TYPES:
@@ -78,11 +83,12 @@ class Expert:
 
 def _make_experts() -> tuple[Expert, ...]:
     out: list[Expert] = []
-    for view in ("departure", "clock"):
+    views: tuple[View, ...] = ("departure", "clock")
+    for view in views:
         for aware in (True, False):
             for short in (False, True):
                 name = f"{view}_{'aware' if aware else 'blind'}_{'short' if short else 'long'}"
-                out.append(Expert(name, view, aware, short))  # type: ignore[arg-type]
+                out.append(Expert(name, view, aware, short))
     out.append(Expert("duration", "duration", False, False))
     return tuple(out)
 
@@ -125,7 +131,7 @@ class PreparedHistory:
         self.dur: list[float] = []
         self.tod: list[float] = []
         self.weekday: list[int] = []
-        self.dtype: list[str] = []
+        self.dtype: list[DayType] = []
         self.rank: list[int] = []  # observed days up to and including the episode's day
         for ep in episodes:
             local = ep.left_at.astimezone(tz)
@@ -137,7 +143,7 @@ class PreparedHistory:
             self.rank.append(bisect_right(self.days, local.date()))
         self._abs_key: tuple[datetime, str] | None = None
         self._abs_cache: tuple[list[float], list[float], list[float]] = ([], [], [])
-        self._clock_key: tuple[datetime, datetime, str] | None = None
+        self._clock_key: tuple[datetime, datetime] | None = None
         self._clock_cache: list[tuple[int, float, float]] = []
 
     def __len__(self) -> int:
@@ -160,7 +166,7 @@ class PreparedHistory:
                 delta = min(delta, DAY_MINUTES - delta) / DEPARTURE_SIGMA_MINUTES
                 dep.append(math.exp(-0.5 * delta * delta))
             day = [
-                day_weight(w, k, wd, s.day_type)  # type: ignore[arg-type]
+                day_weight(w, k, wd, s.day_type)
                 for w, k in zip(self.weekday, self.dtype, strict=True)
             ]
             mem = [0.5 ** ((now_rank - r) / SHORT_MEMORY_HALF_LIFE_DAYS) for r in self.rank]
@@ -169,7 +175,7 @@ class PreparedHistory:
 
     def clock_kernel(self, s: Situation) -> list[tuple[int, float, float]]:
         """(episode index, residual, log-ratio kernel) of the clock view at ``s``."""
-        key = (s.left_at, s.now, s.day_type)
+        key = (s.left_at, s.now)  # the kernel does not depend on the day type
         if self._clock_key != key:
             d = s.elapsed_minutes
             c = _tod_minutes(s.now.astimezone(self.tz))

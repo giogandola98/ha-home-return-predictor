@@ -406,8 +406,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                         continue
                 if not future.cancelled() and (err := future.exception()) is not None:
                     # Retrieved so asyncio does not log "Future exception was never
-                    # retrieved"; the caller is gone, so it is only logged here.
-                    _LOGGER.debug("Model job failed after its caller was cancelled: %r", err)
+                    # retrieved"; the caller is gone, so it is logged here.
+                    _LOGGER.warning("Model job failed after its caller was cancelled: %r", err)
                 raise
 
     # ------------------------------------------------------------------ setup

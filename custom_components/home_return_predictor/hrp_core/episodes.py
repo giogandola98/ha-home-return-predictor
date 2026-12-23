@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -123,6 +124,9 @@ def build_episodes(
 
 MAX_EPISODES = 5000
 MERGE_TOLERANCE = timedelta(minutes=10)
+# Rows longer than this are also tracked in a side registry, so the merge lookback
+# stays this short however long the longest stored row is (exact, see _matches).
+LONG_ROW = timedelta(days=1)
 COLUMNS_VERSION = 1
 _NOT_EXCLUDED = "-"
 _ORIG_KINDS = frozenset({"e", "t", _NOT_EXCLUDED})  # valid ``ok`` elements
@@ -144,9 +148,8 @@ class EpisodeStore:
     def __init__(self, episodes: Iterable[Episode] = ()) -> None:
         self._items: list[Episode] = []
         self._orig: list[str] = []  # original kind while excluded, else "-"
-        # Upper bound of every stored duration (never lowered on removal): any row
-        # overlapping a time t departs after t - _max_span, which bounds the lookback.
-        self._max_span = timedelta(0)
+        # (left_at, returned_at) of the stored rows longer than LONG_ROW, with counts.
+        self._long: Counter[tuple[datetime, datetime]] = Counter()
         for ep in episodes:
             self.add(ep)
 
@@ -178,11 +181,21 @@ class EpisodeStore:
             return False
         self._items.insert(idx, ep)
         self._orig.insert(idx, orig)
-        self._max_span = max(self._max_span, ep.duration)
+        if ep.duration > LONG_ROW:
+            self._long[(ep.left_at, ep.returned_at)] += 1
         if len(self._items) > MAX_EPISODES:
-            del self._items[0]
-            del self._orig[0]
+            self._delete(0)
         return True
+
+    def _delete(self, i: int) -> None:
+        """Remove row ``i`` (the single place rows leave the store)."""
+        ep = self._items.pop(i)
+        del self._orig[i]
+        if ep.duration > LONG_ROW:
+            key = (ep.left_at, ep.returned_at)
+            self._long[key] -= 1
+            if self._long[key] <= 0:
+                del self._long[key]
 
     def merge(self, eps: Iterable[Episode], tolerance: timedelta = MERGE_TOLERANCE) -> int:
         """Merge ``eps`` into the store; precedence l > r > m (``SOURCES``).
@@ -208,8 +221,7 @@ class EpisodeStore:
                 continue  # already stored as is
             excluded = [i for i in matches if self._items[i].kind == "x"]
             for i in sorted(matches, reverse=True):
-                del self._items[i]
-                del self._orig[i]
+                self._delete(i)
             if excluded and ep.kind != "x":  # the user's exclusion survives the replacement
                 changed += self._place(replace(ep, kind="x"), ep.kind)
             else:
@@ -228,12 +240,20 @@ class EpisodeStore:
         """Indices of stored episodes ``ep`` would duplicate (see :meth:`merge`).
 
         Stored rows may overlap each other (``add`` and ``from_columns`` do not
-        dedupe), so every row departing up to ``_max_span`` before ``ep`` is
-        checked, not only the previous one.
+        dedupe), so not only the previous row can reach into ``ep``. Rows up to
+        ``LONG_ROW`` long are found by scanning from ``LONG_ROW`` before ``ep``;
+        longer rows departing earlier come from the ``_long`` registry.
         """
-        start = ep.left_at - max(tolerance, self._max_span)
+        start = ep.left_at - max(tolerance, LONG_ROW)
         lo = bisect_left(self._items, start, key=lambda e: e.left_at)
         out: list[int] = []
+        for left, ret in self._long:
+            if left < start and ret > ep.left_at and left < ep.returned_at:
+                j = bisect_left(self._items, left, key=lambda e: e.left_at)
+                while j < lo and self._items[j].left_at == left:
+                    if self._items[j].returned_at == ret:
+                        out.append(j)
+                    j += 1
         end = max(ep.returned_at, ep.left_at + tolerance)
         i = lo
         while i < len(self._items) and self._items[i].left_at <= end:
@@ -243,7 +263,7 @@ class EpisodeStore:
             if overlap or near:
                 out.append(i)
             i += 1
-        return out
+        return sorted(out)
 
     def remove_departure(self, left_at: datetime, keep_sources: Collection[str] = ()) -> bool:
         """Drop the episode departing at ``left_at`` (whole seconds) unless its source
@@ -251,8 +271,7 @@ class EpisodeStore:
         target = int(left_at.timestamp())
         for i, cur in enumerate(self._items):
             if int(cur.left_at.timestamp()) == target and cur.source not in keep_sources:
-                del self._items[i]
-                del self._orig[i]
+                self._delete(i)
                 return True
         return False
 
@@ -328,7 +347,9 @@ class EpisodeStore:
         rows = rows[-MAX_EPISODES:]
         store = cls()
         store._items = [ep for ep, _ in rows]
-        store._max_span = max((ep.duration for ep in store._items), default=timedelta(0))
+        store._long = Counter(
+            (ep.left_at, ep.returned_at) for ep in store._items if ep.duration > LONG_ROW
+        )
         store._orig = [
             (o if o in "et" else "e") if ep.kind == "x" else _NOT_EXCLUDED for ep, o in rows
         ]

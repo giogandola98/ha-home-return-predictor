@@ -403,3 +403,24 @@ def test_merge_finds_overlaps_when_stored_rows_overlap_each_other() -> None:
     incoming = _ep(300, hours=1, source="r")  # 05:00-06:00, inside long_row only
     assert store.merge([incoming]) == 1
     assert store.all() == [short_row, incoming]
+
+
+@pytest.mark.parametrize("source", ["m", "l"])
+def test_merge_perf_with_one_365_day_row(source: str) -> None:
+    """Fix round 1 (M1): one very long stored row must not make every merge scan
+    its whole span (``m``: replaced by the first merge; ``l``: kept throughout)."""
+    rows = [_ep(i * 480, hours=1, source="m") for i in range(4999)]
+    rows.append(_ep(-10, hours=365 * 24, source=source))
+    store = EpisodeStore(rows)
+    incoming = [_ep(i * 480 + 1, hours=1, source="r") for i in range(5000)]
+    t = time.perf_counter()
+    store.merge(incoming)
+    assert time.perf_counter() - t < 0.5
+
+
+def test_merge_finds_a_multi_day_row_far_before_the_window() -> None:
+    trip = _ep(0, hours=5 * 24, source="m")
+    store = EpisodeStore([trip, _ep(60, hours=1, source="m"), _ep(24 * 60, hours=1, source="m")])
+    incoming = _ep(4 * 24 * 60, hours=1, source="r")  # day 4, inside the trip only
+    assert store.merge([incoming]) == 1
+    assert trip not in store.all() and incoming in store.all() and len(store) == 3
