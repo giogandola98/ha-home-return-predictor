@@ -6,6 +6,7 @@ Used by the pure tests and ``scripts/simulate.py``; not used by the integration.
 from __future__ import annotations
 
 import bisect
+import math
 import random
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -25,6 +26,7 @@ except Exception:  # pragma: no cover - no tzdata available
     DEFAULT_TZ = timezone(timedelta(hours=1))
 
 DEFAULT_START = date(2026, 1, 5)  # a Monday
+_M_PER_DEGREE = 111_195.0  # metres per degree (latitude; longitude at the equator)
 SHIFTS: dict[str, tuple[int, int]] = {"morning": (6, 14), "afternoon": (14, 22), "night": (22, 6)}
 
 
@@ -101,6 +103,10 @@ class _FixWriter:
     def __init__(self, rng: random.Random) -> None:
         self.rng = rng
         self.fixes: list[PositionFix] = []
+        # Direction of the current trajectory from home (radians): the fixes get
+        # coordinates on that ray around a made-up home at (0, 0), for the house
+        # co-location test. Drawn from its own generator, so ``rng`` is untouched.
+        self.bearing: float | None = None
 
     def _emit(self, ts: datetime, true_m: float) -> None:
         r = self.rng.random()
@@ -111,7 +117,13 @@ class _FixWriter:
         else:
             acc = self.rng.uniform(5, 40)
         noisy = max(0.0, true_m + self.rng.gauss(0, acc * 0.5))
-        self.fixes.append(PositionFix(ts=ts, distance_m=noisy, accuracy_m=acc))
+        lat = lon = None
+        if self.bearing is not None:
+            lat = noisy * math.cos(self.bearing) / _M_PER_DEGREE
+            lon = noisy * math.sin(self.bearing) / _M_PER_DEGREE
+        self.fixes.append(
+            PositionFix(ts=ts, distance_m=noisy, accuracy_m=acc, latitude=lat, longitude=lon)
+        )
 
     def drive(self, start: datetime, d0: float, d1: float, kmh: float) -> datetime:
         """Drive from distance d0 to d1 (m); returns arrival time."""
@@ -178,6 +190,9 @@ def _build(
         if total < 15:
             continue  # GPS bounce / tiny outing: no trajectory
         tr = random.Random(ab.seed) if ab.seed is not None else rng
+        # A shared trajectory (same seed) shares its direction: co-located fixes.
+        ray = f"{ab.seed}" if ab.seed is not None else f"{name}:{ab.left_at.isoformat()}"
+        writer.bearing = random.Random(f"bearing:{ray}").uniform(0.0, 2.0 * math.pi)
         dest = ab.destination_km * 1000.0
         kmh = tr.uniform(40, 60)
         here = writer.drive(ab.left_at, 0.0, dest, ab.kmh or kmh)
