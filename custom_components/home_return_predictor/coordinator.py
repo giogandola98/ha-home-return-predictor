@@ -326,6 +326,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self.persons: dict[str, PersonRuntime] = {}
         self.last_predictions: dict[str, Prediction] = {}
         self._lock = asyncio.Lock()
+        self._to_rescore: list[str] = []  # stored models to replay after the setup
         self._unsub_tracking: CALLBACK_TYPE | None = None
         self._unsub_stop: CALLBACK_TYPE | None = None
         self._tracked: set[str] = set()
@@ -432,6 +433,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             if isinstance(blocks, list)
         }
         to_bootstrap: list[str] = []
+        to_rescore: list[str] = []
         for person_id in self.person_ids:
             pdata = stored_persons.get(person_id)
             if pdata is not None and not isinstance(pdata, dict):
@@ -463,6 +465,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             # The stored scores may need a replay (migration, horizon change): saved.
             if model is not None and model.version:
                 self._mark_changed()
+            if model is not None and model.needs_rescore():
+                to_rescore.append(person_id)
             await self._async_model_job(runtime, _take_snapshot, runtime)
             # Bootstrap until it has really succeeded once: a failed or interrupted first
             # bootstrap must not leave the person on an empty model forever. Re-merging is
@@ -489,10 +493,39 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._unsub_flush = async_track_time_interval(
             self.hass, self._async_flush_buffer, timedelta(minutes=BUFFER_FLUSH_MINUTES)
         )
+        # Replayed once the entry is set up (``async_start_rescore``): the first
+        # refresh needs the person locks the replay would hold.
+        self._to_rescore = to_rescore
         if to_bootstrap:
             self.config_entry.async_create_background_task(
                 self.hass, self.async_retrain(to_bootstrap, bootstrap=True), f"{DOMAIN}_bootstrap"
             )
+
+    @callback
+    def async_start_rescore(self) -> None:
+        """Start the replay of the stored maturity windows that need it (after setup)."""
+        to_rescore, self._to_rescore = self._to_rescore, []
+        if to_rescore:
+            self.config_entry.async_create_background_task(
+                self.hass, self._async_rescore_stored(to_rescore), f"{DOMAIN}_rescore"
+            )
+
+    async def _async_rescore_stored(self, person_ids: list[str]) -> None:
+        """Replay the maturity window of the stored models that need it (after setup).
+
+        Seconds per person at a few thousand episodes (more on a small board), so it
+        does not hold up the setup: the entities show the stored records meanwhile.
+        """
+        for person_id in person_ids:
+            runtime = self.persons.get(person_id)
+            if runtime is None:
+                continue
+            async with self._lock:
+                if await self._async_model_job(runtime, runtime.model.rescore):
+                    self._mark_changed()
+                await self._async_snapshot_dirty([person_id])
+        self._schedule_save()
+        await self.async_request_refresh()
 
     @callback
     def _async_subscribe(self) -> None:
@@ -1019,17 +1052,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
 
 
 def _load_model(pdata: dict[str, Any], config: ModelConfig) -> PersonModel:
-    """``PersonModel`` of a stored v3 person, score records rebuilt if needed (executor).
+    """``PersonModel`` of a stored v3 person (executor).
 
-    The habit replay runs only for the records missing from the maturity window
-    (after the migration or a horizon change): a few seconds at most, never the
-    whole history.
+    Records missing from the maturity window or stale (after the migration, a horizon
+    change, a new habit version) are replayed after the setup, in the background
+    (``HRPCoordinator._async_rescore_stored``).
     """
     if "episodes" not in pdata:
         return PersonModel(config)
-    model = PersonModel.from_dict(pdata, config)
-    model.rescore()
-    return model
+    return PersonModel.from_dict(pdata, config)
 
 
 def _take_snapshot(runtime: PersonRuntime) -> None:

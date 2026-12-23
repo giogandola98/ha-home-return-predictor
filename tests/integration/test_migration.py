@@ -115,6 +115,7 @@ async def test_v1_store_migrates_with_backup_and_absence_in_progress_closes_once
     v1_model = json.loads(v1_bytes)["data"]["persons"][A]["model"]
     assert migrated == len(v1_model["episodes"]) + len(v1_model["trips"])
 
+    await hass.async_block_till_done(wait_background_tasks=True)  # replay after setup
     runtime = coordinator.persons[A]
     assert runtime.is_home is False and runtime.left_at == v1_left_at
     assert runtime.model.episode_counts()["e"] == len(v1_model["episodes"])
@@ -344,3 +345,62 @@ async def test_non_dict_person_block_is_quarantined(
     data = hass_storage[KEY]["data"]
     assert data["quarantine"][A] == [raw]
     assert isinstance(data["persons"][A], dict)
+
+
+async def test_first_start_rescore_runs_after_setup_in_the_background(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """M2: the replay of the maturity window (seconds at 2000 episodes) does not hold up
+    the setup; the entities show the loaded state meanwhile, then the rebuilt one."""
+    from custom_components.home_return_predictor.hrp_core.base import ModelConfig
+    from custom_components.home_return_predictor.hrp_core.model import PersonModel
+    from custom_components.home_return_predictor.hrp_core.synthetic import (
+        DEFAULT_TZ,
+        fixed_schedule_person,
+        replay_online,
+    )
+
+    model = PersonModel(ModelConfig(timezone=DEFAULT_TZ))
+    for _ in replay_online(model, fixed_schedule_person(days=30, seed=2)):
+        pass
+    block = model.to_dict()
+    del block["scores"]  # e.g. a store whose records must be replayed
+    block.update(
+        mode="auto",
+        presence={"is_home": True, "left_at": None, "event_left_at": None},
+        bootstrapped=True,
+    )
+    hass_storage[KEY] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": KEY,
+        "data": {"schema": 3, "persons": {A: block}},
+    }
+    hass.states.async_set(A, "home", person_attrs("A"))
+    import time
+
+    from homeassistant.config_entries import ConfigEntryState
+
+    seen: list[tuple[bool, bool]] = []  # (setup finished meanwhile, records still stale)
+    real = PersonModel.rescore
+
+    def slow(self: PersonModel, full: bool = False) -> int:
+        """Hold the replay until the entry is loaded: a replay inside the setup would
+        wait here for the whole timeout."""
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if hass.config_entries.async_entries(DOMAIN)[0].state is ConfigEntryState.LOADED:
+                break
+            time.sleep(0.01)
+        loaded = hass.config_entries.async_entries(DOMAIN)[0].state is ConfigEntryState.LOADED
+        seen.append((loaded, self.needs_rescore()))
+        return real(self, full)
+
+    with patch.object(PersonModel, "rescore", slow):
+        entry = await _setup(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert seen == [(True, True)]  # once, after the setup, on the loaded state
+    loaded = entry.runtime_data.persons[A].model
+    assert not loaded.needs_rescore()
+    assert loaded.maturity(0.6).scored_absences > 0
+    assert entry.runtime_data.data.persons[A].maturity.scored_absences > 0  # refreshed

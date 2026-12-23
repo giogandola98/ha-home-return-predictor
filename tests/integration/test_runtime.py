@@ -732,7 +732,7 @@ async def test_horizon_change_keeps_scored_absences(
         "data": {"schema": 3, "persons": {ALICE: block}},
     }
     assert await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)  # replay after setup
     runtime = config_entry.runtime_data.persons[ALICE]
     assert runtime.snapshot["scores"]["h"] == 90.0
     assert runtime.snapshot["scores"]["i"]
