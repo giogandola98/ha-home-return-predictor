@@ -136,7 +136,10 @@ It is built in three steps.
    left within 5 minutes of each other, or were in the same car in the 10 minutes
    before, is not counted for `ρ` (`ρ` is about people coming back on their own at
    the same time). The count from the stored absences applies the departure rule
-   only (they keep no positions): a starting point that the live counting refines. With three or more people one `ρ` for the whole household is an
+   only (they keep no positions): a starting point that the live counting refines.
+   Only confirmed absences count (a zone-edge flap or a drive-by is no absence), so
+   an arrival is counted once everybody's absences around it have ended. With three
+   or more people one `ρ` for the whole household is an
    approximation (it mixes "all independent" and "all together"); removing a person
    keeps the counts. The coordinates are used in memory only, never stored, logged
    or shown in diagnostics.
@@ -250,7 +253,10 @@ with trackers (ideally the Companion app with GPS).
 
 **Upgrading to 0.7.0**: nothing to do, see the
 [0.7.0 release notes](docs/release-0.7.0.md) (GPS calibration per cell, the house
-distribution, repair issues; how to go back to 0.6.0 or 0.5.0).
+distribution, repair issues). From 0.5.0 (0.6.0 was not published on its own) start
+with [Coming from 0.5.0](docs/release-0.7.0.md#coming-from-050), which lists the
+background jobs of the first start; to go back, see
+[Going back to 0.6.0 or 0.5.0](docs/release-0.7.0.md#going-back-to-060-or-050).
 
 **Upgrading to 0.6.0**: nothing to do, see the
 [0.6.0 release notes](docs/release-0.6.0.md) (what changes, and how to go back to 0.5.0).

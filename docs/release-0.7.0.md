@@ -8,6 +8,9 @@ without coordinates) now show up as **repair issues**. Entity ids, unique ids, o
 services and blueprints are unchanged; the store keeps its format (schema 3), so the
 upgrade needs nothing and going back to 0.6.0 or 0.5.0 is a reinstall.
 
+**Coming from 0.5.0?** 0.6.0 was never published: read
+[Coming from 0.5.0](#coming-from-050) first, then the rest of these notes.
+
 ## What changes for you
 
 ### GPS: 8 calibrated cells instead of 14 likelihood ratios
@@ -25,7 +28,7 @@ What you may notice:
 - **The evidence names changed** (14 → 8). `parts.evidence` of the reason sensor and
   the diagnostics use the cell names:
 
-  | 0.6.0 (14) | 0.7.0 (8) |
+  | 0.5.0 and 0.6.0 (14) | 0.7.0 (8) |
   |---|---|
   | `approach_slow`, `approach`, `approach_fast` | `approach_far` |
   | `approach_slow_near`, `approach_near`, `approach_fast_near` | `approach_near` |
@@ -50,6 +53,10 @@ What you may notice:
   then ends with `gps: none`.
 - The diagnostics show, per cell, the intercept `b`, its odds factor and how many
   observations it keeps.
+- On an off-schedule day (a public holiday, an unusual outing) the habits give low
+  odds and an approach cell multiplies them (about ×8 near home), so the probability
+  of an approach home can stay below the threshold; the distribution and its ETA
+  still take the GPS into account.
 
 ### The house: one distribution, joint returns, same car
 
@@ -60,14 +67,16 @@ persons away:
 
 - `1 − Π(1 − F_i)` is the first of independent returns (0.6.0 used only this), `max F_i`
   the return of people who always come back together;
-- `ρ` is learnt: each time someone comes home to an empty house, Homeward notes
-  whether a second person arrived within 5 minutes; `ρ = (joint + 1) / (total + 3)`. On
-  the first start of 0.7.0 it is counted once from the stored absences (in the
-  background), then it keeps learning at every arrival. An arrival of two people who
-  left within 5 minutes of each other, or (live only) were in the same car in the 10
-  minutes before, is not counted; the stored absences keep no positions, so the first
-  count uses the departures only: a prior that the live counting refines. A presence flap of the first person
-  home within the 5 minutes is the same arrival;
+- `ρ` is learnt from the **recorded absences**: each time an absence ends with
+  everybody else away, Homeward notes whether another absence ended within 5 minutes;
+  `ρ = (joint + 1) / (total + 3)`. Only confirmed absences count, as in the stored
+  history: a zone-edge flap or a drive-by of a minute is no absence, so it teaches
+  nothing. An arrival is counted once everybody's absences around it have ended (an
+  absence still open delays it). On the first start of 0.7.0 the stored absences are
+  counted once (in the background); then the same rule runs live. An arrival of two
+  people who left within 5 minutes of each other, or (live only) were in the same car
+  in the 10 minutes before, is not counted; the stored absences keep no positions, so
+  the first count uses the departures only: a prior that the live counting refines;
 - with three or more people, one `ρ` for the household is an approximation; removing
   a person keeps the counts;
 - two people whose latest positions are within **300 m** of each other while both
@@ -131,6 +140,27 @@ every few minutes, so the GPS co-location sees only about a third of the trips m
 together, and the rest taught `ρ`. The q25 coverage stays below 0.25 because each
 person's own q25 is early on the synthetic schedules (the effect A5 allows for).
 
+## Coming from 0.5.0
+
+0.6.0 was not released on its own, so 0.7.0 brings both steps at once. Read the
+[0.6.0 release notes](release-0.6.0.md) for the habit side (one distribution behind
+every number, nine experts with learnt weights, changed attribute values and new
+maturity attributes). The upgrade from 0.5.0 needs nothing either: same store
+(schema 3), no migration, no file to keep.
+
+On the first start the integration starts at once, with the stored absences and equal
+expert weights; then, in the background and once per person (rough CPU on a desktop
+CPU, a few times longer on a Raspberry Pi):
+
+| job | when | rough CPU |
+|---|---|---|
+| expert weights warmed over the last 60 stored absences, habit side of the maturity window replayed (0.6.0) | every person | under a minute per person at 2000 stored absences |
+| GPS cells learnt from the recorder's fixes (0.7.0) | persons with fixes in the recorder | a few seconds per person per 120 days of an iPhone-like tracker; proportionally more for a tracker that reports every minute |
+| co-arrival share counted from the stored absences (0.7.0) | two or more persons | well under a second |
+
+The jobs work on copies: the entities keep updating meanwhile, and a job whose inputs
+changed while it ran (an absence ended) runs once more.
+
 ## Upgrading
 
 Nothing to do. On the first start, in the background after the integration has
@@ -151,3 +181,5 @@ files) and restart Home Assistant. No file to restore.
   (the cells are dropped on save).
 - Upgrading again re-learns the cells from the recorder and counts the co-arrival
   share again from the stored absences.
+- After going back, run `home_return_predictor.retrain` once: the older release then
+  rebuilds its own state from the recorder instead of starting from defaults.
