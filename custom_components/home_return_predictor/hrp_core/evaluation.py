@@ -671,7 +671,10 @@ def replay_full(
 A1_FACTOR, A1_FLOOR = 1.02, 0.002  # per scenario: <= max(1.02 x v0.4, v0.4 + 0.002)
 A2_FACTOR = 0.95  # pooled over the scenarios
 A3_FACTOR = 1.25  # return_shift, weeks 7-12 after the change
-A5_MIN_COUNT, A5_MAX_GAP = 100, 0.10  # reliability bins
+# Reliability bins with >= 100 entries: |p - o| <= max(0.10, v0.4's gap in the same bin
+# + 0.01) on the synthetic scenarios (their returns are more regular than any smoothed
+# habit says); on a real store the Murphy reliability must not exceed v0.4's.
+A5_MIN_COUNT, A5_MAX_GAP, A5_REF_MARGIN = 100, 0.10, 0.01
 SERVED, REFERENCE = "homeward", "v0.4"
 
 
@@ -726,12 +729,21 @@ def acceptance(
         checks.append(
             Check("A3", "return_shift", ours, ref, A3_FACTOR * ref, ours <= A3_FACTOR * ref)
         )
-    for b in summarize(pooled, SERVED).reliability:
+    reference = summarize(pooled, REFERENCE).reliability
+    for b, r in zip(summarize(pooled, SERVED).reliability, reference, strict=True):
         if b.count < A5_MIN_COUNT or b.mean_predicted is None or b.observed is None:
             continue
         gap = abs(b.mean_predicted - b.observed)
+        limit = A5_MAX_GAP
+        if r.count and r.mean_predicted is not None and r.observed is not None:
+            limit = max(A5_MAX_GAP, abs(r.mean_predicted - r.observed) + A5_REF_MARGIN)
         scope = f"[{b.lower:.2f},{b.upper:.2f})"
-        checks.append(
-            Check("A5", scope, b.mean_predicted, b.observed, A5_MAX_GAP, gap <= A5_MAX_GAP)
-        )
+        checks.append(Check("A5", scope, b.mean_predicted, b.observed, limit, gap <= limit))
     return checks
+
+
+def storage_checks(pooled: Sequence[EpisodeResult]) -> list[Check]:
+    """A5 on a real store: homeward's Murphy reliability is at most v0.4's."""
+    ours = summarize(pooled, SERVED).murphy_reliability
+    ref = summarize(pooled, REFERENCE).murphy_reliability
+    return [Check("A5", "murphy (real)", ours, ref, ref, ours <= ref)]

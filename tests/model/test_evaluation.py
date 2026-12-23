@@ -472,3 +472,43 @@ def test_replay_full_serves_f_of_h() -> None:
     assert len(away) > 500
     for s in away:
         assert s.prediction.probability == s.prediction.distribution.cdf(90.0)
+
+
+# ------------------------------------------------------------- rulings round, Task 13
+def test_a5_limit_follows_the_v04_gap_in_the_same_bin() -> None:
+    from hrp_core.evaluation import acceptance
+
+    same = [c for c in acceptance({"x": _const_results({"homeward": 0.5, "v0.4": 0.5})})]
+    a5 = [c for c in same if c.id == "A5"]
+    assert len(a5) == 1
+    gap = abs(a5[0].value - a5[0].reference)  # 0.5 against 9/49
+    assert a5[0].limit == pytest.approx(gap + 0.01)
+    assert a5[0].ok
+    alone = acceptance({"x": _const_results({"homeward": 0.5, "v0.4": 0.2})})
+    a5 = [c for c in alone if c.id == "A5"]
+    assert len(a5) == 1  # v0.4 has no entry in that bin: the plain 0.10
+    assert a5[0].limit == pytest.approx(0.10)
+    assert not a5[0].ok
+
+
+def test_storage_a5_compares_the_murphy_reliability() -> None:
+    from hrp_core.evaluation import storage_checks, summarize
+
+    good = _const_results({"homeward": 0.2, "v0.4": 0.5})
+    (check,) = storage_checks(good)
+    assert check.id == "A5"
+    assert check.value == pytest.approx(summarize(good, "homeward").murphy_reliability)
+    assert check.reference == pytest.approx(summarize(good, "v0.4").murphy_reliability)
+    assert check.ok
+    (bad,) = storage_checks(_const_results({"homeward": 0.5, "v0.4": 0.2}))
+    assert not bad.ok
+
+
+def test_evaluate_script_prints_the_real_a5_and_checks_it(tmp_path: Path) -> None:
+    store = str(_storage_v3(tmp_path))
+    st = _run("--storage", store, "--tz", "Europe/Rome")
+    assert st.returncode == 0, st.stderr
+    assert "A5" in st.stdout and "murphy" in st.stdout
+    st = _run("--storage", store, "--tz", "Europe/Rome", "--check", "thresholds")
+    line = next(ln for ln in st.stdout.splitlines() if "murphy" in ln)
+    assert st.returncode == (0 if line.endswith("ok") else 1)  # the tiny store fails it

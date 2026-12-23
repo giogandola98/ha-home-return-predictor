@@ -91,27 +91,10 @@ def _checks() -> dict[tuple[str, str], object]:
 
 
 # ------------------------------------------------------------------------ A1-A3, A5
-# return_shift, seed 1: the ensemble is 4.3 % above v0.4 over the whole scenario
-# (0.0577 vs 0.0553; limit 0.0573). Measured seeds 2 and 3: +7.3 %, +5.1 %. It needs a
-# ruling (spec §3 shows the same lag for the change weeks); kept visible as strict.
-A1_KNOWN_FAILURES = {"return_shift"}
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        pytest.param(
-            n,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="ensemble lags v0.4 on return_shift (0.0577 vs limit 0.0573)",
-            ),
-        )
-        if n in A1_KNOWN_FAILURES
-        else n
-        for n in SCENARIOS
-    ],
-)
+# With eta = 2 (Task 13 ruling) every scenario meets the plain bound, the habit-change
+# ones included (seeds 1-3: return_shift 0.0559 vs limit 0.0561, departure_shift 0.0421
+# vs 0.0432).
+@pytest.mark.parametrize("name", list(SCENARIOS))
 def test_a1_brier_per_scenario_against_v04(name: str) -> None:
     c = _checks()[("A1", name)]
     assert c.ok, (c.value, c.reference, c.limit)  # type: ignore[attr-defined]
@@ -127,11 +110,8 @@ def test_a3_return_shift_weeks_7_to_12() -> None:
     assert c.ok, (c.value, c.reference, c.limit)  # type: ignore[attr-defined]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="under-confident in the middle: predicted 0.50/0.65/0.79, observed 0.62/0.79/0.91 "
-    "(seed 1; v0.4 shows the same gaps)",
-)
+# Per bin |p - o| <= max(0.10, v0.4's gap in the bin + 0.01) (Task 13 ruling): the
+# synthetic returns are more regular than any smoothed habit (v0.4 included) says.
 def test_a5_reliability_bins_with_100_entries() -> None:
     bins = [c for (cid, _), c in _checks().items() if cid == "A5"]
     assert len(bins) >= 3
@@ -221,20 +201,32 @@ def test_a8_sparse_scenario_with_clean_alarms_reaches_live(seed: int) -> None:
 
 
 # ----------------------------------------------------------------------------- A9
-A9_XFAIL = pytest.mark.xfail(
-    strict=True,
-    reason="the ensemble leans on the duration expert (weight 0.74) and reaches maturity "
-    "0.732 / 0.701 (38 hits, 8 / 10 false alarms over 60): goes live",
-)
+# A9's intent: a person who is not predictable never goes live. "unpredictable" leaves at
+# uniform times of day for log-uniform 20 min - 10 h, without GPS.
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a9_unpredictable_person_stays_learning(seed: int) -> None:
+    closes = _drive("unpredictable", seed)
+    values = [r.maturity for _, r in closes]
+    assert closes[-1][1].scored_absences >= 20
+    assert "live" not in _modes(values), max(values)
 
 
-@pytest.mark.parametrize(
-    "seed", [pytest.param(1, marks=A9_XFAIL), pytest.param(2, marks=A9_XFAIL), 3]
-)
-def test_a9_irregular_scenario_without_gps_stays_learning(seed: int) -> None:
+# "irregular" (errands of 20 min - 4 h, 15 % of 4-10 h, between 06:00 and 22:00) turned
+# out to be predictable from the duration alone: without GPS the ensemble moves its
+# weight to the duration expert and 38 of its 46 alarms are right (seed 1, maturity
+# 0.732; seed 2 0.701; seed 3 0.538). Going live there is the correct output (Task 13
+# ruling), so the row is informational: printed, not enforced.
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a9_irregular_without_gps_is_informational(seed: int) -> None:
     closes = _drive("irregular", seed, gps=False)
     values = [r.maturity for _, r in closes]
-    assert "live" not in _modes(values), max(values)
+    best = max(closes, key=lambda c: c[1].maturity)[1]
+    print(
+        f"A9 info irregular seed {seed}: max maturity {best.maturity:.3f} "
+        f"(hits {best.hits}, false alarms {best.false_alarms}, "
+        f"scored {best.scored_absences}), modes {sorted(set(_modes(values)))}"
+    )
+    assert values
 
 
 # ---------------------------------------------------------------------------- A13

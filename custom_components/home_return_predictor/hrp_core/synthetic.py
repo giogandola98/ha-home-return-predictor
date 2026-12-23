@@ -6,6 +6,7 @@ Used by the pure tests and ``scripts/simulate.py``; not used by the integration.
 from __future__ import annotations
 
 import bisect
+import math
 import random
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -674,6 +675,29 @@ def _irregular(seed: int) -> Timeline:
     return _build("irregular", DEFAULT_TZ, out, rng)
 
 
+def _unpredictable(seed: int) -> Timeline:
+    """No pattern to learn (A9): departures uniform over the 24 h, durations i.i.d.
+    log-uniform from 20 min to 10 h, 0-3 a day, no GPS."""
+    rng = random.Random(seed)
+    out: list[Absence] = []
+    for i in range(SCENARIO_DAYS):
+        day = _day_of(i)
+        for _ in range(rng.choice((0, 1, 1, 2, 3))):
+            begin = rng.uniform(0, 24 * 60)
+            minutes = math.exp(rng.uniform(math.log(20), math.log(600)))
+            out.append(
+                Absence(
+                    _local(day, begin, DEFAULT_TZ),
+                    _local(day, begin + minutes, DEFAULT_TZ),
+                    "errand",
+                    rng.uniform(2, 30),
+                )
+            )
+    tl = _build("unpredictable", DEFAULT_TZ, out, rng)
+    tl.fixes, tl._fix_times, tl.zone_events, tl.homeward = [], [], [], []
+    return tl
+
+
 def _sparse(seed: int) -> Timeline:
     rng = random.Random(seed)
     out: list[Absence] = []
@@ -782,4 +806,5 @@ SCENARIOS: dict[str, Callable[[int], Timeline]] = {
     "holiday_driving_far": _holiday_driving_far,
     "dst_change": _dst_change,
     "across_midnight": _evening_worker,
+    "unpredictable": _unpredictable,
 }

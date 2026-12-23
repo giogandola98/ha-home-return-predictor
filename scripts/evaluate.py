@@ -49,6 +49,7 @@ from hrp_core.evaluation import (  # noqa: E402
     observed_absences,
     replay,
     resolve_timezone,
+    storage_checks,
     summarize,
 )
 from hrp_core.synthetic import SCENARIOS  # noqa: E402
@@ -174,7 +175,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--check",
         choices=["baseline", "thresholds"],
         help="baseline: exit non-zero unless v0.4 beats climatology on the pooled Brier; "
-        "thresholds: unless homeward meets A1, A2, A3 and A5 of the spec (--scenario)",
+        "thresholds: unless homeward meets A1, A2, A3 and A5 of the spec (--scenario), "
+        "or A5 on the Murphy reliability (--storage, always printed)",
     )
     args = parser.parse_args(argv)
     if args.scenario and args.scenario != "all" and args.scenario not in SCENARIOS:
@@ -202,8 +204,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.tzinfo = resolve_timezone(args.tz)
         except ValueError as err:
             parser.error(str(err))
-    if args.check == "thresholds" and not args.scenario:
-        parser.error("--check thresholds needs --scenario")
     per_scenario = run_scenarios(args) if args.scenario else {}
     pooled = [r for rs in per_scenario.values() for r in rs] if args.scenario else []
     if args.storage:
@@ -222,6 +222,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"CHECK FAILED: v0.4 Brier {v04:.4f} >= climatology {clim:.4f}", file=sys.stderr)
             return 1
         print(f"check baseline: OK (v0.4 Brier {v04:.4f} < climatology {clim:.4f})")
+    if args.storage:  # A5 on real data is always shown
+        code = report_thresholds(storage_checks(pooled))
+        return code if args.check == "thresholds" else 0
     if args.check == "thresholds":
         return report_thresholds(acceptance(per_scenario))
     return 0
@@ -229,7 +232,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def report_thresholds(checks: Sequence[Check]) -> int:
     """Print the acceptance table; 1 when a criterion fails."""
-    print("\n== acceptance (homeward vs v0.4; A5: predicted vs observed)")
+    print("\n== acceptance (homeward vs v0.4; A5 bins: predicted vs observed)")
     print(f"{'id':<4} {'scope':<22} {'value':>8} {'ref':>8} {'limit':>8}  result")
     for c in checks:
         print(
