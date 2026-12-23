@@ -284,6 +284,10 @@ def test_rescore_result_is_dropped_when_the_store_changed(online_model: PersonMo
     kept = model.records()
     assert not model.apply_rescore(job, result)  # stale snapshot: not applied
     assert model.records() == kept and len(kept) >= len(before) - 1
+    # the full replay asked for is still owed: the next rescore redoes it
+    assert model.needs_rescore()
+    again = model.rescore_job()
+    assert again is not None and not again.kept
 
 
 def test_upgraded_store_warms_the_weights_over_the_stored_past(

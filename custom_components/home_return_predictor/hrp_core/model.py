@@ -747,6 +747,8 @@ class PersonModel:
                 self._changed()
             self._habit_stale = False
             return None
+        # a full replay stays owed (needs_rescore) until one is applied
+        self._habit_stale = full
         return RescoreJob(
             episodes=tuple(self._store.all()),
             weights=tuple(self._ensemble.weights),
