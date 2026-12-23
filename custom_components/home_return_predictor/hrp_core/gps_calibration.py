@@ -40,11 +40,14 @@ from .evidence import (
     PRIOR_CLAMP,
     CalibrationSegments,
     PendingObservation,
+    clamp,
     compute_evidence,
     decode_pending,
     encode_pending,
+    logit,
     min_travel_minutes,
     resolve_pending,
+    sigmoid,
 )
 
 # A recorded observation without its habit offset: (cell, left_at, ts, returned).
@@ -58,6 +61,9 @@ class GpsCalibration:
         self.cells: dict[str, CellCalibration] = default_calibrations()
         self.pending: list[PendingObservation] = []
         self.segments = CalibrationSegments()
+        # Live outcomes settled since ``warm_samples`` (None: no warm-up in flight):
+        # observed again after :meth:`relearn` replaces the cells.
+        self.since_sampling: list[tuple[str, float, bool]] | None = None
 
     def intercept(self, cell: str | None) -> float | None:
         """The cell's intercept ``b``; None without a cell."""
@@ -107,6 +113,8 @@ class GpsCalibration:
         for cell, z, returned in done:
             if cell in self.cells:
                 self.cells[cell].observe(z, returned)
+                if self.since_sampling is not None:
+                    self.since_sampling.append((cell, z, returned))
         return len(done)
 
     def drop_stale(self, now: datetime) -> None:
@@ -132,6 +140,8 @@ class GpsCalibration:
         (``model.run_rescore``, outside the integration's locks); :meth:`relearn` then
         replaces the cells.
         """
+        if self.since_sampling is None:
+            self.since_sampling = []
         out: list[WarmSample] = []
         times = [to_utc(f.ts) for f in fixes]
         # fixes the regression may use, incl. the sparse-reporting fallback
@@ -168,11 +178,13 @@ class GpsCalibration:
         return out
 
     def relearn(self, observations: Iterable[tuple[str, float, bool]]) -> None:
-        """Replace the cells by the defaults fitted on ``(cell, z, returned)``."""
+        """Replace the cells by the defaults fitted on ``(cell, z, returned)``, then
+        the live outcomes settled since the sampling (they are newer)."""
         self.cells = default_calibrations()
-        for cell, z, returned in observations:
+        for cell, z, returned in [*observations, *(self.since_sampling or ())]:
             if cell in self.cells:
                 self.cells[cell].observe(z, returned)
+        self.since_sampling = None
 
     # --------------------------------------------------------------- persistence
     def to_dict(self) -> dict[str, Any]:
@@ -267,21 +279,13 @@ def cell_of(motion: str | None, distance_m: float | None) -> str | None:
     return f"{coarse}_{'near' if near else 'far'}"
 
 
-def _sigmoid(z: float) -> float:
-    if z >= 0:
-        return 1.0 / (1.0 + math.exp(-z))
-    e = math.exp(z)
-    return e / (1.0 + e)
-
-
 def _clamp(x: float, bound: float) -> float:
-    return min(max(x, -bound), bound)
+    return clamp(x, -bound, bound)
 
 
 def habit_offset(p_habit: float) -> float:
     """The offset of the logistic model: logit of the habit probability clamped to 0.02..0.98."""
-    p = min(max(p_habit, PRIOR_CLAMP), 1.0 - PRIOR_CLAMP)
-    return math.log(p / (1.0 - p))
+    return logit(clamp(p_habit, PRIOR_CLAMP, 1.0 - PRIOR_CLAMP))
 
 
 def _finite_number(x: Any) -> bool:
@@ -335,7 +339,7 @@ class CellCalibration:
             grad = -(b - self.b0) / PRIOR_VARIANCE
             hess = 1.0 / PRIOR_VARIANCE
             for z, o in data:
-                s = _sigmoid(z + b)
+                s = sigmoid(z + b)
                 grad += (1.0 if o else 0.0) - s
                 hess += s * (1.0 - s)
             step = grad / hess
@@ -401,4 +405,4 @@ def posterior(p_habit: float, cell: CellCalibration | None) -> float:
     """
     if cell is None or not math.isfinite(p_habit):
         return p_habit
-    return _sigmoid(habit_offset(p_habit) + cell.intercept())
+    return sigmoid(habit_offset(p_habit) + cell.intercept())

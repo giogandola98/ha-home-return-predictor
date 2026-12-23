@@ -424,7 +424,8 @@ class PersonModel:
         self._away_since = None
         if not was_away or left is None:
             if self._arrival is None:
-                self._gps.settle(arrival=ts)
+                # no known departure: no absence to judge them by (nor to tell a trip)
+                self._gps.pending = []
             self._changed()
             return None
         closed = self._close_arrival()
@@ -740,6 +741,7 @@ class PersonModel:
                     self._away_holiday = False
                     if built.away_since is not None:
                         self._open, self._open_q = bytearray(), []
+                    self._gps.pending = []  # observed in another absence than the new one
                     self._away_since = built.away_since
                 self._is_home = built.is_home
         self._store_changed()

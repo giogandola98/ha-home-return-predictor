@@ -307,6 +307,8 @@ def test_the_warm_up_offsets_come_with_the_replay_job() -> None:
 
 
 def test_a_warm_up_replayed_on_an_old_store_is_not_applied() -> None:
+    """A live close during the warm-up: the stale replay is refused, the next one is
+    applied, and the live observation settled meanwhile survives the relearn."""
     from hrp_core.model import run_rescore
 
     trans, fixes = _office_history()
@@ -316,12 +318,49 @@ def test_a_warm_up_replayed_on_an_old_store_is_not_applied() -> None:
     assert job is not None
     late = trans[-1].ts + timedelta(days=1)
     model.observe_transition(PresenceTransition(late, False))
-    model.observe_transition(PresenceTransition(late + timedelta(hours=3), True))
-    model.resolve(late + timedelta(hours=4), True)  # a close: the store moved on
+    now = late + timedelta(hours=2)
+    inp = ModelInput(now=now, is_home=False, left_at=late, fixes=approach_fixes(now, 5000, 30))
+    pred = model.predict(inp)
+    assert pred.evidence_key == "approach_near" and model.observe_gps(inp, pred)
+    z = model.gps.pending[0].z
+    model.observe_transition(PresenceTransition(now + timedelta(minutes=30), True))
+    model.resolve(now + timedelta(minutes=45), True)  # a close: the store moved on
     assert not model.apply_rescore(job, run_rescore(job))
     assert model.gps_warm_pending and model.needs_rescore()
-    assert model.rescore() > 0 or not model.needs_rescore()
-    assert model.gps.has_observations() and not model.gps_warm_pending
+    samples = sum(1 for x, _ in job.gps_samples or () if x[0] == "approach_near")
+    model.rescore()
+    assert not model.needs_rescore() and not model.gps_warm_pending
+    near = model.gps.cells["approach_near"].to_dict()
+    assert len(near["o"]) == samples + 1  # the warm-up plus the live observation
+    assert near["o"][-1] == 1 and near["z"][-1] == pytest.approx(z, abs=1e-4)
+
+
+def test_an_arrival_without_a_known_departure_drops_the_pending_rows() -> None:
+    model = PersonModel(CONFIG)
+    model.observe_transition(PresenceTransition(local(DAY, LEFT), False))
+    inp = away_input(DAY, LEFT, 11 * 60, _fixes_for("approach_near"))
+    assert model.observe_gps(inp, model.predict(inp))
+    model._away_since = None  # noqa: SLF001 - departure unknown (e.g. lost at a restart)
+    model.observe_transition(PresenceTransition(local(DAY, 11 * 60 + 20), True))
+    assert model.gps.pending == []
+    assert len(model.gps.cells["approach_near"]) == 0  # not settled: no absence to judge
+
+
+def test_a_recorder_departure_that_moves_the_absence_drops_the_pending_rows() -> None:
+    model = PersonModel(CONFIG)
+    model.observe_transition(PresenceTransition(local(DAY, LEFT), False))
+    inp = away_input(DAY, LEFT, 11 * 60, _fixes_for("approach_near"))
+    assert model.observe_gps(inp, model.predict(inp))
+    other = local(DAY, 9 * 60)  # the recorder knows a later departure
+    model.load_history(
+        [
+            PresenceTransition(local(DAY, LEFT), False),
+            PresenceTransition(local(DAY, 8 * 60 + 30), True),
+            PresenceTransition(other, False),
+        ]
+    )
+    assert model.away_since == other
+    assert model.gps.pending == []
 
 
 def test_the_warm_up_offsets_use_the_habits_before_the_absence() -> None:
