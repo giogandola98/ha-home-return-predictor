@@ -812,7 +812,11 @@ class PersonModel:
         records = self.records()
         arrival = self._arrival
         open_t0 = self.away_since or (arrival[1] if arrival is not None else None)
-        return {
+        # An owed replay stays owed across a save: stale habit bytes keep a habit
+        # version that no build has (rebuilt at the next load), and weights still to
+        # be warmed up are not written (equal shares are not learnt weights).
+        habit_key = {**self._habit_key(), "hv": 0} if self._habit_stale else self._habit_key()
+        out = {
             "episodes": self._columns[1],
             "absence": {
                 "is_home": self._is_home,
@@ -825,7 +829,7 @@ class PersonModel:
                 ),
             },
             "scores": {
-                **self._habit_key(),
+                **habit_key,
                 "i": [r.index for r in records],
                 "n": [r.n for r in records],
                 "hb": [r.habit_brier for r in records],
@@ -847,6 +851,9 @@ class PersonModel:
                 else None
             ),
         }
+        if self._needs_warmup:
+            del out["ensemble"]
+        return out
 
     @classmethod
     def from_dict(

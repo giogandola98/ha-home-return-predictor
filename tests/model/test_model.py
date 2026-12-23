@@ -330,3 +330,23 @@ def test_eta_source_is_the_served_distribution_source(online_model: PersonModel)
         seen.add((dist.kinematic_mass > 0, dist.min_minutes > 0, dist.source))
     # a stationary phone far away: only the travel bound, still a GPS source
     assert (False, True, "gps") in seen, seen
+
+
+def test_an_owed_warmup_and_replay_survive_a_save(online_model: PersonModel) -> None:
+    """N1: saved before the replay is applied, a 0.5.0 store is still owed both."""
+    data = json.loads(json.dumps(online_model.to_dict()))
+    del data["ensemble"]
+    data["scores"].pop("hv")
+    data["scores"]["hl"] = 28.0
+    model = PersonModel.from_dict(data, CONFIG)
+    assert model.needs_rescore() and model._needs_warmup  # noqa: SLF001
+    saved = json.loads(json.dumps(model.to_dict()))
+    assert "ensemble" not in saved  # the equal shares are not learnt weights
+    again = PersonModel.from_dict(saved, CONFIG)
+    assert again.needs_rescore() and again._needs_warmup  # noqa: SLF001
+    assert again._habit_stale  # noqa: SLF001  # the 0.5.0 habit bytes are still owed
+    again.rescore()
+    done = json.loads(json.dumps(again.to_dict()))
+    assert "ensemble" in done and done["scores"]["hv"] == 2
+    final = PersonModel.from_dict(done, CONFIG)
+    assert not final.needs_rescore()

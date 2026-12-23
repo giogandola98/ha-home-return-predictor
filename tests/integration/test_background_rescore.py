@@ -159,3 +159,44 @@ async def test_replay_skips_while_unloading_and_survives_a_failure(
     save.assert_not_called()
     refresh.assert_not_called()
     coordinator._unloading = False  # noqa: SLF001
+
+
+async def test_an_upgrade_unloaded_during_the_replay_warms_up_after_the_reload(
+    hass: HomeAssistant, stored: None
+) -> None:
+    """N1: a 0.5.0 store (no learnt weights) saved before its replay was applied still
+    warms its weights up at the next setup."""
+    block = _stale_block(1)
+    del block["ensemble"]
+    started, release = threading.Event(), threading.Event()
+    real = model_module.run_rescore
+
+    def held(job):  # type: ignore[no-untyped-def]
+        started.set()
+        release.wait(timeout=30)
+        return real(job)
+
+    with patch("custom_components.home_return_predictor.coordinator.run_rescore", new=held):
+        entry = await _setup(hass, {ALICE: block})
+        for _ in range(500):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()
+        unload = hass.async_create_task(hass.config_entries.async_unload(entry.entry_id))
+        for _ in range(500):  # the unload saves while the replay is still held
+            if entry.runtime_data._unloading:  # noqa: SLF001
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)
+        release.set()
+        assert await unload
+        await hass.async_block_till_done(wait_background_tasks=True)
+    saved = hass.data["hass_storage_for_test"][KEY]["data"]["persons"][ALICE]
+    assert "ensemble" not in saved  # the warm-up is still owed
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    model = entry.runtime_data.persons[ALICE].model
+    assert not model.needs_rescore()
+    assert model.weights != [1.0 / 9] * 9  # learnt from the stored past
