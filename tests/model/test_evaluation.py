@@ -6,6 +6,7 @@ import json
 import math
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -512,3 +513,13 @@ def test_evaluate_script_prints_the_real_a5_and_checks_it(tmp_path: Path) -> Non
     st = _run("--storage", store, "--tz", "Europe/Rome", "--check", "thresholds")
     line = next(ln for ln in st.stdout.splitlines() if "murphy" in ln)
     assert st.returncode == (0 if line.endswith("ok") else 1)  # the tiny store fails it
+
+
+def test_a5_ignores_a_v04_bin_with_fewer_than_100_entries() -> None:
+    from hrp_core.evaluation import acceptance
+
+    results = _const_results({"homeward": 0.5, "v0.4": 0.2})
+    first = results[0]  # v0.4 has 49 entries (< 100) in homeward's bin
+    results[0] = replace(first, predictions={**first.predictions, "v0.4": (0.5,) * 49})
+    (a5,) = [c for c in acceptance({"x": results}) if c.id == "A5" and c.scope == "[0.43,0.57)"]
+    assert a5.limit == pytest.approx(0.10)

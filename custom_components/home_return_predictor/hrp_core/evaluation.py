@@ -735,7 +735,7 @@ def acceptance(
             continue
         gap = abs(b.mean_predicted - b.observed)
         limit = A5_MAX_GAP
-        if r.count and r.mean_predicted is not None and r.observed is not None:
+        if r.count >= A5_MIN_COUNT and r.mean_predicted is not None and r.observed is not None:
             limit = max(A5_MAX_GAP, abs(r.mean_predicted - r.observed) + A5_REF_MARGIN)
         scope = f"[{b.lower:.2f},{b.upper:.2f})"
         checks.append(Check("A5", scope, b.mean_predicted, b.observed, limit, gap <= limit))
