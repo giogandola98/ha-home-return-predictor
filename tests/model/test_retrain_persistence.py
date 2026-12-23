@@ -47,7 +47,7 @@ def test_retrain_with_recent_history_keeps_learning(long_model) -> None:  # type
     model = _restore(model)
     before_eps = model.store.all()
     before_maturity = model.maturity(0.6)
-    before_cal = model.gps.calibrator.to_dict()
+    before_cal = model.gps.to_dict()["cells"]
     assert before_maturity.maturity > 0 and len(before_eps) > 100
 
     cutoff = tl.absences[-1].returned_at - timedelta(days=10)
@@ -56,7 +56,7 @@ def test_retrain_with_recent_history_keeps_learning(long_model) -> None:  # type
     model.load_history(recent, fixes)
     assert model.store.all() == before_eps  # live episodes win over recorder duplicates
     assert model.maturity(0.6) == before_maturity  # same store: same records
-    assert model.gps.calibrator.to_dict() == before_cal  # not re-warmed
+    assert model.gps.to_dict()["cells"] == before_cal  # not re-warmed
 
     # A recorder departure a few minutes off a live one does not replace it (l > r).
     last = tl.absences[-1]
@@ -77,17 +77,16 @@ def test_retrain_with_recent_history_keeps_learning(long_model) -> None:  # type
 def test_merge_warms_calibration_only_when_empty() -> None:
     tl = fixed_schedule_person(days=20, seed=3)
     model = PersonModel(CONFIG)
-    calibrator = model.gps.calibrator
-    assert not calibrator.has_observations()
+    assert not model.gps.has_observations()
     model.load_history(tl.transitions, tl.fixes)
-    assert model.gps.calibrator.has_observations()
-    warmed = model.gps.calibrator.to_dict()
-    model.gps.calibrator.update("approach", True)
-    bumped = model.gps.calibrator.to_dict()
+    assert model.gps.has_observations()
+    warmed = model.gps.to_dict()["cells"]
+    model.gps.cells["approach_far"].observe(0.0, True)
+    bumped = model.gps.to_dict()["cells"]
     model.load_history(tl.transitions, tl.fixes)
-    assert model.gps.calibrator.to_dict() == bumped  # kept, not re-warmed
+    assert model.gps.to_dict()["cells"] == bumped  # kept, not re-warmed
     model.load_history(tl.transitions, tl.fixes, replace=True)
-    assert model.gps.calibrator.to_dict() == warmed
+    assert model.gps.to_dict()["cells"] == warmed
 
 
 def test_compact_state_size_and_round_trip(long_model) -> None:  # type: ignore[no-untyped-def]
@@ -100,7 +99,7 @@ def test_compact_state_size_and_round_trip(long_model) -> None:  # type: ignore[
     assert json.dumps(restored.to_dict()) == payload
     assert restored.records() == model.records()
     assert restored.maturity(0.6) == model.maturity(0.6)
-    assert restored.gps.calibrator.to_dict() == model.gps.calibrator.to_dict()
+    assert restored.gps.to_dict()["cells"] == model.gps.to_dict()["cells"]
     for inp in _probe_inputs():
         assert restored.predict(inp) == model.predict(inp)
 

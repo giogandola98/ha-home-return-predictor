@@ -1,4 +1,4 @@
-"""Departure evidence after a GPS silence, weighted regression, LR decay, departure holiday."""
+"""Departure evidence after a GPS silence, weighted regression, departure holiday."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from hrp_core import ModelConfig, ModelInput, PersonModel, PositionFix
 from hrp_core.base import PresenceTransition
 from hrp_core.evidence import (
     APPROACH_CLASSES,
-    LRCalibrator,
     compute_evidence,
 )
 from hrp_core.synthetic import fixed_schedule_person, iphone_fixes, workplace_zone
@@ -78,19 +77,6 @@ def test_regression_is_weighted_by_accuracy() -> None:
     fixes.insert(2, fix(5, 1_000, 240))
     ev = compute_evidence(fixes, NOW, 10, 250)
     assert ev.speed_kmh == pytest.approx(30, abs=4)
-
-
-def test_lr_counts_decay_towards_the_defaults() -> None:
-    cal = LRCalibrator()
-    fresh = LRCalibrator()
-    for _ in range(300):
-        cal.update("still", returned=True)
-    learnt = cal.returned["still"] - fresh.returned["still"]
-    assert learnt < 300 * 0.8  # older observations weigh less
-    for _ in range(600):
-        cal.update("approach", returned=True)
-    assert cal.returned["still"] - fresh.returned["still"] < learnt / 10
-    assert cal.not_returned["away"] == pytest.approx(fresh.not_returned["away"])
 
 
 def test_holiday_is_judged_on_the_departure_day() -> None:

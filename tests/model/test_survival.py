@@ -81,7 +81,7 @@ def test_trip_keeps_a_far_arrival_until_gps_evidence() -> None:
     now = left + timedelta(hours=90)
     pred, near = _arrival(model, left, now, fixes=approach_fixes(now, 20_000, 80, every=1.0))
     _, still = _arrival(model, left, now)
-    assert near.source == "gps" and near.quantile(0.1) < 30
+    assert near.source == "gps" and near.quantile(near.kinematic_mass / 2) < 30
     assert still.cdf(60) < 0.05
     assert near.cdf(60) == pytest.approx(pred.reason["probability_bayes"], abs=0.05)
 

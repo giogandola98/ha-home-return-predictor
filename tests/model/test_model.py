@@ -184,9 +184,13 @@ def test_gps_observation_once_per_class_and_resolution() -> None:
     assert queued == [True, False, False, False]  # "still" counts once per absence
     model.resolve(local(day, 560), False)  # horizon not elapsed yet
     assert len(model.gps.pending) == 1
-    before = model.gps.calibrator.to_dict()
-    model.resolve(local(day, 585), False)  # 490 + 90 elapsed -> no return
-    assert model.gps.calibrator.to_dict() != before and model.gps.pending == []
+    before = model.gps.to_dict()["cells"]
+    model.resolve(local(day, 585), False)  # 490 + 90 elapsed, still away
+    assert len(model.gps.pending) == 1  # settled when the absence closes (A11)
+    model.observe_transition(PresenceTransition(local(day, 700), True))
+    model.resolve(local(day, 710), True)  # the stay is confirmed: no return by 580
+    assert model.gps.to_dict()["cells"] != before and model.gps.pending == []
+    assert model.gps.cells["still_far"].to_dict()["o"] == [0]
 
 
 def test_reason_keys(online_model: PersonModel) -> None:
