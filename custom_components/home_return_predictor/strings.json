@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Home Return Predictor",
+        "title": "Homeward",
         "description": "Choose the people to track and the zone that represents home.",
         "data": {
           "persons": "People",
@@ -18,13 +18,13 @@
       "no_persons": "Select at least one person."
     },
     "abort": {
-      "already_configured": "Home Return Predictor is already configured."
+      "already_configured": "Homeward is already configured."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Home Return Predictor options",
+        "title": "Homeward options",
         "data": {
           "persons": "People",
           "return_threshold": "Return threshold",
@@ -130,10 +130,10 @@
   },
   "exceptions": {
     "not_loaded": {
-      "message": "Home Return Predictor is not set up."
+      "message": "Homeward is not set up."
     },
     "unknown_person": {
-      "message": "{entity_id} is not tracked by Home Return Predictor."
+      "message": "{entity_id} is not tracked by Homeward."
     },
     "update_failed": {
       "message": "Prediction failed for {person}: {error}"

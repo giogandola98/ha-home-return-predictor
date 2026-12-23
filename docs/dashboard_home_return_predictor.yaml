@@ -1,9 +1,9 @@
-# Standalone "Home Return Predictor" dashboard (raw configuration).
+# Standalone "Homeward" dashboard (raw configuration).
 # Settings -> Dashboards -> Add dashboard -> New dashboard from scratch -> open it ->
 # pencil -> three dots -> Raw configuration editor -> replace everything with this file.
 # Replace `PERSON_A` / `PERSON_B` with your person object ids
 # (person.alice -> alice). The other entity ids are fixed by the integration.
-title: Home Return Predictor
+title: Homeward
 views:
   - title: Debug
     path: debug

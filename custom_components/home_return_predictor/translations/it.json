@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Home Return Predictor",
+        "title": "Homeward",
         "description": "Scegli le persone da seguire e la zona che rappresenta casa.",
         "data": {
           "persons": "Persone",
@@ -18,13 +18,13 @@
       "no_persons": "Seleziona almeno una persona."
     },
     "abort": {
-      "already_configured": "Home Return Predictor è già configurato."
+      "already_configured": "Homeward è già configurato."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Opzioni Home Return Predictor",
+        "title": "Opzioni Homeward",
         "data": {
           "persons": "Persone",
           "return_threshold": "Soglia di rientro",
@@ -130,10 +130,10 @@
   },
   "exceptions": {
     "not_loaded": {
-      "message": "Home Return Predictor non è configurato."
+      "message": "Homeward non è configurato."
     },
     "unknown_person": {
-      "message": "{entity_id} non è seguito da Home Return Predictor."
+      "message": "{entity_id} non è seguito da Homeward."
     },
     "update_failed": {
       "message": "Previsione non riuscita per {person}: {error}"

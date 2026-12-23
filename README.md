@@ -1,4 +1,8 @@
-# Home Return Predictor
+# Homeward
+
+> Predicts when each person will get home, so automations such as pre-heating can start in time.
+
+> Formerly *Home Return Predictor*. The integration domain is still `home_return_predictor` and changes to `homeward` at 1.0, with an automatic migration.
 
 A custom Home Assistant integration that **learns when each member of the household
 comes home** and publishes, per person and for the whole house, the **probability of
@@ -10,6 +14,7 @@ through the included blueprint, but the sensors can be used in any automation.
 - Domain: `home_return_predictor`
 - No external dependencies, no cloud services: everything runs locally.
 - Install via HACS (custom repository) or by manual copy.
+- Companion: [Heatcast](https://github.com/giogandola98/ha-heatcast). Heatcast learns how fast each room heats so the pre-heat starts at the right time.
 - Related: [Room Thermal Model](https://github.com/giogandola98/ha-room-thermal-model),
   a companion integration that learns how long each room takes to heat up and feeds
   the blueprint's pre-heat minutes (see [Thermal plugins](#thermal-plugins-comparison-and-recommended-setup)).
@@ -191,9 +196,9 @@ and enable the blueprint once you are convinced.
 ### Via HACS
 
 1. HACS → ⋮ menu → **Custom repositories**.
-2. URL: `https://github.com/giogandola98/ha-home-return-predictor`, category
+2. URL: `https://github.com/giogandola98/ha-homeward`, category
    **Integration** → Add.
-3. Search for "Home Return Predictor" → Download → **restart Home Assistant**.
+3. Search for "Homeward" → Download → **restart Home Assistant**.
 
 ### Manual
 
@@ -213,7 +218,7 @@ and may differ from before. See the
 
 ## Configuration and options
 
-Settings → Devices & services → Add integration → **Home Return Predictor**: choose
+Settings → Devices & services → Add integration → **Homeward**: choose
 the people and the home zone (default `zone.home`). History is imported from the
 recorder immediately.
 
@@ -320,10 +325,10 @@ event per absence may now see two (or more) on such days.
 **Import.** Use Settings → Automations → Blueprints → **Import blueprint** with these
 URLs:
 
-- `https://github.com/giogandola98/ha-home-return-predictor/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml`
-- `https://github.com/giogandola98/ha-home-return-predictor/blob/main/blueprints/automation/home_return_predictor/presence_bridge.yaml`
+- `https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml`
+- `https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/presence_bridge.yaml`
 
-[![Import VTherm zone preheat](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://github.com/giogandola98/ha-home-return-predictor/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml)
+[![Import VTherm zone preheat](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml)
 
 Alternatively copy the YAML files to `<config>/blueprints/automation/home_return_predictor/`.
 Then create one automation per zone.
@@ -378,7 +383,7 @@ by tests.
 Golden rule: **only one "brain" changes a zone's presets.**
 
 ```
-Home Return Predictor  →  who returns, when, how certain (sensors only)
+Homeward  →  who returns, when, how certain (sensors only)
           │
 VTherm zone blueprint  →  the ONLY caller of climate.set_preset_mode
           │
@@ -471,7 +476,7 @@ it is ignored.
 
 ## Thermal plugins: comparison and recommended setup
 
-Home Return Predictor knows **when** someone arrives; it does not know **how long a
+Homeward knows **when** someone arrives; it does not know **how long a
 room takes to heat up**. For the pre-heat minutes you can use a fixed value or a
 thermal plugin.
 
@@ -484,7 +489,7 @@ thermal plugin.
 
 **Recommended setup for radiators + thermostatic valves + VTherm**
 
-1. **Home Return Predictor**: who returns, when, how certain.
+1. **Homeward**: who returns, when, how certain.
 2. **VTherm zone blueprint**: the only controller, presets only.
 3. **Pre-heat minutes**: `sensor.<zone>_preheat_minutes` from
    [Room Thermal Model](https://github.com/giogandola98/ha-room-thermal-model)
@@ -667,3 +672,9 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
   wrapped per person by `hrp_core.model.PersonModel` (episode store, scores,
   maturity); in the future other backends (e.g. survival models or other ML libraries)
   can be added as new implementations without touching entities and blueprints.
+
+---
+
+## Contributing
+
+Contributions of every size are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md), ask questions or share ideas in [GitHub Discussions](https://github.com/giogandola98/ha-homeward/discussions), and please read the [Code of Conduct](CODE_OF_CONDUCT.md) and the [AI policy](AI_POLICY.md).

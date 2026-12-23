@@ -1,11 +1,11 @@
-"""Constants for Home Return Predictor."""
+"""Constants for Homeward."""
 
 from __future__ import annotations
 
 from typing import Final
 
 DOMAIN: Final = "home_return_predictor"
-NAME: Final = "Home Return Predictor"
+NAME: Final = "Homeward"
 
 # Config entry data
 CONF_PERSONS: Final = "persons"

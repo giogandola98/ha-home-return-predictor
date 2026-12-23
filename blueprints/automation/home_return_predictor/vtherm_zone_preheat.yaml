@@ -1,8 +1,8 @@
 blueprint:
-  name: Home Return Predictor - VTherm zone pre-heat
+  name: Homeward - VTherm zone pre-heat
   description: >
     Switches the **preset** (never the temperature) of one heating zone made of
-    Versatile Thermostat (VTherm) entities, using Home Return Predictor.
+    Versatile Thermostat (VTherm) entities, using Homeward.
 
 
     Priority (highest first): VTherm protections (window open, safety, power
@@ -22,7 +22,7 @@ blueprint:
   domain: automation
   homeassistant:
     min_version: 2024.10.0
-  source_url: https://github.com/giogandola98/ha-home-return-predictor/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml
+  source_url: https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml
   input:
     zone:
       name: Zone
@@ -83,7 +83,7 @@ blueprint:
                 - switch
                 - binary_sensor
     prediction:
-      name: Home Return Predictor
+      name: Homeward
       icon: mdi:home-clock
       input:
         house_probability_sensor:
@@ -610,7 +610,7 @@ actions:
           then:
             - action: logbook.log
               data:
-                name: Home Return Predictor
+                name: Homeward
                 entity_id: "{{ ent }}"
                 message: >-
                   {{ current }} -> {{ decision.preset }} ({{ decision.reason }}{{ ''
