@@ -67,8 +67,9 @@ dashboard card that compares them with the old values needs updating:
 
 - `active_model` is `ensemble` instead of `kernel_bayes`, on the return sensors, the
   `returning` binary sensor and the maturity sensor;
-- `parts.eta_source` (reason sensor) is `habit` or `gps`; 0.5.0 used `habit`,
-  `position` and `fused`;
+- `parts.eta_source` (reason sensor) is `habit` or `gps` (`gps` when the position moved
+  the ETA or bounded it by the travel time, the same rule as the house `source`); 0.5.0
+  used `habit`, `position` and `fused`;
 - `parts.probability_bayes` is `null` when there is no GPS evidence (no likelihood
   ratio applied); 0.5.0 always gave a number;
 - `parts.leading_expert` is new: the habit expert with the largest weight (for

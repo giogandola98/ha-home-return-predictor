@@ -311,3 +311,18 @@ def test_stored_weights_are_not_warmed_again(online_model: PersonModel) -> None:
     weights = model.weights
     model.rescore(full=True)
     assert model.weights == weights
+
+
+def test_eta_source_is_the_served_distribution_source(online_model: PersonModel) -> None:
+    """M7: one GPS-source rule (kinematic share > 0.01 or a travel bound) for the
+    person's ``eta_source`` and the house ``source``."""
+    seen = set()
+    for inp in _inputs():
+        if inp.left_at is None:
+            continue
+        pred = online_model.predict(inp)
+        dist = pred.distribution
+        assert pred.reason["eta_source"] == dist.source
+        seen.add((dist.kinematic_mass > 0, dist.min_minutes > 0, dist.source))
+    # a stationary phone far away: only the travel bound, still a GPS source
+    assert (False, True, "gps") in seen, seen

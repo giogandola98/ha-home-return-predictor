@@ -610,7 +610,7 @@ class PersonModel:
             "approach_speed_kmh": round(ev.speed_kmh, 1) if ev.speed_kmh is not None else None,
             "distance_km": round(ev.distance_m / 1000.0, 2) if ev.distance_m is not None else None,
             "lr": round(lr, 3),
-            "eta_source": "gps" if dist.kinematic_mass > 0 else "habit",
+            "eta_source": dist.source,
             "fusion": FUSION,
             "active_model": ACTIVE_MODEL,
             "leading_expert": EXPERTS[leading].name,
