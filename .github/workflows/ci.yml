@@ -29,7 +29,7 @@ jobs:
           cache-dependency-path: requirements_test.txt
       - run: pip install -r requirements_test.txt
       - name: Pure model tests (no Home Assistant)
-        run: pytest tests/model -q
+        run: pytest tests/model -q -n auto
       - name: Integration and blueprint tests
         run: pytest tests/integration tests/blueprint -q
       - name: Simulation smoke test
