@@ -262,14 +262,16 @@ async def test_migrated_person_warms_gps_counts_from_the_recorder_without_retrai
     ) as history:
         entry = await _setup(hass)
         await hass.async_block_till_done()
+        # the cells are fitted with the bootstrap's background replay (off the lock)
+        await entry.runtime_data.async_wait_rescore()
     history.assert_called()  # bootstrap queued at setup, no retrain service call
     model = entry.runtime_data.persons[A].model
-    assert model.gps.calibrator.has_observations()
+    assert model.gps.has_observations()
     assert not model.gps_warm_pending
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     gps = hass_storage[KEY]["data"]["persons"][A]["gps"]
-    assert gps["warm"] is False and gps["lr"]
+    assert gps["warm"] is False and gps["cells"] and "lr" not in gps
 
 
 async def test_unreadable_episodes_are_kept_in_quarantine_across_saves(
@@ -308,8 +310,8 @@ async def test_unreadable_episodes_are_kept_in_quarantine_across_saves(
 async def test_malformed_gps_block_does_not_fail_the_setup(
     hass: HomeAssistant, v1_on_disk: Path, hass_storage: dict[str, Any]
 ) -> None:
-    """An AttributeError while reading the counts used to fail the entry setup."""
-    from custom_components.home_return_predictor.hrp_core.evidence import EVIDENCE_KEYS
+    """An AttributeError while reading the counts used to fail the entry setup (0.5.0);
+    malformed cells must not fail it either."""
 
     hass.states.async_set(A, "home", person_attrs("A"))
     entry = await _setup(hass)
@@ -317,7 +319,13 @@ async def test_malformed_gps_block_does_not_fail_the_setup(
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     person = hass_storage[KEY]["data"]["persons"][A]
-    person["gps"] = {"lr": {"returned": list(EVIDENCE_KEYS)}, "h": 90.0, "warm": False}
+    person["gps"] = {
+        "lr": {"returned": ["approach"]},
+        "cells": {"approach_near": {"z": "x", "o": [1]}, "still_far": [1]},
+        "pending": [["x", "approach_near", "y", 1.0]],
+        "h": 90.0,
+        "warm": False,
+    }
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     model = entry.runtime_data.persons[A].model

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +15,7 @@ from homeassistant.core import HomeAssistant
 from .const import DIAGNOSTICS_SCORE_RECORDS
 from .coordinator import HRPConfigEntry
 from .hrp_core.base import Prediction
+from .hrp_core.gps_calibration import calibrations_from_dict
 from .hrp_core.model import MISSING
 
 TO_REDACT = {CONF_LATITUDE, CONF_LONGITUDE}
@@ -27,6 +29,18 @@ def _record(rec: Any) -> dict[str, Any]:
         "habit_brier": round(rec.habit_brier, 4),
         "baseline_brier": round(rec.base_brier, 4),
         "served": rec.served is not None,
+    }
+
+
+def _cells(block: Any) -> dict[str, dict[str, Any]]:
+    """Per GPS cell: the intercept ``b``, its odds factor and the observations kept."""
+    return {
+        cell: {
+            "b": round(cal.intercept(), 3),
+            "lr": round(math.exp(cal.intercept()), 2),
+            "n": len(cal),
+        }
+        for cell, cal in calibrations_from_dict(block).items()
     }
 
 
@@ -87,7 +101,7 @@ async def async_get_config_entry_diagnostics(
             "score_records": [_record(r) for r in records[-DIAGNOSTICS_SCORE_RECORDS:]],
             "open_landmarks": _sampled(snapshot.get("open")),
             "gps_calibration": {
-                "counts": gps.get("lr"),
+                "cells": _cells(gps.get("cells")),
                 "pending": len(gps.get("pending") or []),
             },
         }
