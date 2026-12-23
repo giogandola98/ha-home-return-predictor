@@ -69,22 +69,42 @@ through the included blueprint, but the sensors can be used in any automation.
 
 ## How it works
 
-For each person the model combines two sources of information.
+Since 0.6.0 Homeward predicts **one distribution** per person: "how likely is it that
+they are home within *t* minutes", for every *t* from 5 minutes to 14 days. Every
+number it publishes is read from that distribution, so they always agree with each
+other:
 
-1. **Habit prior.** Past absences (< 10 min discarded as GPS noise, > 36 h treated as
-   trips; a home stay shorter than 5 min, e.g. driving past home or GPS jitter at the
-   zone edge, does not split an absence) are weighted by similarity to the current one:
-   - similar departure time (circular kernel, roughly ±75 min);
-   - same weekday / same workday-vs-holiday class (optional holiday calendar);
-   - recency (configurable half-life, default 28 days), so a change of habits is
-     absorbed within a few weeks.
+- the **return probability** is its value at the horizon (default 90 minutes);
+- the **ETA** is its median (50 % chance of being home by then);
+- `sensor.house_next_arrival` is the configured quantile (default q25) of the
+  house's first arrival, built from the persons' distributions.
 
-   The probability is a survival estimate: "among similar absences that were still
-   ongoing after the same amount of time, how many ended within the horizon?".
-   It also works with **shift work**: someone leaving at 06:00 returns at a different
-   time than someone leaving at 14:00, and the model tells them apart by departure
-   time. With little similar data the estimate is shrunk towards an average value
-   instead of becoming extreme.
+It is built in three steps.
+
+1. **Habits: nine experts and an ensemble.** Every stored absence counts (< 10 min
+   discarded as GPS noise, > 36 h kept as a trip, a home stay shorter than 5 min does
+   not split an absence). Each expert looks at the past absences from a different
+   angle and turns them into the minutes that were still to go in situations like the
+   current one:
+   - **departure view**: absences that started at a similar time of day (±75 min) and
+     lasted longer than the current one so far. Good for errands and shift work: who
+     leaves at 06:00 is told apart from who leaves at 14:00;
+   - **clock view**: absences that were still running at the same clock time. Good
+     for workdays, whose end is tied to the clock rather than to the departure;
+   - each view in four variants: weekday-aware or not (same weekday, same
+     workday-vs-holiday class with the optional holiday calendar), and long memory
+     (everything) or short memory (half-life of 30 *observed* days);
+   - **duration only**: how long absences last, whatever the time.
+
+   The experts are mixed with weights that start equal and are learnt: each time a
+   routine absence ends, every expert is scored on what it would have said every 10
+   minutes of it (log loss), and the weights move towards the experts that were right
+   (fixed-share, with a floor so that a forgotten expert comes back after a change of
+   life). A thin history falls back on a long-absence tail (a daily return chance
+   shaped by the usual arrival times), which is also the model of a new person.
+
+   The memory counts **observed days** (days with at least one departure), not calendar
+   days: a holiday, a week ill at home or a tracker outage does not age the habits.
 2. **GPS evidence.** From recent positions (accuracy worse than 250 m discarded) it
    computes the speed of approach to home and classifies it (moving away, stationary,
    approaching slowly/fast…), separately within 15 km of home and farther away (plus a
@@ -92,13 +112,14 @@ For each person the model combines two sources of information.
    known). Each class has a **self-calibrating likelihood ratio**: it learns how much
    "approaching" (or "parked near home") really means "returning" for that person
    (someone who often passes near home without coming in lowers the weight of that
-   signal). Upgrading to 0.5.0 restarts the calibration from the defaults and
-   re-learns it by itself from the recorder positions on the first start.
-3. **Fusion.** `logit(P) = logit(prior) + log(LR)`, clamped between 1% and 99%. No
-   hand-written rules per type of person: clear habits dominate, fuzzy habits leave
-   more room for GPS.
-4. **ETA.** Uncertainty-weighted average of the habit ETA and the distance/speed ETA
-   when moving faster than 5 km/h.
+   signal). The evidence sets the chance of being home within the horizon
+   (`logit = logit(habits at the horizon) + log(LR)`, between 1 % and 99 %). When the
+   person is driving home, that chance sits around the distance/speed ETA; otherwise
+   the habit shape is kept and only rescaled.
+3. **Physical bound.** Nobody covers the straight-line distance home faster than
+   90 km/h, so the distribution is zero before that time. 60 km away means at least
+   40 minutes, whatever the habits say (the last known fix is used when the phone is
+   quiet, minus the time since it).
 
 A person **at home** has probability 100% and `returning` off.
 
@@ -145,6 +166,8 @@ Attributes of `sensor.<p>_model_maturity` (the state is maturity × 100):
 | `observed_days` | Local days with at least one routine departure (whole history) |
 | `median_lead_minutes` | Median time between the signal coming on and the arrival, over the hits |
 | `brier_skill` | Brier skill of the habit model against a duration-only baseline, per landmark (also as `brier_skill_score`; `brier_score`, `baseline_brier_score` are the two Brier scores) |
+| `served_brier_skill` | The same for the probabilities actually shown (habits + GPS), over the absences where they were recorded (0.6.0) |
+| `arrival_q25_coverage` | Share of the 10-minute landmarks whose arrival came earlier than the q25 published then: about 0.25 when the distribution is calibrated (0.6.0) |
 | `episodes` | Routine absences stored |
 | `effective_episodes`, `resolved_predictions`, `false_alarms_per_return` | v0.4 names, kept: scored absences, scored landmarks, false alarms per hit |
 
@@ -205,6 +228,9 @@ Copy `custom_components/home_return_predictor/` to
 Requirements: Home Assistant 2026.1 or later, `recorder` enabled, `person` entities
 with trackers (ideally the Companion app with GPS).
 
+**Upgrading to 0.6.0**: nothing to do, see the
+[0.6.0 release notes](docs/release-0.6.0.md) (what changes, and how to go back to 0.5.0).
+
 **Upgrading from 0.4.x to 0.5.0**: the store is migrated on the first start and the
 original file is kept as `<config>/.storage/home_return_predictor.<entry id>.v1.bak`
 (`.v1.bak.2`, … on later upgrades). Maturity is recomputed from the stored absences
@@ -225,8 +251,8 @@ Options (Configure):
 |---|---|---|
 | Return threshold | 0.6 | Probability above which `returning` turns on |
 | Maturity threshold | 0.7 | Maturity for the automatic switch to live |
-| Horizon | 90 min | Window of the question "will they be back within…?" Changing it restarts the scoring (prediction log, learnt fusion, champion selection); the learnt habits are kept |
-| Half-life | 28 days | How quickly old habits are forgotten |
+| Horizon | 90 min | Window of the question "will they be back within…?" Changing it re-scores the stored absences by replay (maturity is recomputed, not reset); the learnt habits are kept |
+| Half-life | 28 days | Kept for compatibility; since 0.6.0 the habits use their own two memories (everything, and a half-life of 30 observed days) and learn which one to trust |
 | Update interval | 2 min | Periodic recalculation (in addition to event-driven updates) |
 | Holiday calendar | — | Optional `calendar.*`: days with events are treated as holidays |
 | Challenger model | — | Retired: no longer shown, a stored value is ignored (see [below](#challenger-model-retired)) |
@@ -653,8 +679,10 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
 
 - A reliable tracker is needed for each person; without GPS the model uses habits
   only.
-- The first return after a radical change of habits (new job, holidays) will be
-  poorly predicted; the half-life controls how quickly it adapts.
+- The first returns after a radical change of habits (new job, new hours) are poorly
+  predicted: the short-memory experts take over within a few weeks, and the ensemble
+  lags them a little (in the synthetic "return time moves 2.5 h" scenario, weeks 7–12
+  after the change are within 10 % of 0.4).
 - The house probability means "someone returns"; with several people away the ETA is
   that of the first predicted return.
 - Zone schedules are read with the approximation described above (a block starting
