@@ -220,15 +220,6 @@ def _slot_shares(view: Sequence[int], share: Sequence[float]) -> list[float]:
     return u
 
 
-def _weight(expert: Any, base: float, day: float, mem: float) -> float:
-    w = base
-    if expert.day_aware:
-        w *= day
-    if expert.short_memory:
-        w *= mem
-    return w
-
-
 def _logloss(p: float, y: bool) -> float:
     q = min(max(p, LOGLOSS_EPS), 1.0 - LOGLOSS_EPS)
     return -math.log(q if y else 1.0 - q)
