@@ -104,6 +104,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: HRPConfigEntry) -> bool
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         await entry.runtime_data.async_unload()
+        if entry.disabled_by is not None:  # disabled: nobody checks its inputs any more
+            async_delete_entry_issues(hass, entry.entry_id)
     return unloaded
 
 

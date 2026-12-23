@@ -133,7 +133,7 @@ class InputDiagnostics:
                 DOMAIN,
                 issue_id,
                 is_fixable=False,
-                is_persistent=False,
+                is_persistent=True,  # kept across a restart until checked again
                 severity=ir.IssueSeverity.WARNING,
                 translation_key=key,
                 translation_placeholders=placeholders,
@@ -153,12 +153,13 @@ async def async_create_fix_flow(
 
 
 def entry_issue_ids(hass: HomeAssistant, entry_id: str) -> list[str]:
-    """The issues of this integration that belong to the config entry."""
-    prefix = _prefix(entry_id)
+    """The issues this module raises for the config entry (its two kinds only)."""
+    trackers = tracker_issue_id(entry_id, "person.")
+    zone = zone_issue_id(entry_id)
     return [
         issue_id
         for (domain, issue_id) in ir.async_get(hass).issues
-        if domain == DOMAIN and issue_id.startswith(prefix)
+        if domain == DOMAIN and (issue_id.startswith(trackers) or issue_id == zone)
     ]
 
 

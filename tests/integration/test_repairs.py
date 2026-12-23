@@ -123,3 +123,72 @@ async def test_a_person_no_longer_configured_loses_its_issue(
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert _issues(hass) == []
+
+
+# ------------------------------------------------------------------ fix round 1
+async def test_disabling_the_entry_removes_its_issues(
+    hass: HomeAssistant, setup_home: None
+) -> None:
+    from homeassistant.config_entries import ConfigEntryDisabler
+
+    hass.states.async_set(BOB, "not_home", {"friendly_name": "Bob"})
+    entry = await _setup(hass)
+    assert len(_issues(hass)) == 1
+    assert await hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert _issues(hass) == []
+
+
+async def test_a_dismissed_issue_stays_dismissed_across_a_reload(
+    hass: HomeAssistant, setup_home: None
+) -> None:
+    hass.states.async_set(BOB, "not_home", {"friendly_name": "Bob"})
+    entry = await _setup(hass)
+    (issue,) = _issues(hass)
+    ir.async_ignore_issue(hass, DOMAIN, issue.issue_id, True)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await entry.runtime_data.async_refresh()
+    issues = _issues(hass)
+    assert len(issues) == 1 and issues[0].dismissed_version is not None
+
+
+async def test_an_issue_survives_a_restart_while_the_tracker_is_unknown(
+    hass: HomeAssistant, setup_home: None
+) -> None:
+    tracker = "device_tracker.bob_router"
+    hass.states.async_set(tracker, "home", {"source_type": "router"})
+    hass.states.async_set(
+        BOB, "home", {"friendly_name": "Bob", "device_trackers": [tracker], "source": tracker}
+    )
+    entry = await _setup(hass)
+    assert len(_issues(hass)) == 1
+    assert _issues(hass)[0].is_persistent  # kept by the registry across a restart
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.states.async_set(tracker, "unknown")  # restarting: not reporting yet
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await entry.runtime_data.async_refresh()
+    assert len(_issues(hass)) == 1
+
+
+async def test_the_sweep_leaves_other_issues_alone(hass: HomeAssistant, setup_home: None) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="E1",
+        unique_id=DOMAIN,
+        data={CONF_PERSONS: [ALICE, BOB], CONF_HOME_ZONE: "zone.home"},
+    )
+    entry.add_to_hass(hass)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        "E1_something_else",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="x",
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await entry.runtime_data.async_refresh()
+    assert [i.issue_id for i in _issues(hass)] == ["E1_something_else"]
