@@ -6,7 +6,6 @@ Used by the pure tests and ``scripts/simulate.py``; not used by the integration.
 from __future__ import annotations
 
 import bisect
-import math
 import random
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -676,15 +675,18 @@ def _irregular(seed: int) -> Timeline:
 
 
 def _unpredictable(seed: int) -> Timeline:
-    """No pattern to learn (A9): departures uniform over the 24 h, durations i.i.d.
-    log-uniform from 20 min to 10 h, 0-3 a day, no GPS."""
+    """No pattern to learn (A9): departures uniform over the 24 h, durations
+    memoryless (20 min + Exponential(mean 3 h); a draw above 30 h is drawn again, no
+    hard cap), 0-3 a day, no GPS."""
     rng = random.Random(seed)
     out: list[Absence] = []
     for i in range(SCENARIO_DAYS):
         day = _day_of(i)
         for _ in range(rng.choice((0, 1, 1, 2, 3))):
             begin = rng.uniform(0, 24 * 60)
-            minutes = math.exp(rng.uniform(math.log(20), math.log(600)))
+            minutes = 20 + rng.expovariate(1 / 180)
+            while minutes > 30 * 60:
+                minutes = 20 + rng.expovariate(1 / 180)
             out.append(
                 Absence(
                     _local(day, begin, DEFAULT_TZ),

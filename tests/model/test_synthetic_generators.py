@@ -135,20 +135,21 @@ EXPECTED_SCENARIOS = {
 
 
 def test_unpredictable_person_has_no_schedule_and_no_gps() -> None:
-    import math
     import statistics
 
     from hrp_core.synthetic import SCENARIOS
 
     tl = SCENARIOS["unpredictable"](1)
     assert not tl.fixes and not tl.zone_events
-    starts = [a.left_at.astimezone(tl.tz) for a in tl.absences]
-    hours = [s.hour for s in starts]
+    hours = [a.left_at.astimezone(tl.tz).hour for a in tl.absences]
     assert min(hours) <= 1 and max(hours) >= 22  # departures over the whole day
-    durations = [_minutes(a.left_at, a.returned_at) for a in tl.absences]
-    assert min(durations) >= 20 and max(durations) <= 600
-    logs = [math.log(d) for d in durations]
-    assert statistics.pstdev(logs) > 0.8  # wide: log-uniform 20 min - 10 h has 0.98
+    # memoryless: 20 min + Exponential(mean 3 h), resampled above 30 h (no hard cap)
+    extra = [_minutes(a.left_at, a.returned_at) - 20 for a in tl.absences]
+    assert min(extra) >= 0 and max(extra) <= 30 * 60 - 20
+    assert 150 <= statistics.fmean(extra) <= 210
+    assert max(extra) > 10 * 60  # the tail goes past the old 10 h cap
+    long = [x for x in extra if x > 180]
+    assert 150 <= statistics.fmean(long) - 180 <= 210  # E[X - t | X > t] = E[X]
 
 
 def _long(tl, hours):
