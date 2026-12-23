@@ -204,9 +204,9 @@ def test_replay_overhead_at_5000_episodes() -> None:
     (pools kept sorted incrementally); the history slicing alone 3.3 s -> 0.2 s.
     """
     store = _store(5000)
-    start = time.perf_counter()
+    start = time.process_time()  # CPU time: robust to a parallel run (-n 2) or load
     out = replay_scores(store, lambda h, left, now: 0.5, 90.0, tz=UTC)
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
     assert len(out) == 5000
     assert elapsed < 4.0, elapsed  # ~1 s on the dev machine; CI margin
 
@@ -341,3 +341,21 @@ def test_malformed_gps_counts_keep_the_episodes_and_wait_for_the_warm(bad: str) 
     assert restored.store.all() == model.store.all()
     assert restored.gps_warm_pending
     assert not restored.gps.calibrator.has_observations()
+
+
+def test_live_record_equals_the_full_replay_with_a_trip_in_the_history() -> None:
+    """Trips stay in every risk set (spec §4.4): the live close and the replay agree."""
+    model = PersonModel(CONFIG)
+    model._learn = lambda history, episode: None  # type: ignore[method-assign]  # same weights
+    for d in range(12):
+        _day(model, T0 + timedelta(days=d), 9)
+    _day(model, T0 + timedelta(days=12), 60)  # a trip (> 36 h)
+    for d in range(16, 22):
+        _day(model, T0 + timedelta(days=d), 9)
+    assert {e.kind for e in model.store.all()} == {"e", "t"}
+    live = {r.index: r.habit for r in model.records()}
+    model.rescore(full=True)
+    replayed = {r.index: r.habit for r in model.records()}
+    after_trip = [i for i in live if i > int((T0 + timedelta(days=13)).timestamp())]
+    assert after_trip
+    assert all(replayed[i] == live[i] for i in live), [i for i in live if replayed[i] != live[i]]

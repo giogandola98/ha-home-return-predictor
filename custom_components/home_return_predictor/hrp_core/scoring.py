@@ -115,7 +115,8 @@ def score_episode(
     step_min: int = DEFAULT_STEP_MIN,
     tz: tzinfo,
 ) -> ScoreRecord:
-    """Score ``episode`` given ``history`` (routine episodes that ended before its departure).
+    """Score ``episode`` given ``history`` (routine episodes and trips that ended before
+    its departure).
 
     ``tz`` is the person's timezone (weekday of the history episodes). ValueError when a
     history episode returned after ``episode`` left: the score would see the future.
@@ -182,7 +183,9 @@ def replay_scores(
     """Score every routine (kind ``e``) episode of ``store``, oldest first.
 
     Trips and excluded episodes yield no record. Deterministic: the history of an
-    episode is the routine episodes that returned at or before its departure.
+    episode is the routine episodes and trips (not the excluded ones) that returned at
+    or before its departure, as for a live close: trips stay in every risk set (spec
+    §4.4).
     ``served`` optionally maps ``ScoreRecord.index`` to the bytes served live.
     ``only`` restricts the records to these indices (departure epoch seconds); the
     histories are the same as in a full replay, so each record is identical.
@@ -191,7 +194,7 @@ def replay_scores(
     building it costs O(n) per scored episode instead of a sort.
     """
     routine = sorted(store.routine(), key=lambda e: e.left_at)
-    by_return = sorted(routine, key=lambda e: e.returned_at)
+    by_return = sorted((e for e in store.all() if e.kind != "x"), key=lambda e: e.returned_at)
     wanted = None if only is None else set(only)
     history: list[AbsenceEpisode] = []  # ended episodes, sorted by departure
     lefts: list[datetime] = []
