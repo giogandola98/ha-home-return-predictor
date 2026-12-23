@@ -23,6 +23,7 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -91,7 +92,7 @@ from .hrp_core.base import (
 )
 from .hrp_core.maturity import MaturityReport
 from .hrp_core.migrate import from_epoch, person_block, to_epoch
-from .hrp_core.model import PersonModel
+from .hrp_core.model import PersonModel, run_rescore
 from .hrp_core.survival import ArrivalDistribution, first_arrival
 from .storage import (
     QUARANTINE_KEY,
@@ -514,18 +515,54 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         """Replay the maturity window of the stored models that need it (after setup).
 
         Seconds per person at a few thousand episodes (more on a small board), so it
-        does not hold up the setup: the entities show the stored records meanwhile.
+        does not hold up the setup, and it holds no lock while it runs
+        (``_async_rescore``): the entities show the stored records meanwhile.
         """
+        changed = False
         for person_id in person_ids:
             runtime = self.persons.get(person_id)
-            if runtime is None:
+            if runtime is None or self._unloading:
                 continue
+            try:
+                changed |= await self._async_rescore(runtime)
+            except Exception as err:  # noqa: BLE001  # one person must not stop the rest
+                _LOGGER.warning(
+                    "Replay of the scores of %s failed (%r): kept as stored", person_id, err
+                )
+        if changed and not self._unloading:
+            self._schedule_save()
+            await self.async_request_refresh()
+
+    async def _async_rescore(self, runtime: PersonRuntime, full: bool = False) -> bool:
+        """Rebuild a person's score window on a snapshot, outside the locks.
+
+        The model is copied under the locks (``rescore_job``), replayed in the executor
+        without any lock (``run_rescore``), and the result applied under the locks if
+        the store did not change meanwhile; otherwise once more from a new snapshot,
+        then the person stays stale until the next start. True when applied.
+        """
+        for _ in range(2):
+            if self._unloading:
+                return False
             async with self._lock:
-                if await self._async_model_job(runtime, runtime.model.rescore):
+                if self._unloading:
+                    return False
+                job = await self._async_model_job(runtime, runtime.model.rescore_job, full)
+            if job is None:
+                return False
+            result = await self.hass.async_add_executor_job(run_rescore, job)
+            async with self._lock:
+                if self._unloading:
+                    return False
+                applied = await self._async_model_job(
+                    runtime, runtime.model.apply_rescore, job, result
+                )
+                if applied:
                     self._mark_changed()
-                await self._async_snapshot_dirty([person_id])
-        self._schedule_save()
-        await self.async_request_refresh()
+                    await self._async_snapshot_dirty([runtime.entity_id])
+                    return True
+        _LOGGER.debug("Scores of %s changed during the replay: left stale", runtime.entity_id)
+        return False
 
     @callback
     def _async_subscribe(self) -> None:
@@ -1010,10 +1047,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             _LOGGER.debug(
                 "History for %s: %d transitions, %d fixes", person_id, len(transitions), len(fixes)
             )
+            changed: int | None = None
             async with self._lock:
                 if transitions or fixes:
-                    await self._async_model_job(
-                        runtime, runtime.model.load_history, transitions, fixes, holidays
+                    changed = await self._async_model_job(
+                        runtime,
+                        partial(runtime.model.load_history, rescore=False),
+                        transitions,
+                        fixes,
+                        holidays,
                     )
                     self._mark_changed()
                 elif runtime.model.gps_warm_pending:  # nothing recorded to learn from
@@ -1037,6 +1079,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                     runtime.bootstrapped = True
                     self._mark_changed()
                 await self._async_snapshot_dirty([person_id])
+            if changed is not None:  # the score window, replayed outside the locks
+                try:
+                    await self._async_rescore(runtime, full=changed > 0)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning(
+                        "Replay of the scores of %s failed (%r): kept as stored", person_id, err
+                    )
+        if self._unloading:
+            return
         self._schedule_save()
         await self.async_request_refresh()
 

@@ -381,22 +381,28 @@ async def test_first_start_rescore_runs_after_setup_in_the_background(
 
     from homeassistant.config_entries import ConfigEntryState
 
-    seen: list[tuple[bool, bool]] = []  # (setup finished meanwhile, records still stale)
-    real = PersonModel.rescore
+    from custom_components.home_return_predictor.hrp_core import model as model_module
 
-    def slow(self: PersonModel, full: bool = False) -> int:
+    seen: list[tuple[bool, bool]] = []  # (setup finished meanwhile, records still stale)
+    real = model_module.run_rescore
+
+    def slow(job):  # type: ignore[no-untyped-def]
         """Hold the replay until the entry is loaded: a replay inside the setup would
-        wait here for the whole timeout."""
-        deadline = time.monotonic() + 5
+        wait here for the whole (generous) timeout."""
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if hass.config_entries.async_entries(DOMAIN)[0].state is ConfigEntryState.LOADED:
                 break
             time.sleep(0.01)
         loaded = hass.config_entries.async_entries(DOMAIN)[0].state is ConfigEntryState.LOADED
-        seen.append((loaded, self.needs_rescore()))
-        return real(self, full)
+        seen.append((loaded, entry_model().needs_rescore()))
+        return real(job)
 
-    with patch.object(PersonModel, "rescore", slow):
+    def entry_model() -> PersonModel:
+        return hass.config_entries.async_entries(DOMAIN)[0].runtime_data.persons[A].model
+
+    # a plain function (a Mock would run inline: the test harness's executor shortcut)
+    with patch("custom_components.home_return_predictor.coordinator.run_rescore", new=slow):
         entry = await _setup(hass)
         await hass.async_block_till_done(wait_background_tasks=True)
     assert seen == [(True, True)]  # once, after the setup, on the loaded state
