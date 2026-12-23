@@ -162,6 +162,7 @@ class RescoreJob:
     kept: frozenset[int]  # records of the window kept as they are
     served: dict[int, ScoreRecord]  # old records whose served bytes carry over
     warmup: int  # routine absences to learn the weights from (0: keep them)
+    full: bool  # every record of the window rebuilt (a full replay owed is then done)
     store_version: int
     tz: tzinfo
     horizon: float
@@ -757,6 +758,7 @@ class PersonModel:
             kept=kept if not self._needs_warmup else frozenset(),
             served={i: r for i, r in self._records.items() if i in targets and r.served},
             warmup=WARMUP_ABSENCES if self._needs_warmup else 0,
+            full=full or self._needs_warmup,
             store_version=self._store_version,
             tz=self.tz,
             horizon=self.horizon,
@@ -771,13 +773,18 @@ class PersonModel:
         records.update((r.index, r) for r in result.records)
         self._records = records
         self._records_version += 1
-        self._habit_stale = False
+        if job.full:
+            self._habit_stale = False
         if result.weights is not None:
             self._ensemble = Ensemble(result.weights)
             self._habit = None
             self._needs_warmup = False
         self._changed()
         return True
+
+    def owe_full_rescore(self) -> None:
+        """Mark the whole window for the next replay (``rescore_job``)."""
+        self._habit_stale = True
 
     def needs_rescore(self) -> bool:
         """True when a record of the window is missing or stale (cheap check)."""

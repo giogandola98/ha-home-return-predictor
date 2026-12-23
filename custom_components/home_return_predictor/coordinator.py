@@ -118,6 +118,8 @@ class PersonRuntime:
     entity_id: str
     slug: str
     model: PersonModel
+    # One window replay at a time per person (the setup replay, a retrain)
+    rescoring: asyncio.Lock = field(default_factory=asyncio.Lock)
     mode: str = MODE_AUTO
     effective_mode: str | None = None
     is_home: bool | None = None
@@ -540,7 +542,18 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         without any lock (``run_rescore``), and the result applied under the locks if
         the store did not change meanwhile; otherwise once more from a new snapshot,
         then the person stays stale until the next start. True when applied.
+
+        One replay per person at a time: a second request records a full replay as
+        owed (the running one picks it up on its retry) and waits; then it replays only
+        what is still owed.
         """
+        if runtime.rescoring.locked() and full:
+            async with self._lock:
+                await self._async_model_job(runtime, runtime.model.owe_full_rescore)
+        async with runtime.rescoring:
+            return await self._async_rescore_once(runtime, full)
+
+    async def _async_rescore_once(self, runtime: PersonRuntime, full: bool) -> bool:
         for _ in range(2):
             if self._unloading:
                 return False

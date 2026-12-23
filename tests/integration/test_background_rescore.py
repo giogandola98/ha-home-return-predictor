@@ -200,3 +200,51 @@ async def test_an_upgrade_unloaded_during_the_replay_warms_up_after_the_reload(
     model = entry.runtime_data.persons[ALICE].model
     assert not model.needs_rescore()
     assert model.weights != [1.0 / 9] * 9  # learnt from the stored past
+
+
+async def test_a_second_replay_request_waits_and_is_not_run_twice(
+    hass: HomeAssistant, stored: None
+) -> None:
+    """M-b: the setup replay and a retrain of the same person do not both replay."""
+    started, release = threading.Event(), threading.Event()
+    real = model_module.run_rescore
+    runs: list[bool] = []
+
+    def held(job):  # type: ignore[no-untyped-def]
+        runs.append(job.full)
+        started.set()
+        release.wait(timeout=30)
+        return real(job)
+
+    with patch("custom_components.home_return_predictor.coordinator.run_rescore", new=held):
+        entry = await _setup(hass, {ALICE: _stale_block(1)})
+        coordinator = entry.runtime_data
+        for _ in range(500):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        runtime = coordinator.persons[ALICE]
+        second = hass.async_create_task(coordinator._async_rescore(runtime))  # noqa: SLF001
+        await asyncio.sleep(0.2)
+        assert len(runs) == 1  # waiting, not replaying alongside
+        release.set()
+        await second
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert len(runs) == 1  # the first one did it: nothing left to replay
+        assert not runtime.model.needs_rescore()
+        # a full replay asked for meanwhile is owed and done once, after the first
+        release.clear()
+        started.clear()
+        runtime.model._records = {}  # noqa: SLF001
+        first = hass.async_create_task(coordinator._async_rescore(runtime))  # noqa: SLF001
+        for _ in range(500):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        full = hass.async_create_task(coordinator._async_rescore(runtime, full=True))  # noqa: SLF001
+        await asyncio.sleep(0.2)
+        release.set()
+        await first
+        await full
+    assert runs[1:] == [False, True]
+    assert not runtime.model.needs_rescore()
