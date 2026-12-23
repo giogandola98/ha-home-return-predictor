@@ -31,10 +31,10 @@ absence start, its holiday flag and the arrival waiting for the home-blip rule);
 version ``hv`` and trip clock ``th`` they were scored with (0.5.0 wrote ``hl``, the
 half-life, instead of ``hv``: its habit bytes are rebuilt), plus the q25 coverage
 counts ``qh``/``qn`` (0.6.0); ``ensemble`` holds the learnt weights of the nine habit
-experts (0.6.0; missing or invalid: equal shares); ``gps`` holds the 0.4.1 LR calibrator
-until Phase 4 replaces it with ``cells`` (a person without it, as migrated from
-v0.4, is bootstrapped from the recorder at setup to warm the counts). An
-interim ``legacy`` block written by development builds is dropped on load. A
+experts (0.6.0; missing or invalid: learnt again from the stored absences); ``gps``
+holds the 0.4.1 LR calibrator until Phase 4 replaces it with ``cells`` (a person
+without it, as migrated from v0.4, is bootstrapped from the recorder at setup to warm
+the counts). An interim ``legacy`` block written by development builds is dropped on load. A
 person whose episode columns cannot be read is kept verbatim under ``quarantine``
 (preserved on every save) and starts over from the recorder.
 

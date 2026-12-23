@@ -96,7 +96,8 @@ It is built in three steps.
      (everything) or short memory (half-life of 30 *observed* days);
    - **duration only**: how long absences last, whatever the time.
 
-   The experts are mixed with weights that start equal and are learnt: each time a
+   The experts are mixed with weights that start equal and are learnt (an upgrade
+   learns them first from the last 60 stored absences): each time a
    routine absence ends, every expert is scored on what it would have said every 10
    minutes of it (log loss), and the weights move towards the experts that were right
    (fixed-share, with a floor so that a forgotten expert comes back after a change of
@@ -598,7 +599,7 @@ What to look at in `sensor.<p>_model_maturity` and the other sensors:
 - **`brier_score` vs `baseline_brier_score`**: the first should be below the second
   (`brier_skill` > 0: the habits add information over "how long absences last").
 - **`sensor.<p>_return_reason`**: explains the estimate compactly, e.g.
-  `left 06:10 (morning); approaching 45 km/h, 12.3 km; habit P 0.42, GPS LR 4.0`.
+  `left 06:10 (morning); approaching 45 km/h, 12.3 km; habit P 0.42, GPS LR 4.0, P 0.74`.
   It is the quickest way to understand odd predictions.
 - In the blueprint, temporarily enable **"Write decisions to the logbook"** to see why
   each zone picked a given preset.

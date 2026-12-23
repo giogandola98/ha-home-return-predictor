@@ -42,7 +42,8 @@ in a 0.5.0 store); ``h`` is the horizon they were scored for,
 horizon at load drops them (served bytes included) and the habit replay rebuilds
 them; a different ``hv``/``th`` (a 0.5.0 store has ``hl`` and no ``hv``) rebuilds
 only the habit side. ``ensemble`` is missing in a 0.5.0 store, and an invalid block
-is ignored: the weights then start at equal shares. ``gps.h`` is the horizon of the
+is ignored: the weights are then learnt again at the next rescore, from equal shares
+over the last ``WARMUP_ABSENCES`` stored routine absences. ``gps.h`` is the horizon of the
 pending observations and segments (dropped on a change; the LR counts are kept);
 ``gps.warm`` is true while the counts still wait for the recorder history (a person
 migrated from v0.4 has no ``gps`` block at all: same meaning). Standard library only.

@@ -32,14 +32,15 @@ every 10 minutes of it, and the weights move towards the ones that were right. O
 synthetic scenarios this is 7 % better than 0.5.0 on the pooled Brier score and better
 on 17 of the 20 scenarios; the other three (a retiree at home most of the time, and the
 two sudden changes of hours below) stay within the per-scenario tolerance (2 %, or
-0.002 on near-perfect scores). On a private replay of real households it is 10 %
-better, and much better calibrated.
+0.002 on near-perfect scores). On a private replay of one real two-person household it
+is 9 % better, and much better calibrated.
 
 What you may notice:
 
-- after the upgrade the **weights start equal**, whatever the history: they learn
-  from the next absences (a few weeks to settle). The habits themselves use the whole
-  stored history from the first minute;
+- at the first start the **weights are learnt from the stored past**: from equal
+  shares, over the last 60 stored absences, as if 0.6.0 had been running then; after
+  that they keep learning from every absence that ends. The habits themselves use the
+  whole stored history from the first minute;
 - the **maturity is recomputed** once at the first start: the habit side of the last 60
   scored absences is replayed with the new model (the probabilities shown live are
   kept). It can move by a few points, and in `auto` mode a person can switch between
@@ -93,19 +94,24 @@ prediction, a few quantiles of its distribution.
 
 ### Numbers (synthetic scenarios, habits only, prequential replay)
 
-`python scripts/evaluate.py --scenario all --check thresholds` reproduces them (seeds
+`python scripts/evaluate.py --scenario all --check baseline thresholds` reproduces them (seeds
 1–3 pooled; it is also the CI gate):
 
 | Brier score (lower is better) | 0.5.0 (v0.4 prior) | 0.6.0 |
 |---|---|---|
-| all 20 scenarios pooled | 0.0501 | 0.0468 (−7 %) |
+| all 20 scenarios pooled | 0.0509 | 0.0475 (−7 %) |
 | office worker | 0.0364 | 0.0328 |
 | rotating shifts | 0.0524 | 0.0451 |
 | sparse (2 absences a week) | 0.2000 | 0.1878 |
-| no pattern at all ("unpredictable") | 0.2535 | 0.2454 |
+| no pattern at all ("unpredictable") | 0.2622 | 0.2535 |
 | departure and return move +3 h | 0.0412 | 0.0421 (+2 %) |
 | return time moves +2.5 h, whole scenario | 0.0541 | 0.0559 (+3 %) |
 | same, weeks 7–12 after the change | 0.0361 | 0.0375 |
+
+After an upgrade halfway through the data (`--upgrade`), the weights learnt from the
+stored past score as if 0.6.0 had always run (0.0469 pooled on the absences after the
+upgrade); starting them at equal shares instead would cost about 2 % (0.0478) in the
+first weeks.
 
 The one weak spot: after a sudden change of hours the ensemble needs a few weeks to
 move its weight to the short-memory experts, a little longer than 0.5.0 needed.
@@ -115,12 +121,14 @@ move its weight to the short-memory experts, a little longer than 0.5.0 needed.
 Nothing to do. On the first start:
 
 1. the stored absences are read as they are (same store, schema 3);
-2. the habit side of the maturity window is replayed with the new model, once, in
-   the background after the integration has started: about 15 s per person with
-   2000 stored absences on a desktop CPU, a few times longer on a Raspberry Pi. The
-   entities show the stored maturity meanwhile, and the person's updates wait for
-   the replay;
-3. the ensemble starts at equal weights and learns from the next absences.
+2. in the background after the integration has started, once: the ensemble weights
+   are learnt over the last 60 stored absences and the habit side of the maturity
+   window is replayed with the new model. Under a minute of CPU per person with 2000
+   stored absences on a desktop CPU, a few times longer on a Raspberry Pi. The replay
+   works on a copy: the entities keep updating meanwhile (with equal weights and the
+   stored maturity until it is applied), and if an absence ends during it the replay
+   runs once more;
+3. from then on the weights learn from every absence that ends.
 
 ## Going back to 0.5.0
 
@@ -130,5 +138,6 @@ Nothing to do. On the first start:
 - 0.5.0 ignores the new blocks (the ensemble weights, the q25 counts) and replays its
   own habit side of the maturity window on the first start, so maturity moves back to
   the 0.5.0 value.
-- When 0.5.0 saves, the ensemble weights are dropped: upgrading again starts them at
-  equal shares (the episodes, the GPS counts and the scores are kept either way).
+- When 0.5.0 saves, the ensemble weights are dropped: upgrading again learns them
+  again from the stored absences (the episodes, the GPS counts and the scores are kept
+  either way).
