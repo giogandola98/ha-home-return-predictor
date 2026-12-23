@@ -16,7 +16,7 @@ from typing import Any
 
 from .survival import Distribution
 
-ETA = 1.0
+ETA = 2.0  # spec said 1; 2 adopted in Task 13 (A1 on 3 seeds, A2, A3, A8 better)
 ALPHA = 0.03
 MAX_LOSS = 20.0  # cap on one expert's mean log loss; NaN and infinities count as the cap
 

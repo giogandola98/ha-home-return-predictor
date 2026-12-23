@@ -22,7 +22,7 @@ def _losses(good: int, good_loss: float, other: float) -> list[float]:
 
 
 def test_constants_are_the_spec_values() -> None:
-    assert (ETA, ALPHA, K) == (1.0, 0.03, 9)
+    assert (ETA, ALPHA, K) == (2.0, 0.03, 9)  # eta 2: Task 13 ruling
 
 
 def test_weights_sum_to_one_and_keep_the_floor() -> None:
