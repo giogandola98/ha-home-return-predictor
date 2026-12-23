@@ -97,7 +97,8 @@ async def test_v1_state_with_gbm_champion_loads_on_the_kernel_engine(
     install = AsyncMock(return_value=None)
     with patch("homeassistant.requirements.async_process_requirements", install):
         assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await entry.runtime_data.async_wait_rescore()
+        await hass.async_block_till_done()
     install.assert_not_awaited()  # numpy is never installed any more
     coordinator = entry.runtime_data
     assert not hasattr(coordinator, "challenger_enabled")  # leftovers removed (M4)

@@ -39,13 +39,15 @@ def _history() -> tuple[list[PresenceTransition], list]:
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry, loader: AsyncMock) -> None:
     with patch(f"{COORD}.async_load_person_history", loader):
         assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await entry.runtime_data.async_wait_rescore()  # the bootstrap retrain
+        await hass.async_block_till_done()
 
 
 async def _reload(hass: HomeAssistant, entry: MockConfigEntry, loader: AsyncMock) -> None:
     with patch(f"{COORD}.async_load_person_history", loader):
         assert await hass.config_entries.async_reload(entry.entry_id)
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await entry.runtime_data.async_wait_rescore()  # the bootstrap retrain
+        await hass.async_block_till_done()
 
 
 async def test_failed_bootstrap_is_retried_on_next_start(

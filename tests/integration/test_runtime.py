@@ -543,7 +543,8 @@ async def test_bootstrap_left_at_from_history(
     hass.states.async_set(ALICE, "not_home", person_attrs("Alice", _offset(5_000)))
     with patch(f"{COORD}.async_load_person_history", return_value=history):
         assert await hass.config_entries.async_setup(config_entry.entry_id)
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await config_entry.runtime_data.async_wait_rescore()  # the bootstrap retrain
+        await hass.async_block_till_done()
     runtime = config_entry.runtime_data.persons[ALICE]
     assert runtime.left_at == departed
 
@@ -732,7 +733,8 @@ async def test_horizon_change_keeps_scored_absences(
         "data": {"schema": 3, "persons": {ALICE: block}},
     }
     assert await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)  # replay after setup
+    await config_entry.runtime_data.async_wait_rescore()  # replay after setup, refreshed
+    await hass.async_block_till_done()
     runtime = config_entry.runtime_data.persons[ALICE]
     assert runtime.snapshot["scores"]["h"] == 90.0
     assert runtime.snapshot["scores"]["i"]

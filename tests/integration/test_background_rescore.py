@@ -111,7 +111,7 @@ async def test_a_slow_replay_does_not_hold_up_the_others(hass: HomeAssistant, st
         )
         observe = time.monotonic() - t0
         release.set()
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await coordinator.async_wait_rescore()
     assert refresh < 0.5 and observe < 0.5, (refresh, observe)
     assert not coordinator.persons[ALICE].model.needs_rescore()
 
@@ -121,8 +121,8 @@ async def test_replay_skips_while_unloading_and_survives_a_failure(
 ) -> None:
     """M1: no save or refresh while unloading; one failing person does not stop the rest."""
     entry = await _setup(hass, {ALICE: _stale_block(1), BOB: _stale_block(2)})
-    await hass.async_block_till_done(wait_background_tasks=True)
     coordinator = entry.runtime_data
+    await coordinator.async_wait_rescore()
     for pid in (ALICE, BOB):
         model = coordinator.persons[pid].model
         model._records = {}  # noqa: SLF001  # stale again
@@ -183,6 +183,7 @@ async def test_an_upgrade_unloaded_during_the_replay_warms_up_after_the_reload(
                 break
             await asyncio.sleep(0.01)
         assert started.is_set()
+        first = entry.runtime_data
         unload = hass.async_create_task(hass.config_entries.async_unload(entry.entry_id))
         for _ in range(500):  # the unload saves while the replay is still held
             if entry.runtime_data._unloading:  # noqa: SLF001
@@ -191,12 +192,12 @@ async def test_an_upgrade_unloaded_during_the_replay_warms_up_after_the_reload(
         await asyncio.sleep(0.2)
         release.set()
         assert await unload
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await first.async_wait_rescore()
     saved = hass.data["hass_storage_for_test"][KEY]["data"]["persons"][ALICE]
     assert "ensemble" not in saved  # the warm-up is still owed
 
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await entry.runtime_data.async_wait_rescore()
     model = entry.runtime_data.persons[ALICE].model
     assert not model.needs_rescore()
     assert model.weights != [1.0 / 9] * 9  # learnt from the stored past
@@ -229,7 +230,7 @@ async def test_a_second_replay_request_waits_and_is_not_run_twice(
         assert len(runs) == 1  # waiting, not replaying alongside
         release.set()
         await second
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await coordinator.async_wait_rescore()
         assert len(runs) == 1  # the first one did it: nothing left to replay
         assert not runtime.model.needs_rescore()
         # a full replay asked for meanwhile is owed and done once, after the first

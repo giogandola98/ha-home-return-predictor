@@ -115,7 +115,8 @@ async def test_v1_store_migrates_with_backup_and_absence_in_progress_closes_once
     v1_model = json.loads(v1_bytes)["data"]["persons"][A]["model"]
     assert migrated == len(v1_model["episodes"]) + len(v1_model["trips"])
 
-    await hass.async_block_till_done(wait_background_tasks=True)  # replay after setup
+    await coordinator.async_wait_rescore()  # replay after setup, refreshed
+    await hass.async_block_till_done()
     runtime = coordinator.persons[A]
     assert runtime.is_home is False and runtime.left_at == v1_left_at
     assert runtime.model.episode_counts()["e"] == len(v1_model["episodes"])
@@ -404,7 +405,8 @@ async def test_first_start_rescore_runs_after_setup_in_the_background(
     # a plain function (a Mock would run inline: the test harness's executor shortcut)
     with patch("custom_components.home_return_predictor.coordinator.run_rescore", new=slow):
         entry = await _setup(hass)
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await entry.runtime_data.async_wait_rescore()
+        await hass.async_block_till_done()
     assert seen == [(True, True)]  # once, after the setup, on the loaded state
     loaded = entry.runtime_data.persons[A].model
     assert not loaded.needs_rescore()

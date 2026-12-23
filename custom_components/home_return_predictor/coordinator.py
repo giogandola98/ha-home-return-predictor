@@ -330,6 +330,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self.last_predictions: dict[str, Prediction] = {}
         self._lock = asyncio.Lock()
         self._to_rescore: list[str] = []  # stored models to replay after the setup
+        # The background replays (setup rescore, bootstrap retrain): async_wait_rescore
+        self._background: list[asyncio.Task[None]] = []
         self._unsub_tracking: CALLBACK_TYPE | None = None
         self._unsub_stop: CALLBACK_TYPE | None = None
         self._tracked: set[str] = set()
@@ -500,8 +502,12 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # refresh needs the person locks the replay would hold.
         self._to_rescore = to_rescore
         if to_bootstrap:
-            self.config_entry.async_create_background_task(
-                self.hass, self.async_retrain(to_bootstrap, bootstrap=True), f"{DOMAIN}_bootstrap"
+            self._background.append(
+                self.config_entry.async_create_background_task(
+                    self.hass,
+                    self.async_retrain(to_bootstrap, bootstrap=True),
+                    f"{DOMAIN}_bootstrap",
+                )
             )
 
     @callback
@@ -509,9 +515,20 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         """Start the replay of the stored maturity windows that need it (after setup)."""
         to_rescore, self._to_rescore = self._to_rescore, []
         if to_rescore:
-            self.config_entry.async_create_background_task(
-                self.hass, self._async_rescore_stored(to_rescore), f"{DOMAIN}_rescore"
+            self._background.append(
+                self.config_entry.async_create_background_task(
+                    self.hass, self._async_rescore_stored(to_rescore), f"{DOMAIN}_rescore"
+                )
             )
+
+    async def async_wait_rescore(self) -> None:
+        """Wait for the background replays started so far (tests, diagnostics).
+
+        Each one ends with a refresh, so the entities show the replayed scores. A task
+        cancelled by an unload (or failed) is waited for without raising.
+        """
+        while self._background:
+            await asyncio.wait([self._background.pop(0)])
 
     async def _async_rescore_stored(self, person_ids: list[str]) -> None:
         """Replay the maturity window of the stored models that need it (after setup).
@@ -533,7 +550,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 )
         if changed and not self._unloading:
             self._schedule_save()
-            await self.async_request_refresh()
+            await self.async_refresh()  # not debounced: publish the replayed scores now
 
     async def _async_rescore(self, runtime: PersonRuntime, full: bool = False) -> bool:
         """Rebuild a person's score window on a snapshot, outside the locks.
@@ -1102,7 +1119,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         if self._unloading:
             return
         self._schedule_save()
-        await self.async_request_refresh()
+        await self.async_refresh()  # not debounced: publish the merged history now
 
     async def async_episode_counts(self, person_id: str) -> dict[str, int]:
         """Stored episodes by kind (model call under the person lock)."""
