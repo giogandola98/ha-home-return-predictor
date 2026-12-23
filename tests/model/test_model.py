@@ -252,3 +252,62 @@ def test_q25_counts_survive_the_open_absence_across_a_restart() -> None:
     model.observe_transition(PresenceTransition(back, True))
     model.resolve(back + timedelta(minutes=30), True)
     assert (model.records()[-1].q25_hits, model.records()[-1].q25_n) == (0, 9)
+
+
+# ------------------------------------------- snapshot rescore and weight warm-up
+def test_rescore_job_runs_on_a_snapshot_and_applies(online_model: PersonModel) -> None:
+    """I1 (Phase 3 review): the replay runs on a copy, outside any lock."""
+    from hrp_core.model import run_rescore
+
+    model, reference = _restore(online_model), _restore(online_model)
+    job = model.rescore_job(full=True)
+    assert job is not None
+    result = run_rescore(job)  # touches no model state
+    assert model.records() == online_model.records()
+    assert model.apply_rescore(job, result)
+    assert reference.rescore(full=True) == len(result.records)
+    assert model.records() == reference.records()
+    assert model.rescore_job() is None  # nothing left to do
+
+
+def test_rescore_result_is_dropped_when_the_store_changed(online_model: PersonModel) -> None:
+    from hrp_core.model import run_rescore
+
+    model = _restore(online_model)
+    job = model.rescore_job(full=True)
+    result = run_rescore(job)
+    before = model.records()
+    away = model.away_since
+    back = away + timedelta(hours=3)
+    model.observe_transition(PresenceTransition(back, True))
+    assert model.resolve(back + timedelta(minutes=10), True) is not None  # a close
+    kept = model.records()
+    assert not model.apply_rescore(job, result)  # stale snapshot: not applied
+    assert model.records() == kept and len(kept) >= len(before) - 1
+
+
+def test_upgraded_store_warms_the_weights_over_the_stored_past(
+    online_model: PersonModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I2: a store without ``ensemble`` (0.5.0, v0.4) replays the weight updates over its
+    last routine absences, as they would have been learnt live (equal start)."""
+    import hrp_core.model as model_module
+
+    assert model_module.WARMUP_ABSENCES == 60
+    data = json.loads(json.dumps(online_model.to_dict()))
+    del data["ensemble"]
+    model = PersonModel.from_dict(data, CONFIG)
+    assert model.weights == EQUAL and model.needs_rescore()
+    routine = [e for e in model.store.all() if e.kind == "e"]
+    monkeypatch.setattr(model_module, "WARMUP_ABSENCES", len(routine))  # the whole past
+    model.rescore()  # ... learns the live weights again
+    assert model.weights == pytest.approx(online_model.weights, abs=1e-12)
+    assert not model.needs_rescore()
+    assert model.to_dict()["ensemble"]["w"] == pytest.approx(online_model.weights, abs=1e-12)
+
+
+def test_stored_weights_are_not_warmed_again(online_model: PersonModel) -> None:
+    model = _restore(online_model)
+    weights = model.weights
+    model.rescore(full=True)
+    assert model.weights == weights

@@ -54,7 +54,7 @@ import base64
 import binascii
 import logging
 from collections.abc import Iterable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
@@ -103,6 +103,10 @@ OFF_HYSTERESIS = 0.05
 # expert ensemble (0.6.0); 0.5.0 stored v0.4-prior bytes without the key.
 HABIT_VERSION = 2
 ACTIVE_MODEL = "ensemble"
+# A store without learnt weights (0.5.0, v0.4) replays the weight updates over its last
+# WARMUP_ABSENCES routine absences (equal start, oldest first) instead of starting at
+# equal shares: ~0.5 s CPU each at 2000 stored episodes.
+WARMUP_ABSENCES = 60
 FUSION = "bayes"  # the GPS likelihood ratio on the habit odds, applied as pi
 
 
@@ -143,6 +147,80 @@ def _from_epoch(value: Any) -> datetime | None:
         return None
 
 
+@dataclass(frozen=True)
+class RescoreJob:
+    """What a replay of the window needs, copied from the model (``rescore_job``).
+
+    ``run_rescore`` works on it alone, so the integration runs it without holding any
+    lock; ``apply_rescore`` takes the result only if the store did not change since.
+    """
+
+    episodes: tuple[Episode, ...]  # the store, in departure order
+    weights: tuple[float, ...]
+    targets: frozenset[int]  # records to build (``ScoreRecord.index``)
+    kept: frozenset[int]  # records of the window kept as they are
+    served: dict[int, ScoreRecord]  # old records whose served bytes carry over
+    warmup: int  # routine absences to learn the weights from (0: keep them)
+    store_version: int
+    tz: tzinfo
+    horizon: float
+    trip_hours: float
+
+
+@dataclass(frozen=True)
+class RescoreResult:
+    records: tuple[ScoreRecord, ...]
+    weights: tuple[float, ...] | None  # learnt by the warm-up, else None
+
+
+def _habit_scorer(job: RescoreJob, weights: Sequence[float]) -> EnsembleHabit:
+    return EnsembleHabit(
+        tz=job.tz, horizon_min=job.horizon, weights=weights, trip_hours=job.trip_hours
+    )
+
+
+def run_rescore(job: RescoreJob) -> RescoreResult:
+    """The replay of a ``RescoreJob`` (pure: any thread, no lock).
+
+    With a warm-up, the last ``warmup`` routine absences are replayed in return order
+    from equal weights, as they would have been learnt live: each is scored with the
+    weights before it (if it is a target), then the weights learn from it. The other
+    targets are replayed at the resulting weights.
+    """
+    store = EpisodeStore(job.episodes)
+    records: dict[int, ScoreRecord] = {}
+    weights: tuple[float, ...] | None = None
+    usable = [e for e in job.episodes if e.kind != "x"]
+    if job.warmup > 0:
+        ensemble = Ensemble.equal(len(EXPERTS))
+        routine = sorted(
+            (e for e in usable if e.kind == "e"), key=lambda e: (e.returned_at, e.left_at)
+        )
+        for ep in routine[-job.warmup :]:
+            history = [e for e in usable if e.returned_at <= ep.left_at]
+            index = int(ep.left_at.timestamp())
+            if index in job.targets and index not in records:
+                scorer = _habit_scorer(job, ensemble.weights)
+                records[index] = score_episode(history, ep, scorer, None, job.horizon, tz=job.tz)
+            losses, n = expert_losses(Habit(history, job.tz), ep, job.horizon, STEP_MIN)
+            if n:
+                ensemble.update(losses, n)
+        weights = tuple(ensemble.weights)
+    missing = job.targets - set(records)
+    if missing:
+        scorer = _habit_scorer(job, weights or job.weights)
+        for rec in replay_scores(store, scorer, job.horizon, tz=job.tz, only=missing):
+            records[rec.index] = rec
+    out = []
+    for index in sorted(records):
+        rec = records[index]
+        old = job.served.get(index)
+        if old is not None and old.served is not None and len(old.served) == rec.n:
+            rec = replace(rec, served=old.served, q25_hits=old.q25_hits, q25_n=old.q25_n)
+        out.append(rec)
+    return RescoreResult(tuple(out), weights)
+
+
 class PersonModel:
     """Per-person model on the permanent episode store (see the module docstring)."""
 
@@ -176,6 +254,8 @@ class PersonModel:
         self._gps_warm_pending = False
         # Stored habit bytes were replayed with another habit configuration.
         self._habit_stale = False
+        # Stored without learnt weights (0.5.0, v0.4): warm them up at the next rescore.
+        self._needs_warmup = False
         self._records_version = 0
         self._columns: tuple[int, dict[str, Any]] | None = None
         self._maturity: tuple[tuple[Any, ...], MaturityReport] | None = None
@@ -577,13 +657,16 @@ class PersonModel:
         fixes: Iterable[PositionFix] = (),
         holidays: Iterable[datetime | date] = (),
         replace: bool = False,
+        rescore: bool = True,
     ) -> int:
         """Merge recorder history (source ``r``) into the store; returns rows changed.
 
         A live episode (``l``) at the same departure wins. ``replace=True`` rebuilds
         the store from the history alone. The GPS calibration is warmed from
         ``fixes`` when it has no observation yet (always with ``replace``). The score
-        records of the window are rebuilt (served bytes kept).
+        records of the window are rebuilt (served bytes kept): here, or with
+        ``rescore=False`` by the caller (``rescore(full=changed > 0)``, or the same
+        through ``rescore_job`` outside its locks).
         """
         built = build_episodes(transitions, self.config, holidays)
         tz = self.config.timezone
@@ -626,7 +709,8 @@ class PersonModel:
         self._drop_orphan_records()
         # A changed store changes the histories behind the records: replay them all
         # (at the current weights). An unchanged one keeps the records as scored.
-        self.rescore(full=changed > 0)
+        if rescore:
+            self.rescore(full=changed > 0)
         return changed
 
     # ---------------------------------------------------------------- scoring
@@ -638,40 +722,67 @@ class PersonModel:
         scored: the replay of the whole store costs minutes at 5000 episodes. The replay
         uses the ensemble at the current weights; a live record keeps the habit bytes
         scored with the weights in force during its absence. Records replayed with
-        another habit configuration (habit version, trip clock) are rebuilt.
+        another habit configuration (habit version, trip clock) are rebuilt. A store
+        without learnt weights warms them up first (``run_rescore``).
+
+        The same as ``rescore_job`` + ``run_rescore`` + ``apply_rescore`` in one call
+        (the integration runs the replay outside its locks).
         """
+        job = self.rescore_job(full)
+        if job is None:
+            return 0
+        result = run_rescore(job)
+        self.apply_rescore(job, result)
+        return len(result.records)
+
+    def rescore_job(self, full: bool = False) -> RescoreJob | None:
+        """A snapshot for ``run_rescore``; None when the window is complete and current."""
         full = full or self._habit_stale
-        self._habit_stale = False
         targets = self._window_indices()
-        kept: dict[int, ScoreRecord] = {}
-        served: dict[int, ScoreRecord] = {}
-        for index, rec in self._records.items():
-            if index not in targets:
-                continue
-            if rec.served is not None:
-                served[index] = rec
-            if not full:
-                kept[index] = rec
-        missing = targets - set(kept)
-        fresh: list[ScoreRecord] = []
-        if missing:
-            fresh = replay_scores(
-                self._store, self._habit_predictor(), self.horizon, tz=self.tz, only=missing
-            )
-        for rec in fresh:
-            old = served.get(rec.index)
-            if old is not None and old.served is not None and len(old.served) == rec.n:
-                rec = replace(rec, served=old.served, q25_hits=old.q25_hits, q25_n=old.q25_n)
-            kept[rec.index] = rec
-        if fresh or set(kept) != set(self._records):
-            self._records = kept
-            self._records_version += 1
-            self._changed()
-        return len(fresh)
+        kept = frozenset() if full else frozenset(i for i in self._records if i in targets)
+        if not self._needs_warmup and targets <= kept:
+            if set(self._records) != targets:  # records left the window: drop them
+                self._records = {i: r for i, r in self._records.items() if i in targets}
+                self._records_version += 1
+                self._changed()
+            self._habit_stale = False
+            return None
+        return RescoreJob(
+            episodes=tuple(self._store.all()),
+            weights=tuple(self._ensemble.weights),
+            targets=frozenset(targets - kept) if not self._needs_warmup else frozenset(targets),
+            kept=kept if not self._needs_warmup else frozenset(),
+            served={i: r for i, r in self._records.items() if i in targets and r.served},
+            warmup=WARMUP_ABSENCES if self._needs_warmup else 0,
+            store_version=self._store_version,
+            tz=self.tz,
+            horizon=self.horizon,
+            trip_hours=self.config.trip_absence_hours,
+        )
+
+    def apply_rescore(self, job: RescoreJob, result: RescoreResult) -> bool:
+        """Take the replay of ``job``; False (nothing changed) if the store moved on."""
+        if job.store_version != self._store_version or job.horizon != self.horizon:
+            return False
+        records = {i: self._records[i] for i in job.kept if i in self._records}
+        records.update((r.index, r) for r in result.records)
+        self._records = records
+        self._records_version += 1
+        self._habit_stale = False
+        if result.weights is not None:
+            self._ensemble = Ensemble(result.weights)
+            self._habit = None
+            self._needs_warmup = False
+        self._changed()
+        return True
 
     def needs_rescore(self) -> bool:
         """True when a record of the window is missing or stale (cheap check)."""
-        return self._habit_stale or not self._window_indices() <= set(self._records)
+        return (
+            self._habit_stale
+            or self._needs_warmup
+            or not self._window_indices() <= set(self._records)
+        )
 
     def maturity(self, threshold: float) -> MaturityReport:
         """Maturity from the score records at the return ``threshold`` (cached)."""
@@ -774,12 +885,17 @@ class PersonModel:
         return {"h": self.horizon, "hv": HABIT_VERSION, "th": self.config.trip_absence_hours}
 
     def _load_ensemble(self, block: Any) -> None:
-        if block is None:
-            return  # a 0.5.0 store: equal shares
+        if block is None:  # a 0.5.0 store: learnt from the stored past at the rescore
+            self._needs_warmup = bool(self._store.routine())
+            return
         try:
             self._ensemble = Ensemble.from_dict(block, len(EXPERTS))
         except ValueError as err:
-            _LOGGER.warning("Unreadable ensemble weights (%s): starting at equal shares", err)
+            _LOGGER.warning(
+                "Unreadable ensemble weights (%s): learning them again from the stored absences",
+                err,
+            )
+            self._needs_warmup = bool(self._store.routine())
 
     def _load_gps(self, block: Any) -> None:
         if not isinstance(block, dict):
