@@ -140,3 +140,34 @@ def test_absence_round_trip_keeps_kind_and_day_type() -> None:
     assert [(e.left_at, e.returned_at, e.kind, e.day_type) for e in back] == [
         (e.left_at, e.returned_at, e.kind, e.day_type) for e in history
     ]
+
+
+def test_expert_probabilities_smooth_each_residual_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M2 (Phase 3 review): the nine experts share their residuals, so each residual is
+    smoothed once per grid point, not once per expert (the close's ``_learn`` cost)."""
+    import hrp_core.survival as survival
+
+    history = _history()
+    s = _situation(history, 30)
+    habit = Habit(history, TZ)
+    habit.expert_probabilities(s, 90.0)  # warm the tail cache
+    calls = 0
+    real = survival._phi
+
+    def counting(x: float) -> float:
+        nonlocal calls
+        calls += 1
+        return real(x)
+
+    monkeypatch.setattr(survival, "_phi", counting)
+    prepared = prepare(history, None, TZ)
+    i = survival.bisect.bisect_right(GRID, 90.0)
+    for expert in (EXPERTS[2], EXPERTS[6]):  # every departure / clock residual, once
+        pairs = residuals(expert, prepared, s)
+        survival._residual_cdf_at(pairs, i - 1)
+        survival._residual_cdf_at(pairs, i)
+    once = calls
+    calls = 0
+    habit.expert_probabilities(s, 90.0)
+    assert once > 0
+    assert calls <= once, (calls, once)

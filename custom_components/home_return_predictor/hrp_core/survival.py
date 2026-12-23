@@ -181,6 +181,26 @@ def _residual_cdf(pairs: Sequence[tuple[float, float]]) -> list[float]:
     return acc
 
 
+def _smoothed_at(r: float, indices: Sequence[int]) -> list[float]:
+    """The smoothed CDF of one residual ``r`` at ``GRID[j]`` for each ``j`` of
+    ``indices`` (the terms of ``_residual_cdf_at``, without their weight)."""
+    s = max(SMOOTHING_MIN_MINUTES, SMOOTHING_FRACTION * r)
+    lo = bisect.bisect_left(GRID, max(r - 5 * s, 0.0))
+    hi = bisect.bisect_right(GRID, r + 5 * s)
+    out = []
+    base = None
+    for j in indices:
+        if j >= hi:
+            out.append(1.0)
+        elif j < lo:
+            out.append(0.0)
+        else:
+            if base is None:
+                base = _phi(-r / s)
+            out.append((_phi((GRID[j] - r) / s) - base) / (1.0 - base))
+    return out
+
+
 def _residual_cdf_at(pairs: Sequence[tuple[float, float]], index: int) -> float:
     """``_residual_cdf(pairs)[index]`` without the rest of the grid (same terms)."""
     total = sum(w for _, w in pairs)

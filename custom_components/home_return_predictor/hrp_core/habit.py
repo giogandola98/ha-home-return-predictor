@@ -35,6 +35,7 @@ from .survival import (
     _monotone,
     _residual_cdf,
     _residual_cdf_at,
+    _smoothed_at,
     bin_weighted,
     from_residuals,
     tail_values,
@@ -185,18 +186,63 @@ class Habit:
             ]
         i, _ = _grid_index(max(minutes, GRID[1]))
         tail = self._tail(s, upto=i)
+        # The experts share their residuals: each one is smoothed once per grid point
+        # and weighted per expert (the same terms as ``residuals`` +
+        # ``_residual_cdf_at``, summed in another order).
+        h = self.history
+        d = s.elapsed_minutes
+        now_ts = s.now.timestamp()
+        dep, day, mem = h.absence_weights(s)
+        risk = [k for k, x in enumerate(h.dur) if x > d and h.ret[k] <= now_ts]
+        clock = h.clock_kernel(s)
+        views = {
+            "departure": (
+                [h.dur[k] - d for k in risk],
+                [dep[k] for k in risk],
+                [day[k] for k in risk],
+                [mem[k] for k in risk],
+            ),
+            "clock": (
+                [c[1] for c in clock],
+                [c[2] for c in clock],
+                [day[c[0]] for c in clock],
+                [mem[c[0]] for c in clock],
+            ),
+        }
+        cdfs = {}
+        for name, (rs, _, _, _) in views.items():
+            both = [_smoothed_at(r, (i - 1, i)) for r in rs]
+            cdfs[name] = {i - 1: [c[0] for c in both], i: [c[1] for c in both]}
         out = []
         for e in EXPERTS:
-            pairs = [(r, w) for r, w in residuals(e, self.history, s) if r > 0 and w > 0]
-            weight = sum(w for _, w in pairs)
+            if e.view == "duration":
+                rs = views["departure"][0]
+                ws = [1.0] * len(rs)
+                at = cdfs["departure"]
+            else:
+                rs, kern, days, mems = views[e.view]
+                ws = []
+                for k0, dw, mw in zip(kern, days, mems, strict=True):
+                    w = k0
+                    if e.day_aware:
+                        w *= dw
+                    if e.short_memory:
+                        w *= mw
+                    ws.append(w)
+                at = cdfs[e.view]
+            weight = sum(w for w in ws if w > 0.0)
 
             def value(
-                j: int, pairs: list[tuple[float, float]] = pairs, weight: float = weight
+                j: int,
+                ws: list[float] = ws,
+                at: dict[int, list[float]] = at,
+                weight: float = weight,
             ) -> float:
                 if weight <= 0.0:
                     return min(max(tail[j], 0.0), 1.0)
-                h = _residual_cdf_at(pairs, j)
-                v = (weight * h + PSEUDO_WEIGHT * tail[j]) / (weight + PSEUDO_WEIGHT)
+                acc = sum(w * c for w, c in zip(ws, at[j], strict=True) if w > 0.0)
+                hj = min(max(acc / weight, 0.0), 1.0)
+                v = (weight * hj + PSEUDO_WEIGHT * tail[j]) / (weight + PSEUDO_WEIGHT)
                 return min(max(v, 0.0), 1.0)
 
             out.append(_at(value, minutes, 0.0))
