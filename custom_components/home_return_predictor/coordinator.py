@@ -18,12 +18,12 @@ about 60 writes on a day away.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import logging
 import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -83,7 +83,6 @@ from .history import (
     state_to_fix,
 )
 from .hrp_core import create_model
-from .hrp_core.arrival import ArrivalDistribution, first_arrival
 from .hrp_core.base import (
     ModelConfig,
     ModelInput,
@@ -93,7 +92,8 @@ from .hrp_core.base import (
 )
 from .hrp_core.maturity import MaturityReport
 from .hrp_core.migrate import from_epoch, person_block, to_epoch
-from .hrp_core.model import PersonModel
+from .hrp_core.model import PersonModel, run_rescore
+from .hrp_core.survival import ArrivalDistribution, first_arrival
 from .storage import (
     QUARANTINE_KEY,
     QUARANTINE_MAX_BLOCKS,
@@ -118,6 +118,8 @@ class PersonRuntime:
     entity_id: str
     slug: str
     model: PersonModel
+    # One window replay at a time per person (the setup replay, a retrain)
+    rescoring: asyncio.Lock = field(default_factory=asyncio.Lock)
     mode: str = MODE_AUTO
     effective_mode: str | None = None
     is_home: bool | None = None
@@ -174,7 +176,7 @@ class PersonResult:
     effective_mode: str  # learning/live
     returning: bool
     reason: str
-    arrival: ArrivalDistribution | None = None  # while away, with habits
+    arrival: ArrivalDistribution | None = None  # while away: the served distribution
     left_at: datetime | None = None  # start of the current absence
 
     @property
@@ -189,7 +191,7 @@ class PersonResult:
 
     @property
     def active_model(self) -> str:
-        """Engine whose probability is served (always ``kernel_bayes`` since state v2)."""
+        """Model whose probability is served (``ensemble`` since 0.6.0)."""
         reason = self.prediction.reason if self.prediction is not None else {}
         return str(
             reason.get("active_model")
@@ -252,11 +254,6 @@ class _Computed:
     arrival: ArrivalDistribution | None = None
 
 
-def _numpy_installed() -> bool:
-    """Cheap check (no import) whether numpy is installed."""
-    return importlib.util.find_spec("numpy") is not None
-
-
 def _fmt_dt(value: datetime | None) -> str | None:
     return dt_util.as_local(value).strftime("%H:%M") if value else None
 
@@ -283,7 +280,9 @@ def build_reason(prediction: Prediction, left_at: datetime | None) -> str:
     evidence = []
     if prediction.prior_probability is not None:
         evidence.append(f"habit P {prediction.prior_probability:.2f}")
-    evidence.append(f"GPS LR {prediction.likelihood_ratio:.1f}")
+    if prediction.evidence_key is not None:
+        evidence.append(f"GPS LR {prediction.likelihood_ratio:.1f}")
+    evidence.append(f"P {prediction.probability:.2f}")
     parts.append(", ".join(evidence))
     if prediction.eta is not None:
         parts.append(f"ETA {_fmt_dt(prediction.eta)}")
@@ -330,11 +329,9 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self.persons: dict[str, PersonRuntime] = {}
         self.last_predictions: dict[str, Prediction] = {}
         self._lock = asyncio.Lock()
-        # The gradient-boosting challenger is retired (single kernel engine): its
-        # stored option is read and ignored, numpy is never installed.
-        self.challenger_requested: bool = False
-        self.challenger_enabled: bool = False
-        self.numpy_available: bool = False
+        self._to_rescore: list[str] = []  # stored models to replay after the setup
+        # The background replays (setup rescore, bootstrap retrain): async_wait_rescore
+        self._background: list[asyncio.Task[None]] = []
         self._unsub_tracking: CALLBACK_TYPE | None = None
         self._unsub_stop: CALLBACK_TYPE | None = None
         self._tracked: set[str] = set()
@@ -353,11 +350,6 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._quarantine: dict[str, list[Any]] = {}  # unreadable person blocks, kept
 
     # ------------------------------------------------------------------ helpers
-
-    @property
-    def training_persons(self) -> set[str]:
-        """Always empty (no background training since the challenger was retired)."""
-        return set()
 
     @property
     def home_zone(self) -> HomeZone | None:
@@ -404,9 +396,31 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                         await asyncio.wait([future])
                     except asyncio.CancelledError:
                         continue
+                if not future.cancelled() and (err := future.exception()) is not None:
+                    # Retrieved so asyncio does not log "Future exception was never
+                    # retrieved"; the caller is gone, so it is logged here.
+                    _LOGGER.warning("Model job failed after its caller was cancelled: %r", err)
                 raise
 
     # ------------------------------------------------------------------ setup
+
+    def _quarantine_block(self, person_id: str, block: Any, reason: object) -> None:
+        """Keep an unreadable stored person block under ``quarantine``.
+
+        Never let the next save overwrite the permanent history: the raw block is
+        preserved on every save (newest last, at most ``QUARANTINE_MAX_BLOCKS``).
+        """
+        blocks = self._quarantine.setdefault(person_id, [])
+        blocks.append(block)
+        del blocks[:-QUARANTINE_MAX_BLOCKS]
+        self._mark_changed()
+        _LOGGER.error(
+            "Stored episodes of %s are unreadable (%s): starting over from the "
+            "recorder history; the stored block is kept under %r in the store",
+            person_id,
+            reason,
+            QUARANTINE_KEY,
+        )
 
     async def _async_setup(self) -> None:
         """Load stored models, catch up presence, subscribe, bootstrap history."""
@@ -424,8 +438,11 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             if isinstance(blocks, list)
         }
         to_bootstrap: list[str] = []
+        to_rescore: list[str] = []
         for person_id in self.person_ids:
             pdata = stored_persons.get(person_id)
+            if pdata is not None and not isinstance(pdata, dict):
+                self._quarantine_block(person_id, pdata, "not a mapping")
             if not isinstance(pdata, dict):
                 pdata = {}
             presence = pdata.get("presence")
@@ -438,19 +455,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                         _load_model, pdata, self.model_config
                     )
                 except (KeyError, TypeError, ValueError, AttributeError) as err:
-                    # Never let the next save overwrite the permanent history: the raw
-                    # block is kept under ``quarantine`` (preserved on every save).
-                    blocks = self._quarantine.setdefault(person_id, [])
-                    blocks.append(pdata)
-                    del blocks[:-QUARANTINE_MAX_BLOCKS]
-                    self._mark_changed()
-                    _LOGGER.error(
-                        "Stored episodes of %s are unreadable (%s): starting over from the "
-                        "recorder history; the stored block is kept under %r in the store",
-                        person_id,
-                        err,
-                        QUARANTINE_KEY,
-                    )
+                    self._quarantine_block(person_id, pdata, err)
             is_home = presence.get("is_home")
             runtime = PersonRuntime(
                 entity_id=person_id,
@@ -465,6 +470,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             # The stored scores may need a replay (migration, horizon change): saved.
             if model is not None and model.version:
                 self._mark_changed()
+            if model is not None and model.needs_rescore():
+                to_rescore.append(person_id)
             await self._async_model_job(runtime, _take_snapshot, runtime)
             # Bootstrap until it has really succeeded once: a failed or interrupted first
             # bootstrap must not leave the person on an empty model forever. Re-merging is
@@ -491,17 +498,101 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._unsub_flush = async_track_time_interval(
             self.hass, self._async_flush_buffer, timedelta(minutes=BUFFER_FLUSH_MINUTES)
         )
-        # Attribute kept for compatibility (the retired challenger needed numpy).
-        self.numpy_available = await self.hass.async_add_executor_job(_numpy_installed)
+        # Replayed once the entry is set up (``async_start_rescore``): the first
+        # refresh needs the person locks the replay would hold.
+        self._to_rescore = to_rescore
         if to_bootstrap:
-            self.config_entry.async_create_background_task(
-                self.hass, self.async_retrain(to_bootstrap, bootstrap=True), f"{DOMAIN}_bootstrap"
+            self._background.append(
+                self.config_entry.async_create_background_task(
+                    self.hass,
+                    self.async_retrain(to_bootstrap, bootstrap=True),
+                    f"{DOMAIN}_bootstrap",
+                )
             )
 
-    @property
-    def sklearn_available(self) -> bool:
-        """Deprecated alias of ``numpy_available`` (attribute kept for one release)."""
-        return self.numpy_available
+    @callback
+    def async_start_rescore(self) -> None:
+        """Start the replay of the stored maturity windows that need it (after setup)."""
+        to_rescore, self._to_rescore = self._to_rescore, []
+        if to_rescore:
+            self._background.append(
+                self.config_entry.async_create_background_task(
+                    self.hass, self._async_rescore_stored(to_rescore), f"{DOMAIN}_rescore"
+                )
+            )
+
+    async def async_wait_rescore(self) -> None:
+        """Wait for the background replays started so far (tests, diagnostics).
+
+        Each one ends with a refresh, so the entities show the replayed scores. A task
+        cancelled by an unload (or failed) is waited for without raising.
+        """
+        while self._background:
+            await asyncio.wait([self._background.pop(0)])
+
+    async def _async_rescore_stored(self, person_ids: list[str]) -> None:
+        """Replay the maturity window of the stored models that need it (after setup).
+
+        Seconds per person at a few thousand episodes (more on a small board), so it
+        does not hold up the setup, and it holds no lock while it runs
+        (``_async_rescore``): the entities show the stored records meanwhile.
+        """
+        changed = False
+        for person_id in person_ids:
+            runtime = self.persons.get(person_id)
+            if runtime is None or self._unloading:
+                continue
+            try:
+                changed |= await self._async_rescore(runtime)
+            except Exception as err:  # noqa: BLE001  # one person must not stop the rest
+                _LOGGER.warning(
+                    "Replay of the scores of %s failed (%r): kept as stored", person_id, err
+                )
+        if changed and not self._unloading:
+            self._schedule_save()
+            await self.async_refresh()  # not debounced: publish the replayed scores now
+
+    async def _async_rescore(self, runtime: PersonRuntime, full: bool = False) -> bool:
+        """Rebuild a person's score window on a snapshot, outside the locks.
+
+        The model is copied under the locks (``rescore_job``), replayed in the executor
+        without any lock (``run_rescore``), and the result applied under the locks if
+        the store did not change meanwhile; otherwise once more from a new snapshot,
+        then the person stays stale until the next start. True when applied.
+
+        One replay per person at a time: a second request records a full replay as
+        owed (the running one picks it up on its retry) and waits; then it replays only
+        what is still owed.
+        """
+        if runtime.rescoring.locked() and full:
+            async with self._lock:
+                await self._async_model_job(runtime, runtime.model.owe_full_rescore)
+        async with runtime.rescoring:
+            return await self._async_rescore_once(runtime, full)
+
+    async def _async_rescore_once(self, runtime: PersonRuntime, full: bool) -> bool:
+        for _ in range(2):
+            if self._unloading:
+                return False
+            async with self._lock:
+                if self._unloading:
+                    return False
+                job = await self._async_model_job(runtime, runtime.model.rescore_job, full)
+            if job is None:
+                return False
+            result = await self.hass.async_add_executor_job(run_rescore, job)
+            async with self._lock:
+                if self._unloading:
+                    return False
+                applied = await self._async_model_job(
+                    runtime, runtime.model.apply_rescore, job, result
+                )
+                if applied:
+                    self._mark_changed()
+                    await self._async_snapshot_dirty([runtime.entity_id])
+                    return True
+        _LOGGER.debug("Scores of %s changed during the replay: left stale", runtime.entity_id)
+        return False
 
     @callback
     def _async_subscribe(self) -> None:
@@ -674,8 +765,9 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             prediction = model.predict(model_input)
             model.observe_gps(model_input, prediction)
             if not model_input.is_home:
-                model.observe_landmark(now, prediction.probability)
-                arrival = model.arrival(model_input, prediction)
+                arrival = prediction.distribution
+                q25 = arrival.quantile(0.25) if arrival is not None else None
+                model.observe_landmark(now, prediction.probability, q25)
         maturity = model.maturity(self.return_threshold)
         durable = model.version != runtime.snapshot_version
         buffered = model.buffer_version != runtime.snapshot_buffer
@@ -985,10 +1077,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             _LOGGER.debug(
                 "History for %s: %d transitions, %d fixes", person_id, len(transitions), len(fixes)
             )
+            changed: int | None = None
             async with self._lock:
                 if transitions or fixes:
-                    await self._async_model_job(
-                        runtime, runtime.model.load_history, transitions, fixes, holidays
+                    changed = await self._async_model_job(
+                        runtime,
+                        partial(runtime.model.load_history, rescore=False),
+                        transitions,
+                        fixes,
+                        holidays,
                     )
                     self._mark_changed()
                 elif runtime.model.gps_warm_pending:  # nothing recorded to learn from
@@ -1012,8 +1109,17 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                     runtime.bootstrapped = True
                     self._mark_changed()
                 await self._async_snapshot_dirty([person_id])
+            if changed is not None:  # the score window, replayed outside the locks
+                try:
+                    await self._async_rescore(runtime, full=changed > 0)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning(
+                        "Replay of the scores of %s failed (%r): kept as stored", person_id, err
+                    )
+        if self._unloading:
+            return
         self._schedule_save()
-        await self.async_request_refresh()
+        await self.async_refresh()  # not debounced: publish the merged history now
 
     async def async_episode_counts(self, person_id: str) -> dict[str, int]:
         """Stored episodes by kind (model call under the person lock)."""
@@ -1027,17 +1133,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
 
 
 def _load_model(pdata: dict[str, Any], config: ModelConfig) -> PersonModel:
-    """``PersonModel`` of a stored v3 person, score records rebuilt if needed (executor).
+    """``PersonModel`` of a stored v3 person (executor).
 
-    The habit replay runs only for the records missing from the maturity window
-    (after the migration or a horizon change): a few seconds at most, never the
-    whole history.
+    Records missing from the maturity window or stale (after the migration, a horizon
+    change, a new habit version) are replayed after the setup, in the background
+    (``HRPCoordinator._async_rescore_stored``).
     """
     if "episodes" not in pdata:
         return PersonModel(config)
-    model = PersonModel.from_dict(pdata, config)
-    model.rescore()
-    return model
+    return PersonModel.from_dict(pdata, config)
 
 
 def _take_snapshot(runtime: PersonRuntime) -> None:

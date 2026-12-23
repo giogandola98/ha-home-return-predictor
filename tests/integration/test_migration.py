@@ -115,6 +115,8 @@ async def test_v1_store_migrates_with_backup_and_absence_in_progress_closes_once
     v1_model = json.loads(v1_bytes)["data"]["persons"][A]["model"]
     assert migrated == len(v1_model["episodes"]) + len(v1_model["trips"])
 
+    await coordinator.async_wait_rescore()  # replay after setup, refreshed
+    await hass.async_block_till_done()
     runtime = coordinator.persons[A]
     assert runtime.is_home is False and runtime.left_at == v1_left_at
     assert runtime.model.episode_counts()["e"] == len(v1_model["episodes"])
@@ -262,7 +264,7 @@ async def test_migrated_person_warms_gps_counts_from_the_recorder_without_retrai
         await hass.async_block_till_done()
     history.assert_called()  # bootstrap queued at setup, no retrain service call
     model = entry.runtime_data.persons[A].model
-    assert model.engine.calibrator.has_observations()
+    assert model.gps.calibrator.has_observations()
     assert not model.gps_warm_pending
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -321,3 +323,92 @@ async def test_malformed_gps_block_does_not_fail_the_setup(
     model = entry.runtime_data.persons[A].model
     assert model.episode_counts() == episodes
     assert "quarantine" not in hass_storage[KEY]["data"]
+
+
+@pytest.mark.parametrize("raw", [["not", "a", "dict"], "garbage", 42])
+async def test_non_dict_person_block_is_quarantined(
+    hass: HomeAssistant, hass_storage: dict[str, Any], caplog: pytest.LogCaptureFixture, raw: Any
+) -> None:
+    """Phase 2 follow-up (d): a stored person block that is not a dict is kept under
+    ``quarantine`` instead of being silently replaced by an empty person."""
+    hass_storage[KEY] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": KEY,
+        "data": {"schema": 3, "persons": {A: raw}},
+    }
+    hass.states.async_set(A, "home", person_attrs("A"))
+    with caplog.at_level(logging.ERROR):
+        entry = await _setup(hass)
+    assert "unreadable" in caplog.text
+    assert entry.runtime_data.persons[A].model.episode_counts() == {"e": 0, "t": 0, "x": 0}
+    await entry.runtime_data.storage.async_save(entry.runtime_data._store_data())
+    data = hass_storage[KEY]["data"]
+    assert data["quarantine"][A] == [raw]
+    assert isinstance(data["persons"][A], dict)
+
+
+async def test_first_start_rescore_runs_after_setup_in_the_background(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """M2: the replay of the maturity window (seconds at 2000 episodes) does not hold up
+    the setup; the entities show the loaded state meanwhile, then the rebuilt one."""
+    from custom_components.home_return_predictor.hrp_core.base import ModelConfig
+    from custom_components.home_return_predictor.hrp_core.model import PersonModel
+    from custom_components.home_return_predictor.hrp_core.synthetic import (
+        DEFAULT_TZ,
+        fixed_schedule_person,
+        replay_online,
+    )
+
+    model = PersonModel(ModelConfig(timezone=DEFAULT_TZ))
+    for _ in replay_online(model, fixed_schedule_person(days=30, seed=2)):
+        pass
+    block = model.to_dict()
+    del block["scores"]  # e.g. a store whose records must be replayed
+    block.update(
+        mode="auto",
+        presence={"is_home": True, "left_at": None, "event_left_at": None},
+        bootstrapped=True,
+    )
+    hass_storage[KEY] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": KEY,
+        "data": {"schema": 3, "persons": {A: block}},
+    }
+    hass.states.async_set(A, "home", person_attrs("A"))
+    import time
+
+    from homeassistant.config_entries import ConfigEntryState
+
+    from custom_components.home_return_predictor.hrp_core import model as model_module
+
+    seen: list[tuple[bool, bool]] = []  # (setup finished meanwhile, records still stale)
+    real = model_module.run_rescore
+
+    def slow(job):  # type: ignore[no-untyped-def]
+        """Hold the replay until the entry is loaded: a replay inside the setup would
+        wait here for the whole (generous) timeout."""
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if hass.config_entries.async_entries(DOMAIN)[0].state is ConfigEntryState.LOADED:
+                break
+            time.sleep(0.01)
+        loaded = hass.config_entries.async_entries(DOMAIN)[0].state is ConfigEntryState.LOADED
+        seen.append((loaded, entry_model().needs_rescore()))
+        return real(job)
+
+    def entry_model() -> PersonModel:
+        return hass.config_entries.async_entries(DOMAIN)[0].runtime_data.persons[A].model
+
+    # a plain function (a Mock would run inline: the test harness's executor shortcut)
+    with patch("custom_components.home_return_predictor.coordinator.run_rescore", new=slow):
+        entry = await _setup(hass)
+        await entry.runtime_data.async_wait_rescore()
+        await hass.async_block_till_done()
+    assert seen == [(True, True)]  # once, after the setup, on the loaded state
+    loaded = entry.runtime_data.persons[A].model
+    assert not loaded.needs_rescore()
+    assert loaded.maturity(0.6).scored_absences > 0
+    assert entry.runtime_data.data.persons[A].maturity.scored_absences > 0  # refreshed

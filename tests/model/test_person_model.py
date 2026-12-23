@@ -7,10 +7,11 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import legacy_prior as prior
 import pytest
 from model_helpers import CONFIG, approach_fixes, drive_person
 
-from hrp_core import KernelBayesReturnModel, ModelInput, PresenceTransition, prior
+from hrp_core import ModelInput, PresenceTransition
 from hrp_core.episodes import MIN_HOME_STAY_MINUTES, EpisodeStore
 from hrp_core.evaluation import HabitPrior
 from hrp_core.maturity import DEFAULT_WINDOW
@@ -109,23 +110,26 @@ def test_restart_mid_absence_keeps_one_episode_and_both_halves() -> None:
     assert MISSING not in rec.served
 
 
-def test_predict_is_the_full_v04_path_including_gps() -> None:
-    """Same history as the v0.4 engine: identical predictions, GPS fusion included."""
+def test_predict_depends_on_the_store_weights_and_gps_only() -> None:
+    """The live path and a store built from the recorder predict alike once they hold
+    the same episodes, weights and GPS counts (GPS fusion included)."""
     tl = fixed_schedule_person(days=30, seed=2)
     model = PersonModel(CONFIG)
     drive_person(model, tl)
-    engine = KernelBayesReturnModel(CONFIG)
+    other = PersonModel(CONFIG)
     # the store keeps whole seconds (schema v3)
-    engine.load_history(
+    other.load_history(
         [PresenceTransition(t.ts.replace(microsecond=0), t.is_home) for t in tl.transitions]
     )
-    engine.calibrator = model.engine.calibrator
+    assert other.weights != model.weights  # the recorder history does not train them
+    other._ensemble = model._ensemble  # noqa: SLF001
+    other._gps = model.gps  # noqa: SLF001
     left = tl.absences[-1].returned_at + timedelta(hours=14)
     model.observe_transition(PresenceTransition(left, False))
-    engine.observe_transition(PresenceTransition(left, False))
+    other.observe_transition(PresenceTransition(left, False))
     now = left + timedelta(hours=8)
     inp = ModelInput(now=now, is_home=False, left_at=left, fixes=approach_fixes(now, 6000, 40))
-    ours, theirs = model.predict(inp), engine.predict(inp)
+    ours, theirs = model.predict(inp), other.predict(inp)
     assert ours == theirs
     assert ours.likelihood_ratio > 1.0 and ours.probability > ours.prior_probability
 
@@ -134,10 +138,10 @@ def test_gps_calibration_survives_a_restart() -> None:
     tl = fixed_schedule_person(days=20, seed=4)
     model = PersonModel(CONFIG)
     drive_person(model, tl)
-    assert model.engine.calibrator.has_observations()
+    assert model.gps.calibrator.has_observations()
     restored = PersonModel.from_dict(json.loads(json.dumps(model.to_dict())), CONFIG)
-    assert restored.engine.calibrator.to_dict() == model.engine.calibrator.to_dict()
-    assert restored.engine._calib_pending == model.engine._calib_pending  # noqa: SLF001
+    assert restored.gps.calibrator.to_dict() == model.gps.calibrator.to_dict()
+    assert restored.gps.pending == model.gps.pending  # noqa: SLF001
 
 
 def test_persisted_scores_cover_only_the_window() -> None:
@@ -168,7 +172,7 @@ def test_reset_forgets_everything_and_moves_the_version() -> None:
     version = model.version
     model.reset()
     assert len(model.store) == 0 and model.records() == [] and model.version > version
-    assert not model.engine.calibrator.has_observations()
+    assert not model.gps.calibrator.has_observations()
 
 
 def test_corrupt_blocks_fall_back_to_defaults() -> None:
@@ -181,7 +185,7 @@ def test_corrupt_blocks_fall_back_to_defaults() -> None:
     state["open"] = {"t0": 1, "p": "AAAA"}  # another absence
     restored = PersonModel.from_dict(state, CONFIG)
     assert restored.records() == [] and restored.needs_rescore()
-    assert not restored.engine.calibrator.has_observations()
+    assert not restored.gps.calibrator.has_observations()
     assert restored.rescore() == 3
 
 
@@ -200,9 +204,9 @@ def test_replay_overhead_at_5000_episodes() -> None:
     (pools kept sorted incrementally); the history slicing alone 3.3 s -> 0.2 s.
     """
     store = _store(5000)
-    start = time.perf_counter()
+    start = time.process_time()  # CPU time: robust to a parallel run (-n 2) or load
     out = replay_scores(store, lambda h, left, now: 0.5, 90.0, tz=UTC)
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
     assert len(out) == 5000
     assert elapsed < 4.0, elapsed  # ~1 s on the dev machine; CI margin
 
@@ -220,12 +224,15 @@ def test_incremental_baseline_matches_the_plain_one() -> None:
 
 
 def test_rescore_of_the_window_at_5000_episodes_is_bounded() -> None:
-    model = PersonModel.from_dict({"episodes": _store(5000).to_columns()}, CONFIG)
-    start = time.perf_counter()
+    # learnt weights stored: the plain window replay (no weight warm-up, see test_model)
+    weights = {"w": [1.0 / 9] * 9}
+    data = {"episodes": _store(5000).to_columns(), "ensemble": weights}
+    model = PersonModel.from_dict(data, CONFIG)
+    start = time.process_time()  # CPU time: robust to a parallel run (-n 2) or load
     assert model.rescore() == 60
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
     assert model.maturity(0.6).scored_absences == 60
-    assert elapsed < 30.0, elapsed  # measured in the Task 9 report
+    assert elapsed < 45.0, elapsed  # 0.6.0: ~21 s CPU; the margin is for slower runners
 
 
 @pytest.mark.parametrize("only", [None, set()])
@@ -262,10 +269,10 @@ def test_gps_pending_and_segments_are_dropped_on_a_horizon_change() -> None:
     state = json.loads(json.dumps(model.to_dict()))
     assert state["gps"]["h"] == CONFIG.horizon_minutes and state["gps"]["pending"]
     same = PersonModel.from_dict(state, CONFIG)
-    assert same.engine._calib_pending  # noqa: SLF001
+    assert same.gps.pending  # noqa: SLF001
     other = PersonModel.from_dict(state, replace(CONFIG, horizon_minutes=60.0))
-    assert other.engine._calib_pending == []  # noqa: SLF001
-    assert other.engine.calibrator.to_dict() == model.engine.calibrator.to_dict()
+    assert other.gps.pending == []  # noqa: SLF001
+    assert other.gps.calibrator.to_dict() == model.gps.calibrator.to_dict()
 
 
 def test_habit_bytes_are_rebuilt_when_the_habit_configuration_changes() -> None:
@@ -273,11 +280,15 @@ def test_habit_bytes_are_rebuilt_when_the_habit_configuration_changes() -> None:
     for d in range(8):
         _day(model, T0 + timedelta(days=d), 9)
     state = json.loads(json.dumps(model.to_dict()))
-    assert {"h", "hl", "th"} <= set(state["scores"])
+    assert {"h", "hv", "th"} <= set(state["scores"])
     same = PersonModel.from_dict(state, CONFIG, window=5)
     assert not same.needs_rescore() and same.rescore() == 0
+    # the half-life option no longer shapes the habits (0.6.0): nothing to rebuild
     changed = replace(CONFIG, half_life_days=CONFIG.half_life_days * 2)
-    other = PersonModel.from_dict(state, changed, window=5)
+    assert not PersonModel.from_dict(state, changed, window=5).needs_rescore()
+    older = json.loads(json.dumps(state))
+    older["scores"]["hv"] = 1  # another habit model
+    other = PersonModel.from_dict(older, CONFIG, window=5)
     assert other.needs_rescore()
     assert other.rescore() == 5
     # served bytes survive (same horizon), the habit side is the new replay
@@ -297,8 +308,8 @@ def test_migrated_person_without_gps_block_waits_for_the_recorder_warm() -> None
     model = PersonModel.from_dict(state, CONFIG)
     assert model.gps_warm_pending
     # a live observation first must not stop the warm from the recorder
-    model.engine.calibrator = donor.engine.calibrator
-    assert model.engine.calibrator.has_observations()
+    model.gps.calibrator = donor.gps.calibrator
+    assert model.gps.calibrator.has_observations()
     assert model.to_dict()["gps"]["warm"] is True
     model.load_history(tl.transitions, tl.fixes)
     assert not model.gps_warm_pending and model.to_dict()["gps"]["warm"] is False
@@ -332,4 +343,22 @@ def test_malformed_gps_counts_keep_the_episodes_and_wait_for_the_warm(bad: str) 
     restored = PersonModel.from_dict(state, CONFIG)
     assert restored.store.all() == model.store.all()
     assert restored.gps_warm_pending
-    assert not restored.engine.calibrator.has_observations()
+    assert not restored.gps.calibrator.has_observations()
+
+
+def test_live_record_equals_the_full_replay_with_a_trip_in_the_history() -> None:
+    """Trips stay in every risk set (spec §4.4): the live close and the replay agree."""
+    model = PersonModel(CONFIG)
+    model._learn = lambda history, episode: None  # type: ignore[method-assign]  # same weights
+    for d in range(12):
+        _day(model, T0 + timedelta(days=d), 9)
+    _day(model, T0 + timedelta(days=12), 60)  # a trip (> 36 h)
+    for d in range(16, 22):
+        _day(model, T0 + timedelta(days=d), 9)
+    assert {e.kind for e in model.store.all()} == {"e", "t"}
+    live = {r.index: r.habit for r in model.records()}
+    model.rescore(full=True)
+    replayed = {r.index: r.habit for r in model.records()}
+    after_trip = [i for i in live if i > int((T0 + timedelta(days=13)).timestamp())]
+    assert after_trip
+    assert all(replayed[i] == live[i] for i in live), [i for i in live if replayed[i] != live[i]]

@@ -39,18 +39,19 @@ python -m pytest tests -q          # everything
 python -m pytest tests/model -q                           # pure model tests, no Home Assistant
 python -m pytest tests/integration tests/blueprint -q      # HA test harness
 python scripts/simulate.py --days 45 --seed 1              # simulation smoke test, as in CI
-python scripts/evaluate.py --scenario all --check baseline # evaluation gate
+python scripts/evaluate.py --scenario all --check baseline thresholds  # evaluation gates
 ruff check .
 ruff format --check .              # or `ruff format .` to fix
 ```
 
-Tests live in `tests/model` (pure model tests, no Home Assistant), `tests/integration` (HA test harness) and `tests/blueprint` (the VTherm blueprint run in a test HA). CI runs `pytest tests/model`, `pytest tests/integration tests/blueprint`, `scripts/simulate.py --days 45 --seed 1`, `scripts/evaluate.py --scenario all --check baseline`, `ruff check`, `ruff format --check`, hassfest and HACS validation.
+Tests live in `tests/model` (pure model tests, no Home Assistant), `tests/integration` (HA test harness) and `tests/blueprint` (the VTherm blueprint run in a test HA). CI runs `pytest tests/model`, `pytest tests/integration tests/blueprint`, `scripts/simulate.py --days 45 --seed 1`, `scripts/evaluate.py --scenario all --check baseline thresholds` (one run, both gates), `ruff check`, `ruff format --check`, hassfest and HACS validation.
 
 ### The baseline gate
 
 `scripts/evaluate.py --scenario all --check baseline` runs the prequential evaluation on the
 synthetic scenarios and exits non-zero unless the current model beats the climatology
-baseline on the pooled Brier score. CI runs it on every PR.
+baseline on the pooled Brier score; `--check thresholds` adds the acceptance criteria of the
+v1 spec (A1, A2, A3, A5). CI runs both in one evaluation on every PR.
 
 If a change legitimately moves the numbers (for example a new scenario or a change to the
 synthetic generators), do not loosen the gate silently: show the before/after output in the

@@ -5,10 +5,11 @@ duration-only baseline over the episode's landmarks, plus the probabilities that
 actually served (if any). Records are a pure function of the store, so holidays and
 restarts never erase skill.
 
-The habit replay leaves trips and holidays out: trips (kind ``t``) and excluded
-absences (``x``) are neither scored nor part of any history, and the replayed habit
-model gets no holiday flag (``to_absence``), unlike the live prior. The served bytes,
-where recorded, are what the live model (holiday-aware, with GPS) actually showed.
+Only routine absences (kind ``e``) are scored. Trips (``t``) are not scored but are
+part of every history, as for a live close (they stay in the risk sets, spec §4.4);
+excluded absences (``x``) are neither. The replayed habit model gets no holiday flag
+(``to_absence``). The served bytes, where recorded, are what the live model
+(holiday-aware, with GPS) actually showed.
 """
 
 from __future__ import annotations
@@ -20,8 +21,8 @@ from datetime import datetime, timedelta, tzinfo
 
 from .alarms import DEFAULT_STEP_MIN, AlarmResult, alarm_runs
 from .base import AbsenceEpisode
+from .baseline import DurationOnly, Predictor, checked_probability, is_trip
 from .episodes import EpisodeStore, minutes_between
-from .evaluation import DurationOnly, Predictor, checked_probability, is_trip
 from .types import Episode
 
 __all__ = [
@@ -79,6 +80,8 @@ class ScoreRecord:
     ``served`` is None when nothing was served (migrated / recorder episodes).
     ``habit`` holds the habit-only probabilities of the same landmarks (same byte
     encoding): the alarm rule falls back to them when nothing was served.
+    ``q25_n`` counts the landmarks where a q25 of the arrival was published while the
+    absence ran, ``q25_hits`` those where the arrival came earlier than it.
     """
 
     index: int
@@ -87,15 +90,20 @@ class ScoreRecord:
     base_brier: float
     served: bytes | None = None
     habit: bytes | None = None
+    q25_hits: int = 0
+    q25_n: int = 0
 
 
 def to_absence(episode: Episode, tz: tzinfo | None = None) -> AbsenceEpisode:
-    """Adapter to the evaluation ``Predictor`` input (the old type goes away in Phase 3).
+    """Adapter to the evaluation ``Predictor`` input.
 
-    The weekday is taken in ``tz`` (UTC when None); the holiday flag is not stored.
+    The weekday is taken in ``tz`` (UTC when None). A rest day on a weekday is a
+    holiday (``habit.to_episodes`` turns it back into the same day type).
     """
     left = episode.left_at.astimezone(tz) if tz is not None else episode.left_at
-    return AbsenceEpisode(episode.left_at, episode.returned_at, left.weekday(), False)
+    weekday = left.weekday()
+    holiday = episode.day_type == "r" and weekday < 5
+    return AbsenceEpisode(episode.left_at, episode.returned_at, weekday, holiday)
 
 
 def score_episode(
@@ -108,7 +116,8 @@ def score_episode(
     step_min: int = DEFAULT_STEP_MIN,
     tz: tzinfo,
 ) -> ScoreRecord:
-    """Score ``episode`` given ``history`` (routine episodes that ended before its departure).
+    """Score ``episode`` given ``history`` (routine episodes and trips that ended before
+    its departure).
 
     ``tz`` is the person's timezone (weekday of the history episodes). ValueError when a
     history episode returned after ``episode`` left: the score would see the future.
@@ -175,7 +184,9 @@ def replay_scores(
     """Score every routine (kind ``e``) episode of ``store``, oldest first.
 
     Trips and excluded episodes yield no record. Deterministic: the history of an
-    episode is the routine episodes that returned at or before its departure.
+    episode is the routine episodes and trips (not the excluded ones) that returned at
+    or before its departure, as for a live close: trips stay in every risk set (spec
+    §4.4).
     ``served`` optionally maps ``ScoreRecord.index`` to the bytes served live.
     ``only`` restricts the records to these indices (departure epoch seconds); the
     histories are the same as in a full replay, so each record is identical.
@@ -184,7 +195,7 @@ def replay_scores(
     building it costs O(n) per scored episode instead of a sort.
     """
     routine = sorted(store.routine(), key=lambda e: e.left_at)
-    by_return = sorted(routine, key=lambda e: e.returned_at)
+    by_return = sorted((e for e in store.all() if e.kind != "x"), key=lambda e: e.returned_at)
     wanted = None if only is None else set(only)
     history: list[AbsenceEpisode] = []  # ended episodes, sorted by departure
     lefts: list[datetime] = []

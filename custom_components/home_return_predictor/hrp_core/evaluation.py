@@ -20,7 +20,7 @@ import bisect
 import json
 import math
 import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
@@ -29,23 +29,30 @@ from typing import Any
 
 from .alarms import alarm_runs
 from .base import AbsenceEpisode, ModelConfig
-from .episodes import build_episodes, minutes_between
+from .baseline import (
+    DEFAULT_HORIZON_MIN,
+    DEFAULT_TRIP_HOURS,
+    FALLBACK_P,
+    DurationOnly,
+    Predictor,
+    _HistoryCache,
+    checked_probability,
+    is_trip,
+    split_trips,
+)
+from .daytype import day_type
+from .ensemble import Ensemble
+from .episodes import EpisodeStore, build_episodes, minutes_between
+from .experts import EXPERTS, Situation
+from .habit import Habit, expert_losses, to_episodes
+from .types import Episode as StoredEpisode
 
-# ``Episode`` is the stored absence for now (a dedicated episode type comes later).
+# ``Episode`` is the stored absence of the evaluation (``AbsenceEpisode``).
 Episode = AbsenceEpisode
-Predictor = Callable[[Sequence[Episode], datetime, datetime], float]
-"""``(history, left_at, now) -> P(return within the horizon)``.
-
-``history`` is an immutable ``tuple`` of the absences that ended before ``left_at``,
-oldest first; ``replay`` passes the same tuple object to every step of one absence,
-and the baselines' caches rely on that (they are keyed on its identity).
-"""
 
 DEFAULT_WARMUP = 15
 DEFAULT_STEP_MIN = 10.0
-DEFAULT_HORIZON_MIN = 90.0
 DEFAULT_THRESHOLD = 0.6
-DEFAULT_TRIP_HOURS = 36.0
 RELIABILITY_BINS = 7
 LOGLOSS_EPS = 1e-4  # probabilities are clipped to [eps, 1 - eps] for the log loss
 
@@ -60,22 +67,6 @@ class EpisodeResult:
     times: tuple[datetime, ...]
     outcomes: tuple[bool, ...]  # returned within the horizon of each time
     predictions: dict[str, tuple[float, ...]] = field(default_factory=dict)
-
-
-def is_trip(episode: Episode, trip_hours: float = DEFAULT_TRIP_HOURS) -> bool:
-    """Trip = absence longer than ``trip_hours`` (as ``episodes.classify_episode``)."""
-    return episode.duration_minutes > trip_hours * 60.0
-
-
-def split_trips(
-    history: Iterable[Episode], trip_hours: float = DEFAULT_TRIP_HOURS
-) -> tuple[list[Episode], list[Episode]]:
-    """(episodes, trips) of a history."""
-    eps: list[Episode] = []
-    trips: list[Episode] = []
-    for e in history:
-        (trips if is_trip(e, trip_hours) else eps).append(e)
-    return eps, trips
 
 
 def replay(
@@ -123,17 +114,6 @@ def replay(
         }
         results.append(EpisodeResult(ep, scored, tuple(times), tuple(outcomes), preds))
     return results
-
-
-def checked_probability(name: str, value: Any, now: datetime) -> float:
-    """``value`` as a probability; ValueError unless it is a finite float in [0, 1]."""
-    try:
-        p = float(value)
-    except (TypeError, ValueError) as err:
-        raise ValueError(f"predictor {name!r} returned {value!r} at {now.isoformat()}") from err
-    if not (math.isfinite(p) and 0.0 <= p <= 1.0):
-        raise ValueError(f"predictor {name!r} returned {p!r} at {now.isoformat()}, not in [0, 1]")
-    return p
 
 
 def observed_absences(timeline: Any, config: ModelConfig) -> list[Episode]:
@@ -293,35 +273,6 @@ def brier_skill(score: Metrics, reference: Metrics) -> float:
 
 
 # ------------------------------------------------------------------------ baselines
-FALLBACK_P = 0.3  # answer when a baseline has nothing to learn from
-LONG_ABSENCE_MINUTES = 12 * 60.0  # beyond this the trips join the duration pool
-LONG_FALLBACK_P = 0.05
-PSEUDO_WEIGHT = 1.5
-
-
-class _HistoryCache:
-    """Remembers what a predictor derived from the last history it was given.
-
-    Keyed on the identity of the (immutable) history sequence plus ``extra`` values:
-    ``replay`` hands the same tuple to every step of one absence. The empty history
-    ``()`` is a shared singleton, so a cached value that depends on the absence must
-    also key on ``left_at`` (pass it in ``extra``).
-    """
-
-    def __init__(self, build: Callable[..., Any]) -> None:
-        self._build = build
-        self._key: tuple[Sequence[Episode] | None, tuple[Any, ...]] = (None, ())
-        self._value: Any = None
-
-    def get(self, history: Sequence[Episode], *extra: Any) -> Any:
-        if not isinstance(history, tuple):
-            raise TypeError("history must be an immutable tuple (see Predictor)")
-        if history is not self._key[0] or extra != self._key[1]:
-            self._value = self._build(history, *extra)
-            self._key = (history, extra)
-        return self._value
-
-
 class Climatology:
     """Share of all past prediction entries that saw a return within the horizon."""
 
@@ -348,46 +299,6 @@ class Climatology:
 
     def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
         return self._cache.get(history)
-
-
-class DurationOnly:
-    """Empirical P(D <= d + H | D > d) of past durations (no time of day, no recency).
-
-    Shrunk with ``PSEUDO_WEIGHT`` pseudo-absences towards ``FALLBACK_P``; trips join
-    the pool once the current absence is longer than ``LONG_ABSENCE_MINUTES``.
-    """
-
-    def __init__(
-        self, *, horizon_min: float = DEFAULT_HORIZON_MIN, trip_hours: float = DEFAULT_TRIP_HOURS
-    ) -> None:
-        self.horizon_min, self.trip_hours = horizon_min, trip_hours
-        self._cache = _HistoryCache(self._durations)
-
-    def _durations(self, history: Sequence[Episode]) -> tuple[list[float], list[float]]:
-        eps, trips = split_trips(history, self.trip_hours)
-        short = sorted(e.duration_minutes for e in eps)
-        every = sorted([*short, *(t.duration_minutes for t in trips)])
-        return short, every
-
-    def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
-        short, every = self._cache.get(history)
-        return self.from_pools(short, every, left_at, now)
-
-    def from_pools(
-        self, short: Sequence[float], every: Sequence[float], left_at: datetime, now: datetime
-    ) -> float:
-        """The prediction from sorted duration pools (as ``_durations`` builds them).
-
-        Lets a caller that grows the history one episode at a time keep the pools
-        sorted itself (``scoring.replay_scores``) instead of re-sorting per episode.
-        """
-        d = max(minutes_between(left_at, now), 0.0)
-        long_absence = d > LONG_ABSENCE_MINUTES
-        pool = every if long_absence else short
-        target = LONG_FALLBACK_P if long_absence else FALLBACK_P
-        lo = bisect.bisect_right(pool, d)
-        hi = bisect.bisect_right(pool, d + self.horizon_min)
-        return (hi - lo + PSEUDO_WEIGHT * target) / (len(pool) - lo + PSEUDO_WEIGHT)
 
 
 class HabitPrior:
@@ -437,6 +348,125 @@ class HabitPrior:
             half_life_days=self.half_life_days,
             tz=self.tz,
         ).probability
+
+
+class Homeward:
+    """The production habit model as a predictor: the expert ensemble (``habit``).
+
+    The weights are learnt as ``PersonModel`` learns them: equal shares, then one
+    fixed-share update per routine absence of the history, in return order, from the
+    experts' log losses at its landmarks (``habit.expert_losses``, the production
+    10-min landmarks whatever the replay step). A pure function of the history: the
+    updates are cached and extended while the replay's histories grow.
+    """
+
+    def __init__(
+        self,
+        *,
+        tz: tzinfo | None,
+        horizon_min: float = DEFAULT_HORIZON_MIN,
+        trip_hours: float = DEFAULT_TRIP_HOURS,
+    ) -> None:
+        self.tz = tz or UTC
+        self.horizon_min, self.trip_hours = horizon_min, trip_hours
+        self._done: list[tuple[datetime, datetime]] = []  # learnt absences, return order
+        self._ensemble = Ensemble.equal(len(EXPERTS))
+        self._cache = _HistoryCache(self._build)
+
+    def _learn(self, episodes: list[StoredEpisode]) -> None:
+        """Extend the weights with the routine absences not learnt yet."""
+        ordered = sorted(episodes, key=lambda e: (e.returned_at, e.left_at))
+        keys = [(e.left_at, e.returned_at) for e in ordered]
+        if keys[: len(self._done)] != self._done:  # not an extension: start over
+            self._done, self._ensemble = [], Ensemble.equal(len(EXPERTS))
+        for ep in ordered[len(self._done) :]:
+            if ep.kind == "e":
+                past = [e for e in ordered if e.returned_at <= ep.left_at]
+                losses, n = expert_losses(Habit(past, self.tz), ep, self.horizon_min)
+                if n:
+                    self._ensemble.update(losses, n)
+            self._done.append((ep.left_at, ep.returned_at))
+
+    def _build(self, history: Sequence[Episode]) -> tuple[Habit, tuple[float, ...]]:
+        episodes = to_episodes(history, self.tz, trip_hours=self.trip_hours)
+        self._learn(episodes)
+        return Habit(episodes, self.tz), tuple(self._ensemble.weights)
+
+    def weights(self, history: Sequence[Episode]) -> tuple[float, ...]:
+        """The ensemble weights after learning from ``history``."""
+        return self._cache.get(history)[1]
+
+    def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
+        habit, weights = self._cache.get(history)
+        s = Situation(left_at, now, day_type(left_at, self.tz))
+        return habit.probability(s, weights, self.horizon_min)
+
+
+class Upgraded(Homeward):
+    """Homeward on a store upgraded at ``cutoff`` from a release without learnt weights.
+
+    Before ``cutoff`` it predicts at equal shares (the old release served something
+    else; those absences are not compared). From ``cutoff`` on it learns as
+    ``PersonModel`` does after the upgrade: the weights start equal, warm up over the
+    last ``warmup`` routine absences stored before ``cutoff`` (0: none, the
+    pre-0.6 behaviour), then learn every later absence as it closes.
+    """
+
+    def __init__(
+        self,
+        cutoff: datetime,
+        *,
+        warmup: int,
+        tz: tzinfo | None,
+        horizon_min: float = DEFAULT_HORIZON_MIN,
+        trip_hours: float = DEFAULT_TRIP_HOURS,
+    ) -> None:
+        super().__init__(tz=tz, horizon_min=horizon_min, trip_hours=trip_hours)
+        self.cutoff, self.warmup = cutoff, warmup
+        self._cache = _HistoryCache(self._build_upgraded)
+
+    def _learn_upgraded(self, episodes: list[StoredEpisode]) -> None:
+        ordered = sorted(episodes, key=lambda e: (e.returned_at, e.left_at))
+        before = [e for e in ordered if e.kind == "e" and e.left_at < self.cutoff]
+        sequence = (before[-self.warmup :] if self.warmup > 0 else []) + [
+            e for e in ordered if e.left_at >= self.cutoff
+        ]
+        keys = [(e.left_at, e.returned_at) for e in sequence]
+        if keys[: len(self._done)] != self._done:  # not an extension: start over
+            self._done, self._ensemble = [], Ensemble.equal(len(EXPERTS))
+        for ep in sequence[len(self._done) :]:
+            if ep.kind == "e":
+                past = [e for e in ordered if e.returned_at <= ep.left_at]
+                losses, n = expert_losses(Habit(past, self.tz), ep, self.horizon_min)
+                if n:
+                    self._ensemble.update(losses, n)
+            self._done.append((ep.left_at, ep.returned_at))
+
+    def _build_upgraded(
+        self, history: Sequence[Episode], after_cutoff: bool
+    ) -> tuple[Habit, tuple[float, ...]]:
+        episodes = to_episodes(history, self.tz, trip_hours=self.trip_hours)
+        if not after_cutoff:
+            return Habit(episodes, self.tz), tuple(Ensemble.equal(len(EXPERTS)).weights)
+        self._learn_upgraded(episodes)
+        return Habit(episodes, self.tz), tuple(self._ensemble.weights)
+
+    def weights(  # type: ignore[override]
+        self, history: Sequence[Episode], after_cutoff: bool = True
+    ) -> tuple[float, ...]:
+        return self._cache.get(history, after_cutoff)[1]
+
+    def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
+        habit, weights = self._cache.get(history, left_at >= self.cutoff)
+        s = Situation(left_at, now, day_type(left_at, self.tz))
+        return habit.probability(s, weights, self.horizon_min)
+
+
+def upgrade_cutoff(episodes: Sequence[Episode]) -> datetime:
+    """The upgrade moment of the catch-up comparison: the middle of the stored span."""
+    first = min(e.left_at for e in episodes)
+    last = max(e.returned_at for e in episodes)
+    return first + (last - first) / 2
 
 
 SLOT_MIN = 15
@@ -566,6 +596,7 @@ def baseline_predictors(
     ``prior_module``: the frozen v0.4 prior (``tests/model/legacy_prior.py``).
     """
     return {
+        "homeward": Homeward(tz=tz, horizon_min=horizon_min, trip_hours=trip_hours),
         "climatology": Climatology(
             horizon_min=horizon_min, step_min=step_min, trip_hours=trip_hours
         ),
@@ -629,20 +660,157 @@ def _episode(data: dict[str, Any]) -> Episode:
     )
 
 
-def load_storage(path: str | Path) -> dict[str, list[Episode]]:
-    """Absences (episodes + trips, oldest first) per person of a storage export.
+def load_storage(path: str | Path, tz: tzinfo | None = None) -> dict[str, list[Episode]]:
+    """Absences (routine + trips, oldest first) per person of a storage export.
 
     Accepts the Home Assistant store file (``{"data": {"persons": ...}}``) or its
-    ``data`` part; schema 1 keeps them in ``persons.<id>.model.episodes``/``trips``.
+    ``data`` part. Schema 1 (v0.4) keeps them in ``persons.<id>.model.episodes`` and
+    ``trips``; schema 3 (0.5.0 on) in the ``persons.<id>.episodes`` columns, where
+    excluded absences (kind ``x``) are left out and the weekday and holiday flag are
+    read in ``tz`` (UTC when None). ValueError on unreadable columns.
     """
     doc = json.loads(Path(path).read_text(encoding="utf-8"))
     data = doc.get("data", doc) if isinstance(doc, dict) else {}
     persons = data.get("persons")
     if not isinstance(persons, dict):
         raise ValueError("not a Home Return Predictor storage file (no 'persons')")
+    zone = tz or UTC
     out: dict[str, list[Episode]] = {}
     for person, entry in persons.items():
-        model = (entry or {}).get("model") or {}
-        eps = [_episode(e) for e in (*model.get("episodes", []), *model.get("trips", []))]
+        entry = entry or {}
+        if "episodes" in entry:  # schema 3
+            store = EpisodeStore.from_columns(entry["episodes"])
+            eps = [_stored_episode(e, zone) for e in store.all() if e.kind != "x"]
+        else:
+            model = entry.get("model") or {}
+            eps = [_episode(e) for e in (*model.get("episodes", []), *model.get("trips", []))]
         out[person] = sorted(eps, key=lambda e: e.left_at)
     return out
+
+
+def _stored_episode(ep: StoredEpisode, tz: tzinfo) -> Episode:
+    weekday = ep.left_at.astimezone(tz).weekday()
+    return AbsenceEpisode(
+        left_at=ep.left_at.astimezone(UTC),
+        returned_at=ep.returned_at.astimezone(UTC),
+        weekday=weekday,
+        is_holiday=ep.day_type == "r" and weekday < 5,
+    )
+
+
+# ------------------------------------------------------------- full model replay
+def replay_full(
+    timeline: Any,
+    config: ModelConfig,
+    *,
+    step_minutes: float = DEFAULT_STEP_MIN,
+    until_days: float | None = None,
+    model: Any = None,
+) -> list[Any]:
+    """The production ``PersonModel`` (habits + GPS) driven over a synthetic timeline.
+
+    ``synthetic.replay_online`` steps every ``step_minutes`` while away; the list holds
+    its ``StepRecord`` (time, prediction, truth, GPS observation queued). Used for what
+    the habit replay cannot see: the served distribution (A16) and the GPS calibration
+    (A10, A11). ``model``: a ``PersonModel`` to drive (a fresh one by default).
+    """
+    from .model import PersonModel  # the runtime façade (imports this package's core)
+    from .synthetic import DEFAULT_START, replay_online
+
+    until = None
+    if until_days is not None:
+        until = datetime.combine(DEFAULT_START, datetime.min.time(), timeline.tz) + timedelta(
+            days=until_days
+        )
+    person = model if model is not None else PersonModel(config)
+    return list(
+        replay_online(
+            person,
+            timeline,
+            horizon_minutes=config.horizon_minutes,
+            step_minutes=step_minutes,
+            until=until,
+        )
+    )
+
+
+# ------------------------------------------------------------ acceptance (§5.4)
+A1_FACTOR, A1_FLOOR = 1.02, 0.002  # per scenario: <= max(1.02 x v0.4, v0.4 + 0.002)
+A2_FACTOR = 0.95  # pooled over the scenarios
+A3_FACTOR = 1.25  # return_shift, weeks 7-12 after the change
+# Reliability bins with >= 100 entries: |p - o| <= max(0.10, v0.4's gap in the same bin
+# + 0.01) on the synthetic scenarios (their returns are more regular than any smoothed
+# habit says); on a real store the Murphy reliability must not exceed v0.4's.
+A5_MIN_COUNT, A5_MAX_GAP, A5_REF_MARGIN = 100, 0.10, 0.01
+SERVED, REFERENCE = "homeward", "v0.4"
+
+
+@dataclass(frozen=True)
+class Check:
+    """One acceptance criterion on one scope (a scenario, ``pooled`` or a bin)."""
+
+    id: str
+    scope: str
+    value: float
+    reference: float  # v0.4 Brier for A1-A3, the observed frequency for A5
+    limit: float
+    ok: bool
+
+
+def a3_window(tz: tzinfo) -> tuple[datetime, datetime]:
+    """Departures in weeks 7-12 after the return_shift change (local midnight)."""
+    from .synthetic import DEFAULT_START, SHIFT_DAY
+
+    start = datetime.combine(DEFAULT_START, datetime.min.time(), tz) + timedelta(days=SHIFT_DAY)
+    return start + timedelta(weeks=6), start + timedelta(weeks=12)
+
+
+def _brier(results: Iterable[EpisodeResult], name: str) -> float:
+    return summarize(results, name).brier
+
+
+def acceptance(
+    per_scenario: dict[str, list[EpisodeResult]], tz: tzinfo | None = None
+) -> list[Check]:
+    """A1, A2, A3 and A5 of the spec on habit replays (``homeward`` against ``v0.4``).
+
+    ``per_scenario`` maps a scenario name to its results (all seeds pooled). A3 is
+    checked when ``return_shift`` is among them (``tz``: its timezone, the synthetic
+    default when None).
+    """
+    checks: list[Check] = []
+    pooled: list[EpisodeResult] = []
+    for name, results in per_scenario.items():
+        pooled += results
+        ours, ref = _brier(results, SERVED), _brier(results, REFERENCE)
+        limit = max(A1_FACTOR * ref, ref + A1_FLOOR)
+        checks.append(Check("A1", name, ours, ref, limit, ours <= limit))
+    ours, ref = _brier(pooled, SERVED), _brier(pooled, REFERENCE)
+    checks.append(Check("A2", "pooled", ours, ref, A2_FACTOR * ref, ours <= A2_FACTOR * ref))
+    if "return_shift" in per_scenario:
+        from .synthetic import DEFAULT_TZ
+
+        lo, hi = a3_window(tz or DEFAULT_TZ)
+        late = [r for r in per_scenario["return_shift"] if lo <= r.episode.left_at < hi]
+        ours, ref = _brier(late, SERVED), _brier(late, REFERENCE)
+        checks.append(
+            Check("A3", "return_shift", ours, ref, A3_FACTOR * ref, ours <= A3_FACTOR * ref)
+        )
+    reference = summarize(pooled, REFERENCE).reliability
+    for b, r in zip(summarize(pooled, SERVED).reliability, reference, strict=True):
+        if b.count < A5_MIN_COUNT or b.mean_predicted is None or b.observed is None:
+            continue
+        gap = abs(b.mean_predicted - b.observed)
+        limit = A5_MAX_GAP
+        if r.count >= A5_MIN_COUNT and r.mean_predicted is not None and r.observed is not None:
+            limit = max(A5_MAX_GAP, abs(r.mean_predicted - r.observed) + A5_REF_MARGIN)
+        scope = f"[{b.lower:.2f},{b.upper:.2f})"
+        checks.append(Check("A5", scope, b.mean_predicted, b.observed, limit, gap <= limit))
+    return checks
+
+
+def storage_checks(pooled: Sequence[EpisodeResult]) -> list[Check]:
+    """A5 on a real store: homeward's Murphy reliability is at most v0.4's."""
+    ours = summarize(pooled, SERVED).murphy_reliability
+    ref = summarize(pooled, REFERENCE).murphy_reliability
+    return [Check("A5", "murphy (real)", ours, ref, ref, ours <= ref)]

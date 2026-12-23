@@ -14,11 +14,12 @@ version 2, document schema v3, spec §4.3)::
           "episodes": {"v": 1, "l": [...], "r": [...], "k": "...", "dt": "...", "src": "..."},
           "absence": {"is_home": false, "since": 1798000000, "holiday": false,
                       "arrival": null},
-          "scores": {"h": 90, "hl": 28, "th": 36, "i": [...], "n": [...], "hb": [...],
-                     "bb": [...], "hp": [...], "p": [...]},
+          "scores": {"h": 90, "hv": 2, "th": 36, "i": [...], "n": [...], "hb": [...],
+                     "bb": [...], "hp": [...], "p": [...], "qh": [...], "qn": [...]},
+          "ensemble": {"w": [0.11, ...]},
           "gps": {"lr": {...}, "pending": [...], "segments": {...}, "h": 90,
                   "warm": false},
-          "open": {"t0": 1798000000, "p": "base64"}
+          "open": {"t0": 1798000000, "p": "base64", "q": [...]}
         }
       }
     }
@@ -26,13 +27,19 @@ version 2, document schema v3, spec §4.3)::
 Differences from spec §4.3: ``absence`` holds the model's own presence state (the
 absence start, its holiday flag and the arrival waiting for the home-blip rule);
 ``scores`` keeps only the last 60 scorable absences, with the habit replay bytes
-``hp`` next to the served bytes ``p``, keyed by the horizon ``h``, half-life ``hl``
-and trip clock ``th`` they were scored with; ``gps`` holds the 0.4.1 LR calibrator
-until Phase 4 replaces it with ``cells`` (a person without it, as migrated from
-v0.4, is bootstrapped from the recorder at setup to warm the counts). An
-interim ``legacy`` block written by development builds is dropped on load. A
+``hp`` next to the served bytes ``p``, keyed by the horizon ``h``, habit model
+version ``hv`` and trip clock ``th`` they were scored with (0.5.0 wrote ``hl``, the
+half-life, instead of ``hv``: its habit bytes are rebuilt), plus the q25 coverage
+counts ``qh``/``qn`` (0.6.0); ``ensemble`` holds the learnt weights of the nine habit
+experts (0.6.0; missing or invalid: learnt again from the stored absences); ``gps``
+holds the 0.4.1 LR calibrator until Phase 4 replaces it with ``cells`` (a person
+without it, as migrated from v0.4, is bootstrapped from the recorder at setup to warm
+the counts). An interim ``legacy`` block written by development builds is dropped on load. A
 person whose episode columns cannot be read is kept verbatim under ``quarantine``
 (preserved on every save) and starts over from the recorder.
+
+Schema 3 is shared by 0.5.0 and 0.6.0: the blocks 0.6.0 adds are ignored by 0.5.0,
+which rebuilds its own habit bytes (no ``hl`` key), so going back is a reinstall.
 
 Major version 1 (schema 1, v0.4: ``persons.<id>.model`` = the v0.4 model dict) is
 migrated by ``hrp_core.migrate``. Before migrating, the original file is copied to

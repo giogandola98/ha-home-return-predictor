@@ -543,7 +543,8 @@ async def test_bootstrap_left_at_from_history(
     hass.states.async_set(ALICE, "not_home", person_attrs("Alice", _offset(5_000)))
     with patch(f"{COORD}.async_load_person_history", return_value=history):
         assert await hass.config_entries.async_setup(config_entry.entry_id)
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await config_entry.runtime_data.async_wait_rescore()  # the bootstrap retrain
+        await hass.async_block_till_done()
     runtime = config_entry.runtime_data.persons[ALICE]
     assert runtime.left_at == departed
 
@@ -732,6 +733,7 @@ async def test_horizon_change_keeps_scored_absences(
         "data": {"schema": 3, "persons": {ALICE: block}},
     }
     assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await config_entry.runtime_data.async_wait_rescore()  # replay after setup, refreshed
     await hass.async_block_till_done()
     runtime = config_entry.runtime_data.persons[ALICE]
     assert runtime.snapshot["scores"]["h"] == 90.0
@@ -824,3 +826,53 @@ async def test_cancelled_model_job_keeps_the_lock_until_the_job_finished(
     with contextlib.suppress(asyncio.CancelledError):
         await task
     assert task.cancelled() and not runtime.lock.locked()
+
+
+async def test_cancelled_model_job_retrieves_the_job_exception(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Phase 2 follow-up (c): a job failing after its caller was cancelled must not
+    leave 'Future exception was never retrieved' behind; it is logged as a warning."""
+    import gc
+
+    coordinator = loaded_entry.runtime_data
+    runtime = coordinator.persons[ALICE]
+    started, release = threading.Event(), threading.Event()
+    futures: list[asyncio.Future[Any]] = []
+    real_add = hass.async_add_executor_job
+    reported: list[str] = []
+    loop = asyncio.get_running_loop()
+    old_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, ctx: reported.append(str(ctx.get("message"))))
+
+    def job() -> None:
+        started.set()
+        release.wait(5)
+        raise RuntimeError("job failed after cancel")
+
+    def add_job(target: Any, *args: Any) -> asyncio.Future[Any]:
+        future = real_add(target, *args)
+        futures.append(future)
+        return future
+
+    try:
+        with patch.object(hass, "async_add_executor_job", add_job):
+            task = hass.async_create_task(coordinator._async_model_job(runtime, job))
+            await asyncio.sleep(0)
+        await real_add(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert task.cancelled() and not runtime.lock.locked()
+        assert len(futures) == 1 and futures[0].done()
+        futures.clear()
+        del task
+        gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(old_handler)
+    assert not any("never retrieved" in m for m in reported), reported
+    assert "job failed after cancel" in caplog.text
+    assert any(r.levelname == "WARNING" and "cancelled" in r.getMessage() for r in caplog.records)

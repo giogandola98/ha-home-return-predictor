@@ -16,6 +16,7 @@ from custom_components.home_return_predictor.const import (
     DOMAIN,
 )
 from custom_components.home_return_predictor.hrp_core.base import PresenceTransition
+from custom_components.home_return_predictor.hrp_core.survival import first_arrival
 
 from .conftest import ALICE, BOB, HOME_LAT, HOME_LON, person_attrs
 
@@ -123,3 +124,47 @@ async def test_arrival_quantile_option(
     state = hass.states.get(NEXT)
     assert state.attributes["quantile"] == 0.75
     assert state.state == state.attributes["quantiles"]["q75"]
+
+
+async def test_next_arrival_is_the_configured_quantile_of_the_served_distributions(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """0.6.0: each person serves one distribution (its F(H) is the probability); the
+    house is the first arrival of those, and the sensor its configured quantile."""
+    entry = await _setup(hass, {CONF_ARRIVAL_QUANTILE: 0.5})
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=1))
+    await coordinator.async_refresh()
+    data = coordinator.data
+    served = {}
+    for pid in (ALICE, BOB):
+        result = data.persons[pid]
+        dist = result.prediction.distribution
+        assert dist is not None and result.arrival is dist
+        assert result.prediction.probability == dist.cdf(coordinator.model_config.horizon_minutes)
+        served[pid] = dist
+    house = first_arrival(served.values())
+    assert data.house.arrival.values == house.values
+    minutes = house.quantile(0.5)
+    state = hass.states.get(NEXT).state
+    expected = data.house.arrival_now + timedelta(minutes=max(minutes, 2))
+    assert abs(dt_util.parse_datetime(state) - expected) < timedelta(seconds=1)
+
+
+async def test_published_probability_state_is_f_of_h(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """A16 at the sensor: the published state is F(H) of the served distribution."""
+    entry = await _setup(hass, {})
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    horizon = coordinator.model_config.horizon_minutes
+    for _ in range(4):  # a few updates along the absence
+        freezer.tick(timedelta(minutes=50))
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        dist = coordinator.data.persons[ALICE].prediction.distribution
+        state = float(hass.states.get("sensor.alice_return_probability").state)
+        assert state == round(dist.cdf(horizon) * 100, 1)

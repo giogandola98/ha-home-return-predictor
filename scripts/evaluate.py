@@ -6,10 +6,12 @@ Standalone: needs no Home Assistant. Usage::
     python scripts/evaluate.py --scenario all              # synthetic scenarios, seeds 1-3
     python scripts/evaluate.py --scenario office --seeds 1 2
     python scripts/evaluate.py --storage home_return_predictor.<entry_id> --tz Europe/Rome
-    python scripts/evaluate.py --scenario all --check baseline   # CI gate
+    python scripts/evaluate.py --scenario all --check baseline thresholds  # CI gates
 
-``--storage`` reads an exported ``.storage/home_return_predictor.<entry_id>`` file
-(your own data stays on your machine). See ``hrp_core/evaluation.py`` for the protocol.
+``--storage`` reads an exported ``.storage/home_return_predictor.<entry_id>`` file of
+any release (schema 1 of v0.4, schema 3 from 0.5.0 on); your own data stays on your
+machine. ``homeward`` is the production habit model (the expert ensemble), ``v0.4`` the
+frozen prior of the last 0.4 release. See ``hrp_core/evaluation.py`` for the protocol.
 """
 
 from __future__ import annotations
@@ -36,19 +38,25 @@ from hrp_core.evaluation import (  # noqa: E402
     DEFAULT_THRESHOLD,
     DEFAULT_TRIP_HOURS,
     DEFAULT_WARMUP,
+    Check,
     EpisodeResult,
     Metrics,
+    Upgraded,
+    acceptance,
     baseline_predictors,
     brier_skill,
     load_storage,
     observed_absences,
     replay,
     resolve_timezone,
+    storage_checks,
     summarize,
+    upgrade_cutoff,
 )
+from hrp_core.model import WARMUP_ABSENCES  # noqa: E402
 from hrp_core.synthetic import SCENARIOS  # noqa: E402
 
-NAMES = ("climatology", "duration", "preheat_knn", "v0.4")
+NAMES = ("climatology", "duration", "preheat_knn", "v0.4", "homeward")
 
 
 def _fmt(value: float | None, digits: int = 4) -> str:
@@ -106,13 +114,67 @@ def _replay(
     )
 
 
-def _scenario_job(job: tuple[str, int, argparse.Namespace]) -> list[EpisodeResult]:
+CATCHUP = ("homeward", "upgraded", "equal")
+
+
+def _catchup(
+    absences,
+    results: Sequence[EpisodeResult],
+    tz: tzinfo | None,
+    args: argparse.Namespace,
+    trip_hours: float = DEFAULT_TRIP_HOURS,
+) -> list[EpisodeResult]:
+    """The absences after an upgrade halfway through the data, three ways: learnt from
+    the start (``homeward``), upgraded with the weight warm-up over the stored past
+    (``upgraded``, as 0.6.0 does), upgraded at equal shares (``equal``, no warm-up)."""
+    cutoff = upgrade_cutoff(absences)
+    kw = {"tz": tz, "horizon_min": args.horizon, "trip_hours": trip_hours}
+    upgraded = replay(
+        absences,
+        {
+            "upgraded": Upgraded(cutoff, warmup=WARMUP_ABSENCES, **kw),
+            "equal": Upgraded(cutoff, warmup=0, **kw),
+        },
+        warmup=args.warmup,
+        step_min=args.step,
+        horizon_min=args.horizon,
+        trip_hours=trip_hours,
+    )
+    learnt = {r.episode.left_at: r.predictions["homeward"] for r in results if r.scored}
+    out = []
+    for r in upgraded:
+        if r.scored and r.episode.left_at >= cutoff and r.episode.left_at in learnt:
+            r.predictions["homeward"] = learnt[r.episode.left_at]
+            out.append(r)
+    return out
+
+
+def catchup_table(title: str, results: Sequence[EpisodeResult], threshold: float) -> None:
+    if not results:
+        print(f"\n== upgrade catch-up {title}: no scored absence after the cutoff")
+        return
+    metrics = {name: summarize(results, name, threshold) for name in CATCHUP}
+    n = metrics["homeward"].n_episodes
+    print(f"\n== upgrade catch-up {title}  ({n} absences after the midpoint upgrade)")
+    print(f"{'predictor':<12} {'brier':>7} {'logloss':>7} {'murphy':>7}")
+    for name, m in metrics.items():
+        print(
+            f"{name:<12} {_fmt(m.brier):>7} {_fmt(m.logloss, 3):>7} {_fmt(m.murphy_reliability):>7}"
+        )
+
+
+def _scenario_job(
+    job: tuple[str, int, argparse.Namespace],
+) -> tuple[list[EpisodeResult], list[EpisodeResult]]:
     name, seed, args = job
     tl = SCENARIOS[name](seed)
-    return _replay(observed_absences(tl, ModelConfig(timezone=tl.tz)), tl.tz, args)
+    absences = observed_absences(tl, ModelConfig(timezone=tl.tz))
+    results = _replay(absences, tl.tz, args)
+    catchup = _catchup(absences, results, tl.tz, args) if args.upgrade else []
+    return results, catchup
 
 
-def run_scenarios(args: argparse.Namespace) -> list[EpisodeResult]:
+def run_scenarios(args: argparse.Namespace) -> dict[str, list[EpisodeResult]]:
     names = list(SCENARIOS) if args.scenario == "all" else [args.scenario]
     jobs = [(name, seed, args) for name in names for seed in args.seeds]
     if args.jobs > 1 and len(jobs) > 1:
@@ -120,13 +182,24 @@ def run_scenarios(args: argparse.Namespace) -> list[EpisodeResult]:
             done = list(pool.map(_scenario_job, jobs))
     else:
         done = [_scenario_job(job) for job in jobs]
-    pooled: list[EpisodeResult] = []
+    per_scenario: dict[str, list[EpisodeResult]] = {}
+    seeds = " ".join(str(s) for s in args.seeds)
     for name in names:
-        results = [r for (n, _s, _a), rs in zip(jobs, done, strict=True) if n == name for r in rs]
-        seeds = " ".join(str(s) for s in args.seeds)
+        results = [
+            r for (n, _s, _a), (rs, _c) in zip(jobs, done, strict=True) if n == name for r in rs
+        ]
         table(f"{name} (seeds {seeds})", results, args.threshold)
-        pooled += results
-    return pooled
+        per_scenario[name] = results
+    if args.upgrade:  # informational
+        pooled: list[EpisodeResult] = []
+        for name in names:
+            rows = [
+                r for (n, _s, _a), (_r, cs) in zip(jobs, done, strict=True) if n == name for r in cs
+            ]
+            catchup_table(f"{name} (seeds {seeds})", rows, args.threshold)
+            pooled += rows
+        catchup_table("pooled", pooled, args.threshold)
+    return per_scenario
 
 
 def run_storage(args: argparse.Namespace) -> list[EpisodeResult]:
@@ -134,7 +207,8 @@ def run_storage(args: argparse.Namespace) -> list[EpisodeResult]:
     trip_hours = DEFAULT_TRIP_HOURS if args.trip_hours is None else args.trip_hours
     print(f"timezone: {tz}, trip_hours: {trip_hours:g}")
     pooled: list[EpisodeResult] = []
-    for person, absences in load_storage(args.storage).items():
+    catchups: list[tuple[str, list[EpisodeResult]]] = []
+    for person, absences in load_storage(args.storage, tz).items():
         results = _replay(absences, tz, args, trip_hours)
         if not any(r.scored for r in results):
             print(f"\n== {person}: {len(absences)} absences, not enough after the warm-up")
@@ -144,6 +218,11 @@ def run_storage(args: argparse.Namespace) -> list[EpisodeResult]:
             for m in metrics.values():
                 reliability(m)
         pooled += results
+        catchups.append((person, _catchup(absences, results, tz, args, trip_hours)))
+    for person, rows in catchups:
+        catchup_table(person, rows, args.threshold)
+    if len(catchups) > 1:
+        catchup_table("pooled", [r for _p, rows in catchups for r in rows], args.threshold)
     return pooled
 
 
@@ -166,9 +245,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=0, help="worker processes (0: CPU count)")
     parser.add_argument("--reliability", action="store_true", help="print reliability tables")
     parser.add_argument(
+        "--upgrade",
+        action="store_true",
+        help="scenarios: also the upgrade catch-up tables (always printed with --storage)",
+    )
+    parser.add_argument(
         "--check",
-        choices=["baseline"],
-        help="exit non-zero unless v0.4 beats climatology on the pooled Brier",
+        nargs="+",
+        default=[],
+        choices=["baseline", "thresholds"],
+        help="one or both: baseline: exit non-zero unless v0.4 beats climatology on the "
+        "pooled Brier; "
+        "thresholds: unless homeward meets A1, A2, A3 and A5 of the spec (--scenario), "
+        "or A5 on the Murphy reliability (--storage, always printed)",
     )
     args = parser.parse_args(argv)
     if args.scenario and args.scenario != "all" and args.scenario not in SCENARIOS:
@@ -196,7 +285,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.tzinfo = resolve_timezone(args.tz)
         except ValueError as err:
             parser.error(str(err))
-    pooled = run_scenarios(args) if args.scenario else run_storage(args)
+    per_scenario = run_scenarios(args) if args.scenario else {}
+    pooled = [r for rs in per_scenario.values() for r in rs] if args.scenario else []
+    if args.storage:
+        pooled = run_storage(args)
     if not any(r.scored for r in pooled):
         print("no scored absences", file=sys.stderr)
         return 1
@@ -205,12 +297,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         for m in metrics.values():
             reliability(m)
     print(f"\n({time.monotonic() - started:.1f} s)")
-    if args.check == "baseline":
+    code = 0
+    if "baseline" in args.check:
         v04, clim = metrics["v0.4"].brier, metrics["climatology"].brier
         if not v04 < clim:
             print(f"CHECK FAILED: v0.4 Brier {v04:.4f} >= climatology {clim:.4f}", file=sys.stderr)
-            return 1
-        print(f"check baseline: OK (v0.4 Brier {v04:.4f} < climatology {clim:.4f})")
+            code = 1
+        else:
+            print(f"check baseline: OK (v0.4 Brier {v04:.4f} < climatology {clim:.4f})")
+    if args.storage:  # A5 on real data is always shown
+        a5 = report_thresholds(storage_checks(pooled))
+        return max(code, a5 if "thresholds" in args.check else 0)
+    if "thresholds" in args.check:
+        code = max(code, report_thresholds(acceptance(per_scenario)))
+    return code
+
+
+def report_thresholds(checks: Sequence[Check]) -> int:
+    """Print the acceptance table; 1 when a criterion fails."""
+    print("\n== acceptance (homeward vs v0.4; A5 bins: predicted vs observed)")
+    print(f"{'id':<4} {'scope':<22} {'value':>8} {'ref':>8} {'limit':>8}  result")
+    for c in checks:
+        print(
+            f"{c.id:<4} {c.scope:<22} {c.value:>8.4f} {c.reference:>8.4f} {c.limit:>8.4f}  "
+            + ("ok" if c.ok else "FAIL")
+        )
+    failed = [c for c in checks if not c.ok]
+    if failed:
+        names = ", ".join(f"{c.id} {c.scope}" for c in failed)
+        print(f"CHECK FAILED: {names}", file=sys.stderr)
+        return 1
+    print(f"check thresholds: OK ({len(checks)} criteria)")
     return 0
 
 

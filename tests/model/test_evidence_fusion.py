@@ -9,8 +9,8 @@ import pytest
 from model_helpers import CONFIG, approach_fixes, away_input, local, next_weekday
 
 from hrp_core import (
-    KernelBayesReturnModel,
     ModelInput,
+    PersonModel,
     PositionFix,
     PresenceTransition,
     haversine_m,
@@ -24,8 +24,9 @@ from hrp_core.evidence import (
     LRCalibrator,
     classify_speed,
     compute_evidence,
+    fuse_probability,
+    position_eta_minutes,
 )
-from hrp_core.fusion import combine_eta, fuse_probability, position_eta_minutes
 from hrp_core.synthetic import DEFAULT_START, fixed_schedule_person, replay_online
 
 DAY = date(2026, 3, 2)
@@ -60,7 +61,7 @@ def test_insufficient_or_inaccurate_fixes_are_neutral() -> None:
     bad = [PositionFix(f.ts, f.distance_m, 900.0) for f in approach_fixes(now, 5000, 50)]
     ev = compute_evidence(bad, now, 10, 250)
     assert ev.approach_class is None and ev.distance_m is None
-    model = KernelBayesReturnModel(CONFIG)
+    model = PersonModel(CONFIG)
     pred = model.predict(ModelInput(now=now, is_home=False, left_at=local(DAY, 500), fixes=bad))
     assert pred.likelihood_ratio == 1.0 and pred.approach_class is None
 
@@ -89,25 +90,20 @@ def test_eta_combination() -> None:
     assert position_eta_minutes(10_000, 50, 90) == pytest.approx(12)
     assert position_eta_minutes(10_000, 4, 90) is None
     assert position_eta_minutes(400_000, 50, 90) is None  # beyond 3 horizons
-    assert combine_eta(None, None, None) == (None, None)
-    assert combine_eta(30, 20, None) == (30, "habit")
-    assert combine_eta(None, None, 12) == (12, "position")
-    eta, src = combine_eta(40, 20, 12)
-    assert src == "fused" and 12 < eta < 40
 
 
 @pytest.fixture(scope="module")
-def trained() -> KernelBayesReturnModel:
+def trained() -> PersonModel:
     tl = fixed_schedule_person(days=56, seed=7)
-    model = KernelBayesReturnModel(CONFIG)
+    model = PersonModel(CONFIG)
     for _ in replay_online(model, tl):
         pass
     return model
 
 
-def test_approach_moves_flat_prior_more_than_sharp(trained: KernelBayesReturnModel) -> None:
+def test_approach_moves_flat_prior_more_than_sharp(trained: PersonModel) -> None:
     day = next_weekday(DEFAULT_START + timedelta(days=57), 1)
-    fresh = KernelBayesReturnModel(CONFIG)  # no data: flat prior 0.3
+    fresh = PersonModel(CONFIG)  # no data: flat prior 0.3
     now = local(day, 17 * 60 + 15)
     fixes = approach_fixes(now, 8000, 50)
     flat0 = fresh.predict(away_input(day, 465, 17 * 60 + 15)).probability
@@ -120,28 +116,31 @@ def test_approach_moves_flat_prior_more_than_sharp(trained: KernelBayesReturnMod
     assert flat1 - flat0 > 3 * (sharp1 - sharp0)
 
 
-def test_position_and_fused_eta(trained: KernelBayesReturnModel) -> None:
+def test_position_and_fused_eta(trained: PersonModel) -> None:
+    """The ETA is the median of the served distribution: with an approach, the habit
+    distribution with the kinematic mass on the GPS ETA."""
     day = next_weekday(DEFAULT_START + timedelta(days=57), 1)
     now = local(day, 17 * 60)
-    fresh = KernelBayesReturnModel(CONFIG)
+    fresh = PersonModel(CONFIG)
     pred = fresh.predict(away_input(day, 465, 17 * 60, approach_fixes(now, 10_000, 50)))
-    assert pred.eta_position is not None and pred.eta_habit is None
+    assert pred.eta_position is not None and pred.eta_habit is not None  # cold-start tail
     assert (pred.eta_position - now).total_seconds() / 60 == pytest.approx(12, abs=1)
-    assert pred.reason["eta_source"] == "position" and pred.eta == pred.eta_position
+    assert pred.reason["eta_source"] == "gps"
+    assert pred.eta_position <= pred.eta < pred.eta_habit
 
     pred = trained.predict(away_input(day, 465, 17 * 60, approach_fixes(now, 20_000, 50)))
     assert pred.eta_habit is not None and pred.eta_position is not None and pred.eta
     lo, hi = sorted([pred.eta_habit, pred.eta_position])
-    assert lo < pred.eta < hi and pred.reason["eta_source"] == "fused"
+    assert lo < pred.eta < hi and pred.reason["eta_source"] == "gps"
     assert pred.reason["distance_km"] == pytest.approx(20, abs=0.1)
     assert pred.reason["approach_speed_kmh"] == pytest.approx(50, abs=1)
 
 
-def test_drive_bys_lower_approach_lr(trained: KernelBayesReturnModel) -> None:
-    model = KernelBayesReturnModel.from_dict(trained.to_dict(), CONFIG)
+def test_drive_bys_lower_approach_lr(trained: PersonModel) -> None:
+    model = PersonModel.from_dict(trained.to_dict(), CONFIG)
     start = next_weekday(DEFAULT_START + timedelta(days=57), 0)
     key = "approach_fast_near"  # drive-bys 400 m from home
-    lrs = [model.calibrator.likelihood_ratio(key)]
+    lrs = [model.gps.calibrator.likelihood_ratio(key)]
     for i in range(10):
         day = start + timedelta(days=i)
         model.observe_transition(PresenceTransition(local(day, 465), False))
@@ -154,14 +153,14 @@ def test_drive_bys_lower_approach_lr(trained: KernelBayesReturnModel) -> None:
         model.observe_gps(inp, pred)
         model.resolve(local(day, 13 * 60), False)  # horizon passed, still away
         model.observe_transition(PresenceTransition(local(day, 17 * 60 + 45), True))
-        lrs.append(model.calibrator.likelihood_ratio(key))
+        lrs.append(model.gps.calibrator.likelihood_ratio(key))
     assert all(b < a for a, b in zip(lrs, lrs[1:], strict=False))
     assert lrs[-1] < 0.6 * lrs[0]
 
 
 def test_drive_by_in_simulation_stays_below_threshold() -> None:
     tl = fixed_schedule_person(days=84, seed=11, drive_by_rate=0.3)
-    model = KernelBayesReturnModel(CONFIG)
+    model = PersonModel(CONFIG)
     drive_bys = [a.drive_by_at for a in tl.absences if a.drive_by_at is not None]
     warm = tl.absences[0].left_at + timedelta(days=28)
     worst = 0.0
@@ -179,7 +178,7 @@ def test_logit_helpers() -> None:
     assert math.isclose(fuse_probability(0.2, math.e), 1 / (1 + 4 / math.e))
 
 
-def _feed(model: KernelBayesReturnModel, day: date, left: float, minute: float, fixes) -> None:  # type: ignore[no-untyped-def]
+def _feed(model: PersonModel, day: date, left: float, minute: float, fixes) -> None:  # type: ignore[no-untyped-def]
     inp = away_input(day, left, minute, fixes)
     model.observe_gps(inp, model.predict(inp))
     model.resolve(local(day, minute), False)
@@ -187,9 +186,9 @@ def _feed(model: KernelBayesReturnModel, day: date, left: float, minute: float, 
 
 def test_drive_by_then_real_return_counts_positive() -> None:
     """Calibration is per approach segment: the real return after a drive-by counts."""
-    model = KernelBayesReturnModel(CONFIG)
-    base_r = model.calibrator.returned["approach_fast_near"]
-    base_n = model.calibrator.not_returned["approach_fast_near"]
+    model = PersonModel(CONFIG)
+    base_r = model.gps.calibrator.returned["approach_fast_near"]
+    base_n = model.gps.calibrator.not_returned["approach_fast_near"]
     day = next_weekday(DEFAULT_START, 2)
     model.observe_transition(PresenceTransition(local(day, 465), False))
     for minute in range(10 * 60 + 50, 11 * 60 + 1, 2):  # drive-by: fast approach to 400 m
@@ -198,7 +197,7 @@ def test_drive_by_then_real_return_counts_positive() -> None:
     for minute in range(11 * 60 + 5, 11 * 60 + 40, 5):  # parked again, 10 km away
         _feed(model, day, 465, minute, approach_fixes(local(day, minute), 10_000, 0))
     _feed(model, day, 465, 13 * 60, approach_fixes(local(day, 13 * 60), 10_000, 0))
-    assert model.calibrator.not_returned["approach_fast_near"] == pytest.approx(
+    assert model.gps.calibrator.not_returned["approach_fast_near"] == pytest.approx(
         base_n + 1, abs=0.05
     )  # drive-by: negative
     for minute in range(17 * 60 + 30, 17 * 60 + 41, 2):  # real return
@@ -206,10 +205,10 @@ def test_drive_by_then_real_return_counts_positive() -> None:
         _feed(model, day, 465, minute, approach_fixes(local(day, minute), dist, 50))
     model.observe_transition(PresenceTransition(local(day, 17 * 60 + 45), True))
     model.resolve(local(day, 17 * 60 + 50), True)  # scored once the stay is confirmed
-    assert model.calibrator.returned["approach_fast_near"] == pytest.approx(
+    assert model.gps.calibrator.returned["approach_fast_near"] == pytest.approx(
         base_r + 1, abs=0.05
     )  # real return: positive (decayed counts)
-    assert model.calibrator.not_returned["approach_fast_near"] == pytest.approx(
+    assert model.gps.calibrator.not_returned["approach_fast_near"] == pytest.approx(
         base_n + 1, abs=0.05
     )
 
@@ -237,10 +236,11 @@ def test_calibration_segments_rules() -> None:
     assert restored.to_dict() == seg.to_dict()
 
 
-def test_odd_time_return_with_strong_approach(trained: KernelBayesReturnModel) -> None:
+def test_odd_time_return_with_strong_approach(trained: PersonModel) -> None:
     """Sharp prior at an odd time + sustained fast approach: no longer stuck near 0.
 
     Target P >= 0.2 (the pre-fix model gave ~0.06 with prior clamp 0.005 / LR cap 20).
+    The ensemble's habit here is ~0.02, at the fusion floor already.
     On this data the calibrated LR(approach_fast) is ~13, because identical fast
     approaches at that hour are often drive-bys; 0.3 would need LR >= 21, which the
     calibration does not support, and the drive-by tests require staying < 0.6.
@@ -253,12 +253,14 @@ def test_odd_time_return_with_strong_approach(trained: KernelBayesReturnModel) -
             away_input(day, 465, minute, approach_fixes(local(day, minute), dist, 48))
         )
         probs.append(pred.probability)
-        assert pred.prior_probability is not None and pred.prior_probability < 0.02
-    lr = trained.calibrator.likelihood_ratio("approach_fast")
-    old = 1 / (1 + (1 - 0.005) / (0.005 * min(lr, 20.0)))
+        assert pred.prior_probability is not None and pred.prior_probability < 0.03
     assert min(probs[1:]) >= 0.2
-    assert min(probs[1:]) > 3 * old
     assert max(probs) < 0.6
+    # the fix itself: a habit below the 0.02 floor is fused as 0.02, LR capped at 50
+    lr = trained.gps.calibrator.likelihood_ratio("approach_fast")
+    assert fuse_probability(0.005, lr) == pytest.approx(fuse_probability(0.02, lr))
+    old = 1 / (1 + (1 - 0.005) / (0.005 * min(lr, 20.0)))
+    assert fuse_probability(0.005, lr) > 3 * old
 
 
 def test_evidence_key_bands() -> None:
@@ -281,7 +283,7 @@ def test_evidence_key_bands() -> None:
 
 def test_near_home_raises_the_probability() -> None:
     """Same habit prior: a stationary phone 3 km from home weighs more than 40 km away."""
-    model = KernelBayesReturnModel(CONFIG)
+    model = PersonModel(CONFIG)
     day = next_weekday(DEFAULT_START, 2)
     model.observe_transition(PresenceTransition(local(day, 465), False))
     now = local(day, 11 * 60)

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from model_helpers import CONFIG, approach_fixes, away_input, local
 
-from hrp_core import KernelBayesReturnModel, PresenceTransition
+from hrp_core import PersonModel, PresenceTransition
 from hrp_core.episodes import MAX_EPISODES, MIN_HOME_STAY_MINUTES, EpisodeStore, build_episodes
 from hrp_core.types import Episode
 
@@ -53,16 +53,18 @@ def test_duplicates_and_open_absence() -> None:
 
 
 def test_live_observation_matches_filters() -> None:
-    model = KernelBayesReturnModel(CONFIG)
+    model = PersonModel(CONFIG)
     model.observe_transition(PresenceTransition(local(DAY, 0), True))
     model.observe_transition(PresenceTransition(local(DAY, 60), False))
     assert model.observe_transition(PresenceTransition(local(DAY, 65), True)) is None
-    model.observe_transition(PresenceTransition(local(DAY, 120), False))
-    ep = model.observe_transition(PresenceTransition(local(DAY, 240), True), is_holiday=True)
-    assert ep is not None and ep.duration_minutes == 120 and ep.is_holiday
-    model.observe_transition(PresenceTransition(local(DAY, 300), False))
+    model.observe_transition(PresenceTransition(local(DAY, 120), False), is_holiday=True)
+    model.observe_transition(PresenceTransition(local(DAY, 240), True))
+    # closed once the stay at home is confirmed (here: by the next departure)
+    ep = model.observe_transition(PresenceTransition(local(DAY, 300), False))
+    assert ep is not None and ep.duration == timedelta(minutes=120) and ep.day_type == "r"
     model.observe_transition(PresenceTransition(local(DAY, 300 + 37 * 60), True))
-    assert len(model.episodes()) == 1 and len(model.trips()) == 1
+    model.resolve(local(DAY, 300 + 37 * 60 + MIN_HOME_STAY_MINUTES), True)
+    assert model.episode_counts() == {"e": 1, "t": 1, "x": 0}
 
 
 def test_holidays_marked() -> None:
@@ -91,30 +93,30 @@ def test_short_home_stay_does_not_split_absence() -> None:
 
 def test_live_short_home_stay_continues_absence() -> None:
     """Live: leaving again within MIN_HOME_STAY_MINUTES continues the same absence."""
-    model = KernelBayesReturnModel(CONFIG)
+    model = PersonModel(CONFIG)
     left = local(DAY, 8 * 60)
     model.observe_transition(PresenceTransition(local(DAY, 0), True))
     model.observe_transition(PresenceTransition(left, False))
     for minute in range(8 * 60 + 150, 8 * 60 + 240, 10):  # far from home: no return expected
         inp = away_input(DAY, 8 * 60, minute, approach_fixes(local(DAY, minute), 40_000, 0.0))
         model.observe_gps(inp, model.predict(inp))
-    pending = list(model._calib_pending)  # GPS calibration observations
+    pending = list(model.gps.pending)  # GPS calibration observations
     assert pending
     blip = left + timedelta(minutes=240)
     model.observe_transition(PresenceTransition(blip, True))
     model.resolve(blip + timedelta(minutes=2), True)
     model.observe_transition(PresenceTransition(blip + timedelta(minutes=3), False))
-    assert model.episodes() == [] and model.away_since == left
-    assert model._calib_pending == pending  # nothing settled against the blip
-    before = model.calibrator.to_dict()
+    assert model.store.all() == [] and model.away_since == left
+    assert model.gps.pending == pending  # nothing settled against the blip
+    before = model.gps.calibrator.to_dict()
     # The real return settles everything against the real arrival.
     back = left + timedelta(minutes=540)
-    ep = model.observe_transition(PresenceTransition(back, True))
-    assert ep is not None and ep.duration_minutes == 540
-    model.resolve(back + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)
-    assert model._calib_pending == []
-    assert model.calibrator.to_dict() != before  # horizons elapsed: "not returned" counted
-    assert len(model.episodes()) == 1
+    model.observe_transition(PresenceTransition(back, True))
+    ep = model.resolve(back + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)
+    assert ep is not None and ep.duration == timedelta(minutes=540)
+    assert model.gps.pending == []
+    assert model.gps.calibrator.to_dict() != before  # horizons elapsed: "not returned" counted
+    assert model.episode_counts()["e"] == 1
 
 
 # --------------------------------------------------------------------------
@@ -379,3 +381,48 @@ def test_from_columns_rejects_invalid_original_kind(bad) -> None:
     cols["ok"] = bad
     with pytest.raises(ValueError):
         EpisodeStore.from_columns(cols)
+
+
+def test_merge_reimporting_an_excluded_row_is_no_change() -> None:
+    """Phase 2 follow-up (a): the stored row is kind ``x`` with original kind ``e``;
+    the same absence re-imported as ``e`` leaves the store as it is."""
+    store = EpisodeStore([_ep(0, kind="e", source="r")])
+    store.exclude(T0 - timedelta(hours=1), T0 + timedelta(hours=1))
+    before = store.to_columns()
+    assert store.merge([_ep(0, kind="e", source="r")]) == 0
+    assert store.to_columns() == before
+    # a re-import with another original kind is a real change
+    assert store.merge([_ep(0, kind="t", source="r")]) == 1
+    assert store.to_columns()["ok"] == "t"
+
+
+def test_merge_finds_overlaps_when_stored_rows_overlap_each_other() -> None:
+    """Phase 2 follow-up (b): no one-row lookback. A long stored row overlapped by a
+    shorter later one must still be found by an incoming row inside it."""
+    long_row = _ep(0, hours=10, source="m")
+    short_row = _ep(60, hours=1, source="m")
+    store = EpisodeStore([long_row, short_row])  # add() does not dedupe
+    incoming = _ep(300, hours=1, source="r")  # 05:00-06:00, inside long_row only
+    assert store.merge([incoming]) == 1
+    assert store.all() == [short_row, incoming]
+
+
+@pytest.mark.parametrize("source", ["m", "l"])
+def test_merge_perf_with_one_365_day_row(source: str) -> None:
+    """Fix round 1 (M1): one very long stored row must not make every merge scan
+    its whole span (``m``: replaced by the first merge; ``l``: kept throughout)."""
+    rows = [_ep(i * 480, hours=1, source="m") for i in range(4999)]
+    rows.append(_ep(-10, hours=365 * 24, source=source))
+    store = EpisodeStore(rows)
+    incoming = [_ep(i * 480 + 1, hours=1, source="r") for i in range(5000)]
+    t = time.perf_counter()
+    store.merge(incoming)
+    assert time.perf_counter() - t < 0.5
+
+
+def test_merge_finds_a_multi_day_row_far_before_the_window() -> None:
+    trip = _ep(0, hours=5 * 24, source="m")
+    store = EpisodeStore([trip, _ep(60, hours=1, source="m"), _ep(24 * 60, hours=1, source="m")])
+    incoming = _ep(4 * 24 * 60, hours=1, source="r")  # day 4, inside the trip only
+    assert store.merge([incoming]) == 1
+    assert trip not in store.all() and incoming in store.all() and len(store) == 3

@@ -30,7 +30,6 @@ DEFAULT_MATURITY_THRESHOLD: Final = 0.7
 DEFAULT_HORIZON_MINUTES: Final = 90
 DEFAULT_HALF_LIFE_DAYS: Final = 28
 DEFAULT_UPDATE_INTERVAL_MINUTES: Final = 2
-DEFAULT_ENABLE_CHALLENGER: Final = False
 DEFAULT_ARRIVAL_QUANTILE: Final = 0.25
 # Expected absence classes (hours, judged on the q25 of the remaining empty time)
 SHORT_ABSENCE_HOURS: Final = 4.0
@@ -40,7 +39,7 @@ MATURITY_HYSTERESIS: Final = 0.1
 RETURNING_OFF_HYSTERESIS: Final = 0.05  # returning stays on until p < threshold - this
 HOUSE_ETA_MIN_PROBABILITY: Final = 0.25  # away persons considered for the house ETA
 
-DEFAULT_ACTIVE_MODEL: Final = "kernel_bayes"
+DEFAULT_ACTIVE_MODEL: Final = "ensemble"
 
 # Modes
 MODE_AUTO: Final = "auto"

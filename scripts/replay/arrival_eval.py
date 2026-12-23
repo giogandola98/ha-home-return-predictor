@@ -30,8 +30,7 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "custom_components" / "home_return_predictor")
 )
 
-from hrp_core import KernelBayesReturnModel, ModelConfig, ModelInput, PositionFix  # noqa: E402
-from hrp_core.arrival import first_arrival  # noqa: E402
+from hrp_core import ModelConfig, ModelInput, PersonModel, PositionFix  # noqa: E402
 from hrp_core.base import PresenceTransition  # noqa: E402
 from hrp_core.evidence import haversine_m  # noqa: E402
 from hrp_core.house_metric import (  # noqa: E402
@@ -40,6 +39,7 @@ from hrp_core.house_metric import (  # noqa: E402
     empty_periods,
     score_period,
 )
+from hrp_core.survival import first_arrival  # noqa: E402
 
 STEP_MINUTES = 5.0
 
@@ -79,8 +79,8 @@ def absences(changes):
     return out
 
 
-def train(changes, exclude: tuple[datetime, datetime], online: bool, tz) -> KernelBayesReturnModel:
-    model = KernelBayesReturnModel(ModelConfig(timezone=tz))
+def train(changes, exclude: tuple[datetime, datetime], online: bool, tz) -> PersonModel:
+    model = PersonModel(ModelConfig(timezone=tz))
     transitions = []
     for left, back in absences(changes):
         if left <= exclude[1] and back >= exclude[0]:
@@ -138,7 +138,7 @@ def main() -> None:
                     fixes=recent,
                     last_fix=older[-1] if older else None,
                 )
-                dist = model.arrival(inp, model.predict(inp))
+                dist = model.predict(inp).distribution
                 if dist is not None:
                     dists.append(dist)
             house = first_arrival(dists)

@@ -29,7 +29,7 @@ from .const import (
 )
 from .coordinator import HouseResult, HRPConfigEntry, HRPCoordinator
 from .entity import HRPHouseEntity, HRPPersonEntity
-from .hrp_core.arrival import CDF_POINTS, QUANTILES
+from .hrp_core.survival import CDF_POINTS, QUANTILES
 
 PARALLEL_UPDATES = 0
 
@@ -161,6 +161,9 @@ class ModelMaturitySensor(HRPPersonSensor):
                 observed_days=report.observed_days,
                 median_lead_minutes=_round(report.median_lead_minutes, 1),
                 brier_skill=_round(report.brier_skill, 4),
+                # 0.6.0: what was served (habits + GPS) and how the published q25 holds
+                served_brier_skill=_round(report.served_brier_skill, 4),
+                arrival_q25_coverage=_round(report.arrival_q25_coverage, 3),
                 # v0.4 names kept, mapped onto the same window
                 episodes=report.episodes,
                 effective_episodes=report.scored_absences,

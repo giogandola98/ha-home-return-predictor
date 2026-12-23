@@ -482,3 +482,57 @@ def decode_pending(data: Any) -> list[PendingObservation]:
         if isinstance(cls, str) and start.tzinfo is not None and stop.tzinfo is not None:
             out.append(PendingObservation(start, cls, stop))
     return out
+
+
+# ------------------------------------------------------- fusion helpers (from fusion.py)
+P_MIN = 0.01
+P_MAX = 0.99
+# Habit floor/ceiling before fusion: a sharp habit (e.g. 0.005 at an odd time) must
+# still let strong, calibrated GPS evidence through (LR up to 50 -> P ~ 0.5).
+PRIOR_CLAMP = 0.02
+MIN_POSITION_SPEED_KMH = 5.0
+POSITION_ETA_MAX_HORIZONS = 3.0
+# Radial (straight-line) door-to-door speed bound: roads are not straight, so even a
+# motorway trip rarely closes the distance faster than this. Straight-line distance /
+# this speed is a hard lower bound on the time needed to get home.
+MAX_TRAVEL_SPEED_KMH = 90.0
+
+
+def clamp(x: float, lo: float, hi: float) -> float:
+    return min(max(x, lo), hi)
+
+
+def logit(p: float) -> float:
+    return math.log(p / (1.0 - p))
+
+
+def sigmoid(z: float) -> float:
+    if z >= 0:
+        return 1.0 / (1.0 + math.exp(-z))
+    e = math.exp(z)
+    return e / (1.0 + e)
+
+
+def fuse_probability(prior: float, likelihood_ratio: float) -> float:
+    """logit(P) = logit(clamp(prior, 0.02, 0.98)) + ln(LR), final P clamped to [0.01, 0.99]."""
+    z = logit(clamp(prior, PRIOR_CLAMP, 1 - PRIOR_CLAMP)) + math.log(max(likelihood_ratio, 1e-9))
+    return clamp(sigmoid(z), P_MIN, P_MAX)
+
+
+def min_travel_minutes(distance_m: float | None) -> float | None:
+    """Lower bound on the time to get home: straight-line distance at MAX_TRAVEL_SPEED_KMH."""
+    if distance_m is None:
+        return None
+    return max(distance_m, 0.0) / 1000.0 / MAX_TRAVEL_SPEED_KMH * 60.0
+
+
+def position_eta_minutes(
+    distance_m: float | None, speed_kmh: float | None, horizon_minutes: float
+) -> float | None:
+    """distance / speed when approaching faster than 5 km/h and within 3 horizons."""
+    if distance_m is None or speed_kmh is None or speed_kmh <= MIN_POSITION_SPEED_KMH:
+        return None
+    minutes = (distance_m / 1000.0) / speed_kmh * 60.0
+    if minutes > POSITION_ETA_MAX_HORIZONS * horizon_minutes:
+        return None
+    return minutes

@@ -21,7 +21,7 @@ from datetime import tzinfo
 from .alarms import DEFAULT_STEP_MIN, AlarmResult, alarm_runs
 from .clock import observed_days as _observed_days
 from .episodes import minutes_between
-from .scoring import ScoreRecord, decode_served, landmarks, to_absence
+from .scoring import SERVED_SCALE, ScoreRecord, decode_served, landmarks, to_absence
 from .types import Episode
 
 MATURITY_QUANTILE = 0.2
@@ -107,6 +107,10 @@ class MaturityReport:
     habit_brier: float | None = None  # mean per landmark, habit replay
     baseline_brier: float | None = None  # mean per landmark, duration-only baseline
     episodes: int = 0  # routine episodes in the store (all history)
+    # 1 - sum(served Brier) / sum(baseline Brier) over the records with served bytes
+    served_brier_skill: float | None = None
+    # share of the landmarks whose arrival came before the published q25 (~0.25)
+    arrival_q25_coverage: float | None = None
 
 
 MAX_EARLY_FALSE_ALARMS = 1  # per absence: each close moves maturity by a bounded step
@@ -212,7 +216,8 @@ def maturity(
 
     hits = false_alarms = landmarks_n = 0
     leads: list[float] = []
-    habit_sum = base_sum = 0.0
+    habit_sum = base_sum = served_sum = served_base = 0.0
+    q_hits = q_n = 0
     for ep, rec in scored:
         res = _alarms(rec, ep, threshold, horizon_min, step_min, off_hysteresis)
         if res is None:  # no probabilities: filtered above, kept for safety
@@ -225,6 +230,11 @@ def maturity(
         habit_sum += rec.habit_brier
         base_sum += rec.base_brier
         landmarks_n += rec.n
+        if rec.served is not None:
+            served_sum += _served_brier(rec, ep, horizon_min, step_min)
+            served_base += rec.base_brier
+        q_hits += rec.q25_hits
+        q_n += rec.q25_n
 
     n = len(scored)
     if n == 0:
@@ -244,4 +254,17 @@ def maturity(
         habit_brier=habit_sum / landmarks_n if landmarks_n else None,
         baseline_brier=base_sum / landmarks_n if landmarks_n else None,
         episodes=len(routine),
+        served_brier_skill=1.0 - served_sum / served_base if served_base > 1e-12 else None,
+        arrival_q25_coverage=q_hits / q_n if q_n else None,
     )
+
+
+def _served_brier(rec: ScoreRecord, ep: Episode, horizon_min: float, step_min: int) -> float:
+    """Sum of squared errors of the served bytes over the record's landmarks."""
+    times = landmarks(ep.left_at, ep.returned_at, step_min)[-rec.n :] if rec.n else []
+    served = rec.served or b""
+    total = 0.0
+    for t, b in zip(times, served, strict=False):
+        y = 1.0 if minutes_between(t, ep.returned_at) <= horizon_min else 0.0
+        total += (b / SERVED_SCALE - y) ** 2
+    return total
