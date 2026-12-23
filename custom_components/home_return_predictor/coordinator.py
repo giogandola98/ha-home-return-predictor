@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -90,14 +91,13 @@ from .hrp_core.base import (
     PresenceTransition,
 )
 from .hrp_core.house import (
-    CO_ARRIVAL_WINDOW_MINUTES,
-    COLOCATION_MAX_AGE_MINUTES,
     CoArrival,
-    co_arrival_from_episodes,
+    CoArrivalLearner,
+    Row,
     colocated_pairs,
     episodes_of_columns,
     house_distribution,
-    same_departure,
+    settled_until,
 )
 from .hrp_core.maturity import MaturityReport
 from .hrp_core.migrate import from_epoch, person_block, to_epoch
@@ -143,6 +143,7 @@ class PersonRuntime:
     snapshot: dict[str, Any] | None = None  # last PersonModel.to_dict() (executor)
     snapshot_version: int = -1  # model.version of the snapshot
     snapshot_buffer: int = -1  # model.buffer_version of the snapshot
+    snapshot_at: float | None = None  # when it was taken (epoch)
     bootstrapped: bool = False  # recorder history merged at least once (persisted)
     last_error: str | None = None  # last per-person update error (logged once)
     below_since: datetime | None = None  # not returning since (re-arms the event)
@@ -273,6 +274,10 @@ class _Computed:
     durable: bool  # episodes/presence/scores changed: persist soon
     buffered: bool  # only the open-absence buffer changed: persist on the timer
     arrival: ArrivalDistribution | None = None
+    # the closed absences ending after the co-arrival horizon, and the start of the
+    # absence not closed yet (epochs; None rows while the warm-up is owed)
+    co_rows: list[Row] | None = None
+    unclosed: float | None = None
 
 
 def _fmt_dt(value: datetime | None) -> str | None:
@@ -371,22 +376,21 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # Stored data of persons no longer configured: kept so re-adding restores them.
         self._stored_other_persons: dict[str, Any] = {}
         self._quarantine: dict[str, list[Any]] = {}  # unreadable person blocks, kept
-        # House co-arrival share (spec §4.8): learnt live, O(persons) per arrival.
-        self.co_arrival = CoArrival()
-        # A first arrival into the empty house waiting for the 5-min window:
-        # (who, arrival time, {other person away then: its arrival or None})
-        self._co_pending: tuple[str, datetime, dict[str, datetime | None]] | None = None
-        # When each pair was last seen co-located: a first arrival of a pair that was
-        # in the same car is handled by the co-location, it does not teach rho (I4)
-        self._co_together: dict[frozenset[str], datetime] = {}
+        # House co-arrival share (spec §4.8): learnt from the closed absences of all
+        # the persons (``house.CoArrivalLearner``, the rule of the warm-up and the
+        # replay too), counted up to ``until`` (persisted with the counts).
+        self._co = CoArrivalLearner(until=dt_util.utcnow().timestamp())
         self._colocation_failed = False  # logged once
-        # Counted once from the stored absences (a store written before 0.7.0);
-        # the live outcomes meanwhile are kept to be added to it.
+        # Counted once from the stored absences (a store written before 0.7.0); live
+        # counting resumes from where the warm-up stopped.
         self._co_warm_owed = False
-        self._co_live: list[bool] | None = None
         self._inputs = InputDiagnostics(hass, entry.entry_id)
 
     # ------------------------------------------------------------------ helpers
+    @property
+    def co_arrival(self) -> CoArrival:
+        """The co-arrival counts behind the house's rho."""
+        return self._co.co
 
     @property
     def home_zone(self) -> HomeZone | None:
@@ -470,7 +474,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         }
         house = stored.get(HOUSE_KEY)
         if isinstance(house, dict) and "co" in house:
-            self.co_arrival = CoArrival.from_dict(house.get("co"))
+            until = house.get("u")
+            self._co = CoArrivalLearner(
+                co=CoArrival.from_dict(house.get("co")),
+                until=float(until)
+                if isinstance(until, int | float)
+                and not isinstance(until, bool)
+                and math.isfinite(until)
+                else dt_util.utcnow().timestamp(),
+            )
         else:
             self._co_warm_owed = True
         quarantine = stored.get(QUARANTINE_KEY)
@@ -562,31 +574,38 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
     async def _async_warm_co_arrival(self) -> None:
         """Count the co-arrivals of the stored absences (snapshot rule, Phase 3).
 
-        The episode columns of the snapshots are taken under the lock (they are never
-        mutated: a changed store builds new ones), counted in the executor without
-        any lock up to the snapshot time, and applied under the lock with the live
-        outcomes seen meanwhile added on top.
+        The snapshots (never mutated: a changed model builds new ones) are taken under
+        the lock with the horizon they settle (``_warm_horizon``), counted in the
+        executor without any lock, and applied under the lock; the live counting
+        resumes from that horizon, so nothing is counted twice or lost.
         """
         if self._unloading:
             return
         async with self._lock:
-            columns = {pid: (rt.snapshot or {}).get("episodes") for pid, rt in self.persons.items()}
-            until = dt_util.utcnow()
-            self._co_live = []
-        co = CoArrival()
-        stored = [cols for cols in columns.values() if isinstance(cols, dict) and cols.get("l")]
+            snapshots = {pid: rt.snapshot or {} for pid, rt in self.persons.items()}
+            taken = {pid: rt.snapshot_at for pid, rt in self.persons.items()}
+            until = _warm_horizon(snapshots, taken, dt_util.utcnow().timestamp())
+        learner = CoArrivalLearner(until=until)
+        stored = [
+            snap
+            for snap in snapshots.values()
+            if isinstance(snap.get("episodes"), dict) and snap["episodes"].get("l")
+        ]
         if len(stored) > 1:  # else no house history to count
             try:
-                co = await self.hass.async_add_executor_job(_warm_co_arrival, columns, until)
+                learner = await self.hass.async_add_executor_job(
+                    _warm_co_arrival,
+                    {p: snap.get("episodes") for p, snap in snapshots.items()},
+                    until,
+                )
             except Exception as err:  # noqa: BLE001  # the house must not fail the setup
                 _LOGGER.warning("Counting the stored co-arrivals failed (%r): learnt live", err)
+                learner = CoArrivalLearner(until=until)
         async with self._lock:
-            live, self._co_live = self._co_live or [], None
             if self._unloading or not self._co_warm_owed:
                 return
-            for joint in live:
-                co.add(joint)
-            self.co_arrival, self._co_warm_owed = co, False
+            learner.together = self._co.together  # GPS sightings meanwhile
+            self._co, self._co_warm_owed = learner, False
             self._mark_changed()
         self._schedule_save()  # the next update serves the new share
 
@@ -784,8 +803,6 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # last_changed is exact for state changes (and across restarts); coordinate
         # based detection (non-default zones) only moves last_updated.
         ts = state.last_changed if previous is None or at_setup else state.last_updated
-        if is_home and previous is False and not at_setup:
-            self._co_arrived(runtime.entity_id, ts)
         runtime.is_home = is_home
         runtime.left_at = None if is_home else ts
         self._mark_changed()
@@ -804,61 +821,19 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 self._colocation_failed = True
                 _LOGGER.debug("The co-location test failed (%s): none assumed", type(err).__name__)
             return set()
-        horizon = now - timedelta(minutes=COLOCATION_MAX_AGE_MINUTES)
-        self._co_together = {p: t for p, t in self._co_together.items() if t >= horizon}
-        for pair in pairs:
-            self._co_together[pair] = now
+        self._co.seen_together(pairs, now.timestamp())
         return pairs
 
     @callback
-    def _co_arrived(self, person_id: str, ts: datetime) -> None:
-        """A person came home (before ``is_home`` is updated): O(persons).
-
-        A first arrival into the empty house waits ``CO_ARRIVAL_WINDOW_MINUTES`` for
-        the others who were away; one of them arriving within it makes it joint. The
-        first person coming home again within it (a presence flap) changes nothing. A
-        first arrival of a person co-located with another in the last
-        ``COLOCATION_MAX_AGE_MINUTES``, or who left together with another
-        (``same_departure``), is not an observation.
-        """
-        window = timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES)
-        pending = self._co_pending
-        if pending is not None:
-            who, first, others = pending
-            if ts - first <= window:
-                if person_id == who:
-                    return  # a flap of the first arrival: still the same one
-                if person_id in others:
-                    others[person_id] = ts
-                    self._co_resolve()
-                    return
-            self._co_resolve()
-        others_away = [pid for pid in self.persons if pid != person_id]
-        if not others_away or any(self.persons[pid].is_home is not False for pid in others_away):
+    def _co_advance(self, inputs: dict[str, tuple[list[Row], float | None]], now: datetime) -> None:
+        """Count the first arrivals the closed absences now settle (O(episodes))."""
+        if self._co_warm_owed or set(inputs) != set(self.persons):
+            return  # owed to the warm-up, or a person's absences are unknown this time
+        until = settled_until(now.timestamp(), (unclosed for _rows, unclosed in inputs.values()))
+        if self._co.until is not None and until <= self._co.until:
             return
-        recent = ts - timedelta(minutes=COLOCATION_MAX_AGE_MINUTES)
-        if any(person_id in pair and seen >= recent for pair, seen in self._co_together.items()):
-            return  # arrived in the same car: the co-location's business, not rho's
-        left = self.persons[person_id].left_at
-        if any(same_departure(left, self.persons[pid].left_at) for pid in others_away):
-            return  # left together: the same car, GPS or not
-        self._co_pending = (person_id, ts, dict.fromkeys(others_away))
-
-    @callback
-    def _co_resolve(self, now: datetime | None = None) -> None:
-        """Count the pending first arrival (all of it, or once its window is over)."""
-        if (pending := self._co_pending) is None:
-            return
-        _who, first, others = pending
-        window = timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES)
-        if now is not None and now - first <= window and None in others.values():
-            return  # still waiting
-        self._co_pending = None
-        before = self.co_arrival.joint
-        self.co_arrival.observe(first, others.values())
-        if self._co_live is not None:
-            self._co_live.append(self.co_arrival.joint > before)
-        self._mark_changed()
+        if self._co.advance({pid: rows for pid, (rows, _u) in inputs.items()}, until):
+            self._mark_changed()  # the horizon is saved with the counts
 
     async def _async_observe(
         self, runtime: PersonRuntime, transition: PresenceTransition, holiday: bool
@@ -922,7 +897,9 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         buffered = model.buffer_version != runtime.snapshot_buffer
         if durable or buffered:
             _take_snapshot(runtime)
-        return _Computed(prediction, maturity, durable, buffered, arrival)
+        since = None if self._co_warm_owed else self._co.until
+        rows, unclosed = _co_rows(model, since) if since is not None else (None, None)
+        return _Computed(prediction, maturity, durable, buffered, arrival, rows, unclosed)
 
     @staticmethod
     def _snapshot(runtime: PersonRuntime) -> bool:
@@ -973,6 +950,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         holiday = self._is_holiday()
         results: dict[str, PersonResult] = {}
         failures: dict[str, Exception] = {}
+        co_inputs: dict[str, tuple[list[Row], float | None]] = {}
         async with self._lock:
             for person_id, runtime in self.persons.items():
                 runtime.prune_fixes(now)
@@ -1040,7 +1018,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 elif runtime.below_since is None:
                     runtime.below_since = now
                 results[person_id] = result
-        self._co_resolve(now)
+                if computed.co_rows is not None:
+                    co_inputs[person_id] = (computed.co_rows, computed.unclosed)
         if failures and not results:
             person_id, err = next(iter(failures.items()))
             raise UpdateFailed(
@@ -1057,6 +1036,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             },
             now,
         )
+        self._co_advance(co_inputs, now)
         house = self._aggregate(
             results,
             list(failures),
@@ -1211,7 +1191,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             )
         data: StoredData = {"schema": STORAGE_SCHEMA, "persons": persons}
         if not self._co_warm_owed:  # 0.6.0 and older ignore it and drop it on save
-            data[HOUSE_KEY] = {"co": self.co_arrival.to_dict()}
+            data[HOUSE_KEY] = {"co": self.co_arrival.to_dict(), "u": self._co.until}
         if self._quarantine:
             data[QUARANTINE_KEY] = self._quarantine
         return data
@@ -1332,17 +1312,54 @@ def _load_model(pdata: dict[str, Any], config: ModelConfig) -> PersonModel:
     return PersonModel.from_dict(pdata, config)
 
 
-def _warm_co_arrival(columns: dict[str, Any], until: datetime) -> CoArrival:
-    """Co-arrival counts of the stored absences (executor, no lock: the columns of a
-    snapshot are never mutated)."""
-    return co_arrival_from_episodes(
-        {pid: episodes_of_columns(cols) for pid, cols in columns.items()}, until
-    )
+def _warm_co_arrival(columns: dict[str, Any], until: float) -> CoArrivalLearner:
+    """Co-arrival counts of the stored absences up to ``until`` (executor, no lock:
+    the columns of a snapshot are never mutated)."""
+    learner = CoArrivalLearner()
+    learner.advance({pid: episodes_of_columns(cols) for pid, cols in columns.items()}, until)
+    return learner
+
+
+def _warm_horizon(
+    snapshots: dict[str, dict[str, Any]], taken: dict[str, float | None], now: float
+) -> float:
+    """The first arrivals the snapshots settle (``house.settled_until``): each person's
+    absence not closed yet, else the time of the snapshot (or, unknown, the newest
+    stored return); the live counting takes over from there."""
+    known: list[float | None] = []
+    for pid, snap in snapshots.items():
+        absence = snap.get("absence") if isinstance(snap.get("absence"), dict) else {}
+        arrival = absence.get("arrival")
+        if absence.get("is_home") is False and isinstance(absence.get("since"), int | float):
+            known.append(float(absence["since"]))
+        elif (
+            isinstance(arrival, list) and len(arrival) == 3 and isinstance(arrival[1], int | float)
+        ):
+            known.append(float(arrival[1]))
+        elif taken.get(pid) is not None:
+            known.append(taken[pid])
+        else:
+            backs = [b for _l, b, _k in episodes_of_columns(snap.get("episodes"))]
+            known.append(max(backs) if backs else None)
+    return settled_until(now, known)
+
+
+def _co_rows(model: PersonModel, since: float) -> tuple[list[Row], float | None]:
+    """The closed absences ending after ``since`` and the start of the absence not
+    closed yet (executor, under the person lock)."""
+    rows = [
+        (e.left_at.timestamp(), e.returned_at.timestamp(), e.kind)
+        for e in model.store.all()
+        if e.returned_at.timestamp() > since
+    ]
+    unclosed = model.unclosed_since
+    return rows, unclosed.timestamp() if unclosed is not None else None
 
 
 def _take_snapshot(runtime: PersonRuntime) -> None:
     """Snapshot the model's JSON blocks (executor, under runtime.lock)."""
     model = runtime.model
     runtime.snapshot = model.to_dict()
+    runtime.snapshot_at = dt_util.utcnow().timestamp()
     runtime.snapshot_version = model.version
     runtime.snapshot_buffer = model.buffer_version

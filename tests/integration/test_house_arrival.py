@@ -241,6 +241,8 @@ async def test_co_arrival_share_is_learnt_live_and_stored(
     freezer.tick(timedelta(minutes=3))
     hass.states.async_set(BOB, "home", person_attrs("Bob"))  # 3 min later: together
     await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=10))  # Phase 4: counted once both absences closed
+    await coordinator.async_refresh()
     assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (
         start[0] + 1,
         start[1] + 1,
@@ -257,12 +259,14 @@ async def test_co_arrival_share_is_learnt_live_and_stored(
     freezer.tick(timedelta(minutes=14))
     hass.states.async_set(ALICE, "home", person_attrs("Alice"))
     await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=10))
+    await coordinator.async_refresh()
     co = coordinator.co_arrival
     assert (co.joint, co.total) == (start[0] + 1, start[1] + 2)
     assert coordinator.data.house.rho == pytest.approx(co.rho())
     await hass.config_entries.async_unload(entry.entry_id)
     stored = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]
-    assert stored["house"] == {"co": {"j": co.joint, "n": co.total}}
+    assert stored["house"] == {"co": {"j": co.joint, "n": co.total}, "u": coordinator._co.until}
 
 
 def _drive_attrs(name: str, north_m: float, east_m: float = 0.0) -> dict:
@@ -389,14 +393,17 @@ async def test_a_live_co_arrival_during_the_warm_up_is_kept(
     import threading
 
     from custom_components.home_return_predictor import coordinator as module
-    from custom_components.home_return_predictor.hrp_core.house import CoArrival
+    from custom_components.home_return_predictor.hrp_core.house import (
+        CoArrival,
+        CoArrivalLearner,
+    )
 
     started, release = threading.Event(), threading.Event()
 
     def _slow_count(columns, until):  # noqa: ANN001, ANN202
         started.set()
         release.wait(5)
-        return CoArrival(joint=3, total=10)
+        return CoArrivalLearner(co=CoArrival(joint=3, total=10), until=until)
 
     entry = await _setup(hass, {})  # the history goes in after the warm-up started
     coordinator = entry.runtime_data
@@ -417,6 +424,8 @@ async def test_a_live_co_arrival_during_the_warm_up_is_kept(
         await hass.async_block_till_done()
         release.set()
         await task
+    freezer.tick(timedelta(minutes=10))  # counted live from where the warm-up stopped
+    await coordinator.async_refresh()
     co = coordinator.co_arrival
     assert (co.joint, co.total) == (4, 11)
     assert not coordinator._co_warm_owed
@@ -458,12 +467,12 @@ async def test_a_presence_flap_of_the_first_arrival_is_one_observation(
         freezer.tick(timedelta(minutes=1))
     hass.states.async_set(BOB, "home", person_attrs("Bob"))
     await hass.async_block_till_done()
-    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (1, 1)
     freezer.tick(timedelta(minutes=30))  # both stays confirmed: the absences close
     await coordinator.async_refresh()
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (1, 1)
     await coordinator._async_snapshot_dirty()
     columns = {pid: rt.snapshot["episodes"] for pid, rt in coordinator.persons.items()}
-    warm = _warm_co_arrival(columns, dt_util.utcnow())
+    warm = _warm_co_arrival(columns, dt_util.utcnow().timestamp()).co
     assert (warm.joint, warm.total) == (1, 1)
 
 
@@ -546,3 +555,53 @@ async def test_arrivals_of_a_pair_that_left_together_do_not_teach_rho(
     freezer.tick(timedelta(minutes=10))
     await coordinator.async_refresh()
     assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (0, 0)
+
+
+# ------------------------------------------------------------------ Phase 4 fix wave
+async def test_a_flap_of_the_person_at_home_teaches_no_co_arrival(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """I1: only confirmed absences count. Alice, at home, flaps out for a minute at the
+    zone edge while Bob is away: the house was never really empty."""
+    entry = await _plain_setup(hass, [ALICE, BOB])
+    coordinator = entry.runtime_data
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=1))
+    hass.states.async_set(ALICE, "not_home", person_attrs("Alice", HOME_LAT + 0.002, HOME_LON))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=1))
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    for _ in range(3):
+        freezer.tick(timedelta(minutes=10))
+        await coordinator.async_refresh()
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (0, 0)
+
+
+async def test_a_drive_by_blip_and_the_return_are_one_co_arrival_observation(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """I1: Alice drives by the house (home for a minute), leaves, comes back an hour
+    later, Bob an hour after her: one first arrival, not joint."""
+    entry = await _plain_setup(hass, [ALICE, BOB])
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    freezer.tick(timedelta(minutes=30))
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=2))
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))  # the drive-by
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=1))
+    await _leave(hass, ALICE, "Alice")
+    for _ in range(6):
+        freezer.tick(timedelta(minutes=10))
+        await coordinator.async_refresh()
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(hours=1))
+    hass.states.async_set(BOB, "home", person_attrs("Bob"))  # counted once Bob's closes
+    await hass.async_block_till_done()
+    for _ in range(3):
+        freezer.tick(timedelta(minutes=10))
+        await coordinator.async_refresh()
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (0, 1)

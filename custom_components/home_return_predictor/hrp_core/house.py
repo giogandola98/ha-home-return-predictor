@@ -22,7 +22,7 @@ from __future__ import annotations
 import bisect
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -103,47 +103,120 @@ def same_departure(left: datetime | None, other: datetime | None) -> bool:
     return abs((left - other).total_seconds()) <= CO_ARRIVAL_WINDOW_MINUTES * 60.0
 
 
-def co_arrival_from_episodes(
-    episodes: Mapping[str, Iterable[tuple[float, float, str]]], until: datetime
-) -> CoArrival:
-    """The co-arrival counts the stored absences imply (warm-up after an upgrade).
+Row = tuple[float, float, str]  # (left epoch, returned epoch, kind) of a closed absence
 
-    ``episodes``: per person ``(left epoch, returned epoch, kind)``. A first arrival is
-    a return while every person was away; only first arrivals before ``until`` count,
-    and not those of a pair that left together (``same_departure``). The stored
-    absences keep no positions: the GPS co-location of the live rule is not applied
-    (a prior that the live counting refines).
-    O(E log E) over all the persons' episodes: run on a snapshot, outside the locks.
+
+@dataclass
+class CoArrivalLearner:
+    """The one co-arrival rule, for the live integration, the warm-up and the replay.
+
+    Only closed absences teach it (the episode store: a home blip shorter than
+    ``MIN_HOME_STAY_MINUTES`` continues the absence, an absence shorter than
+    ``min_absence_minutes`` is no absence), so zone-edge flaps and drive-bys do not
+    count. A first arrival is a return while every person was away; it is joint when
+    another person's absence ended within ``CO_ARRIVAL_WINDOW_MINUTES`` of it. It is no
+    observation when the pair left together (``same_departure``) or was seen
+    co-located (``seen_together``) in the ``COLOCATION_MAX_AGE_MINUTES`` before it.
+
+    ``until`` (epoch): the first arrivals up to it are counted. ``advance`` counts the
+    next ones up to a horizon the caller knows to be settled: every absence that
+    matters to them closed (see ``settled_until``).
     """
-    events: list[tuple[float, int, str, float]] = []
-    for pid, rows in episodes.items():
-        for left, back, kind in rows:
-            if kind in AWAY_KINDS and back > left:
-                events.append((left, 1, pid, back))
-                events.append((back, 0, pid, back))
-    co = CoArrival()
-    persons = set(episodes)
-    if len(persons) < 2:
-        return co
-    events.sort()
-    away: dict[str, int] = {}
-    back_of: dict[str, float] = {}
-    left_of: dict[str, float] = {}
-    limit = until.timestamp()
-    window = CO_ARRIVAL_WINDOW_MINUTES * 60.0
-    for ts, leaving, pid, back in events:
-        if leaving:
-            away[pid] = away.get(pid, 0) + 1
-            back_of[pid], left_of[pid] = back, ts
-            continue
-        if len(away) == len(persons) and ts < limit:
-            others = [q for q in persons if q != pid]
-            if not any(abs(left_of[q] - left_of[pid]) <= window for q in others):
-                co.add(any(abs(back_of[q] - ts) <= window for q in others))
-        away[pid] -= 1
-        if not away[pid]:
-            del away[pid]
-    return co
+
+    co: CoArrival = field(default_factory=CoArrival)
+    until: float | None = None
+    together: dict[frozenset[str], list[float]] = field(default_factory=dict)
+
+    def seen_together(self, pairs: Iterable[frozenset[str]], at: float) -> None:
+        """Pairs found co-located at ``at`` (epoch); kept until counted past."""
+        for pair in pairs:
+            self.together.setdefault(pair, []).append(at)
+
+    def _colocated(self, pid: str, ts: float) -> bool:
+        lookback = COLOCATION_MAX_AGE_MINUTES * 60.0
+        return any(
+            pid in pair and any(ts - lookback <= t <= ts for t in seen)
+            for pair, seen in self.together.items()
+        )
+
+    def advance(self, episodes: Mapping[str, Iterable[Row]], until: float) -> int:
+        """Count the first arrivals ``self.until < ts <= until``; returns how many.
+
+        ``episodes``: per person every closed absence that ends after ``self.until``
+        (older ones may be given too). O(E log E) over them.
+        """
+        since = self.until
+        if since is not None and until <= since:
+            return 0
+        persons = set(episodes)
+        counted = 0
+        if len(persons) > 1:
+            counted = self._sweep(episodes, persons, since, until)
+        self.until = until
+        horizon = until - COLOCATION_MAX_AGE_MINUTES * 60.0
+        self.together = {
+            pair: kept
+            for pair, seen in self.together.items()
+            if (kept := [t for t in seen if t >= horizon])
+        }
+        return counted
+
+    def _sweep(
+        self,
+        episodes: Mapping[str, Iterable[Row]],
+        persons: set[str],
+        since: float | None,
+        until: float,
+    ) -> int:
+        events: list[tuple[float, int, str, float]] = []
+        for pid, rows in episodes.items():
+            for left, back, kind in rows:
+                if kind in AWAY_KINDS and back > left and (since is None or back > since):
+                    events.append((left, 1, pid, back))
+                    events.append((back, 0, pid, back))
+        events.sort()
+        away: dict[str, int] = {}
+        back_of: dict[str, float] = {}
+        left_of: dict[str, float] = {}
+        window = CO_ARRIVAL_WINDOW_MINUTES * 60.0
+        counted = 0
+        for ts, leaving, pid, back in events:
+            if leaving:
+                away[pid] = away.get(pid, 0) + 1
+                back_of[pid], left_of[pid] = back, ts
+                continue
+            if (
+                len(away) == len(persons)
+                and (since is None or ts > since)
+                and ts <= until  # the arrival itself against the horizon
+            ):
+                others = [q for q in persons if q != pid]
+                if not any(abs(left_of[q] - left_of[pid]) <= window for q in others) and (
+                    not self._colocated(pid, ts)
+                ):
+                    self.co.add(any(abs(back_of[q] - ts) <= window for q in others))
+                    counted += 1
+            away[pid] -= 1
+            if not away[pid]:
+                del away[pid]
+        return counted
+
+
+def settled_until(now: float, unclosed: Iterable[float | None]) -> float:
+    """The latest first arrival ``CoArrivalLearner.advance`` may count now: every
+    person's absences before it, and the others' returns up to the window after it,
+    are closed. ``unclosed``: each person's start of the absence not closed yet (away,
+    or home within ``MIN_HOME_STAY_MINUTES`` of the return), None if none."""
+    horizon = min([now, *(t for t in unclosed if t is not None)])
+    return horizon - CO_ARRIVAL_WINDOW_MINUTES * 60.0
+
+
+def co_arrival_from_episodes(episodes: Mapping[str, Iterable[Row]], until: datetime) -> CoArrival:
+    """The co-arrival counts of the stored absences with first arrivals up to
+    ``until`` (the rule of ``CoArrivalLearner``, without GPS: the store keeps none)."""
+    learner = CoArrivalLearner()
+    learner.advance(episodes, until.timestamp())
+    return learner.co
 
 
 def episodes_of_columns(cols: Any) -> list[tuple[float, float, str]]:

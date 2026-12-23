@@ -839,10 +839,10 @@ def replay_house(
     """
     from .house import (
         CO_ARRIVAL_WINDOW_MINUTES,
-        CoArrival,
+        CoArrivalLearner,
         colocated_pairs,
         house_distribution,
-        same_departure,
+        settled_until,
     )
     from .model import PersonModel
     from .synthetic import DEFAULT_START
@@ -862,7 +862,23 @@ def replay_house(
         for ts, leaving in ((ab.left_at, 1), (ab.returned_at, 0))
     )
     out = HouseReplay()
-    co = CoArrival()
+    learner = CoArrivalLearner()  # the integration's rule, on the models' closed absences
+
+    def learn(now: datetime) -> None:
+        since = learner.until
+        rows = {
+            str(j): [
+                (e.left_at.timestamp(), e.returned_at.timestamp(), e.kind)
+                for e in m.store.all()
+                if since is None or e.returned_at.timestamp() > since
+            ]
+            for j, m in enumerate(models)
+        }
+        unclosed = (m.unclosed_since for m in models)
+        learner.advance(
+            rows, settled_until(now.timestamp(), (u.timestamp() if u else None for u in unclosed))
+        )
+
     step = timedelta(minutes=step_minutes)
     lookback = timedelta(minutes=fix_lookback_minutes)
     window = timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES)
@@ -898,10 +914,11 @@ def replay_house(
                     out.landmarks_persons += 1
                     out.hits_persons += a.returned_at <= t + timedelta(minutes=own)
             pairs = pairs_at(t)
+            learner.seen_together(pairs, t.timestamp())
             out.colocated_steps += bool(pairs)
             first = min(a.returned_at for a in away.values())
             outcome = float(first <= t + timedelta(minutes=horizon))
-            learnt = house_distribution(dists, co.rho(), pairs)
+            learnt = house_distribution(dists, learner.co.rho(), pairs)
             out.brier_n += 1
             out.brier_sum += (learnt.cdf(horizon) - outcome) ** 2
             zero, one = (house_distribution(dists, r, pairs).cdf(horizon) for r in (0.0, 1.0))
@@ -923,16 +940,13 @@ def replay_house(
             away[i] = ab
             if len(away) == n:
                 empty_since, k = ts, 0
+            learn(ts)
             continue
         if len(away) == n and n > 1:  # the first arrival into the empty house
             others = {j: a for j, a in away.items() if j != i}
-            probes = range(0, A12_COLOCATION_LOOKBACK_MIN + 1, A12_COLOCATION_PROBE_MIN)
-            seen = any(
-                str(i) in pair for m in probes for pair in pairs_at(ts - timedelta(minutes=m))
-            )
-            seen = seen or any(same_departure(a.left_at, ab.left_at) for a in others.values())
-            if not seen:  # the learner (the integration's rules)
-                co.observe(ts, [a.returned_at for a in others.values()])
+            for m in range(0, A12_COLOCATION_LOOKBACK_MIN + 1, A12_COLOCATION_PROBE_MIN):
+                at = ts - timedelta(minutes=m)  # the GPS the integration saw meanwhile
+                learner.seen_together(pairs_at(at), at.timestamp())
             shared = ab.seed is not None and any(a.seed == ab.seed for a in others.values())
             if not shared:  # the truth: the same definition on the timelines
                 out.true_total += 1
@@ -941,7 +955,10 @@ def replay_house(
         models[i].resolve(ts + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)
         away.pop(i, None)
         empty_since = None
-    out.co_joint, out.co_total = co.joint, co.total
+        learn(ts)
+    if events:
+        learn(events[-1][0] + timedelta(days=1))
+    out.co_joint, out.co_total = learner.co.joint, learner.co.total
     return out
 
 

@@ -350,6 +350,14 @@ class PersonModel:
         return self._away_since if self._is_home is False else None
 
     @property
+    def unclosed_since(self) -> datetime | None:
+        """Start of the absence not closed yet (UTC): away, or home but within
+        ``MIN_HOME_STAY_MINUTES`` of the return (a quick departure would continue it)."""
+        if self._is_home is False:
+            return self._away_since
+        return self._arrival[1] if self._arrival is not None else None
+
+    @property
     def store(self) -> EpisodeStore:
         """The permanent episode store (read only for callers)."""
         return self._store
