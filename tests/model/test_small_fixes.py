@@ -108,3 +108,19 @@ def test_holiday_is_judged_on_the_departure_day() -> None:
     plain.observe_transition(PresenceTransition(left, False), is_holiday=False)
     inp = ModelInput(now=now, is_home=False, left_at=left, is_holiday=True)
     assert prior(False) > plain.predict(inp).prior_probability
+
+
+def test_an_unchanged_history_does_not_bump_the_store_version() -> None:
+    """Phase 4 M2: merging the same recorder history again (a bootstrap after the
+    upgrade) changes no row, so an owed replay keyed on the store version stays valid."""
+    tl = fixed_schedule_person(21, seed=1)
+    transitions = [
+        PresenceTransition(ts, home)
+        for ab in tl.absences
+        for ts, home in ((ab.left_at, False), (ab.returned_at, True))
+    ]
+    model = PersonModel(ModelConfig(timezone=tl.tz))
+    assert model.load_history(transitions, rescore=False) > 0
+    job = model.rescore_job(full=True)
+    assert model.load_history(transitions, rescore=False) == 0
+    assert job is not None and job.store_version == model.rescore_job(full=True).store_version

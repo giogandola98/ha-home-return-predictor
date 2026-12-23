@@ -479,8 +479,10 @@ class PersonModel:
         kind = "t" if minutes > self.config.trip_absence_hours * 60.0 else "e"
         episode = Episode(left, returned, kind, day_type(left, self.config.timezone, holiday), "l")
         history = self._usable_before(episode.left_at)
-        self._store.merge([episode])
-        self._store_changed()
+        if self._store.merge([episode]):
+            self._store_changed()
+        else:
+            self._changed()
         self._drop_orphan_records()
         if self._scorable(episode):
             # scored with the weights in force during the absence, then learnt from
@@ -755,7 +757,10 @@ class PersonModel:
                     self._gps.pending = []  # observed in another absence than the new one
                     self._away_since = built.away_since
                 self._is_home = built.is_home
-        self._store_changed()
+        if changed or replace:  # the same rows again (an upgrade's bootstrap) change nothing
+            self._store_changed()
+        else:
+            self._changed()
         fix_list = sorted(fixes, key=lambda f: to_utc(f.ts))
         warm = replace or self._gps_warm_pending or not self._gps.has_observations()
         if fix_list and warm:
