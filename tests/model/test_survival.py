@@ -238,8 +238,8 @@ def test_long_tail_follows_the_habitual_arrival_time_of_day() -> None:
     hist = prepare(eps, EvidenceClock(eps, TZ), TZ)
     left = D0 + timedelta(days=41)
     tail = long_tail(hist, _situation(left, 60))  # 09:00
-    assert tail.cdf(4 * 60) < 0.1 * tail.cdf(11 * 60)  # little by 13:00, mass by 20:00
-    assert tail.cdf(11 * 60) > 0.5
+    assert tail.cdf(4 * 60) < 0.12  # little by 13:00
+    assert tail.cdf(11 * 60) > 0.9  # mass by 20:00
 
 
 def test_long_tail_ignores_absences_not_yet_closed_at_now() -> None:
@@ -266,7 +266,10 @@ def test_elapsed_time_is_real_time_across_dst() -> None:
 def test_arrival_distribution_is_a_distribution() -> None:
     a = ArrivalDistribution(tuple(min(x / 600.0, 1.0) for x in GRID))
     assert isinstance(a, Distribution) and a.truncate(60).cdf(60) == 0.0
-    assert a.truncate(60).source == "habit" and a.mix([a], [1, 1]).cdf(300) == pytest.approx(0.5)
+    cut = a.truncate(60)
+    assert type(cut) is Distribution  # kinematic fields do not survive a truncation
+    assert not hasattr(cut, "source") and not hasattr(cut, "kinematic_mass")
+    assert a.mix([a], [1, 1]).cdf(300) == pytest.approx(0.5)
 
 
 def test_arrival_module_still_re_exports_the_legacy_api() -> None:

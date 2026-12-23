@@ -105,8 +105,12 @@ class Distribution:
         return {q: self.quantile(q) for q in qs}
 
     def truncate(self, minutes: float) -> Distribution:
-        """Condition on the arrival being later than ``minutes`` (``cdf(minutes) == 0``)."""
-        return replace(self, values=_monotone(_truncate(list(self.values), minutes)))
+        """Condition on the arrival being later than ``minutes`` (``cdf(minutes) == 0``).
+
+        Always a plain ``Distribution``: the kinematic fields of an ``ArrivalDistribution``
+        describe the evidence applied to *that* CDF and would be stale after a cut.
+        """
+        return Distribution(_monotone(_truncate(list(self.values), minutes)))
 
     def mix(self, others: Sequence[Distribution], weights: Sequence[float]) -> Distribution:
         """Weighted mean of ``self`` and ``others``; ``weights[0]`` belongs to ``self``.
