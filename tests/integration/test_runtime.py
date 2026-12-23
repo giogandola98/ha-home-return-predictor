@@ -295,6 +295,9 @@ async def test_return_event_not_refired_after_restart(
 async def test_save_only_when_changed(hass: HomeAssistant, loaded_entry: MockConfigEntry) -> None:
     """Unchanged updates schedule no save; a change schedules one with the long delay."""
     coordinator = loaded_entry.runtime_data
+    # the first-start background jobs (bootstrap, co-arrival warm-up) save once when
+    # they finish: wait for them, or a loaded runner lets them land inside the patch
+    await coordinator.async_wait_rescore()
     assert SAVE_DELAY_SECONDS == 600
     with patch.object(coordinator.storage._store, "async_delay_save") as delay_save:
         await coordinator.async_refresh()
