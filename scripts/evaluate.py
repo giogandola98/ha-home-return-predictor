@@ -211,7 +211,7 @@ def _house_job(seed: int) -> HouseReplay:
     return replay_house(timelines, ModelConfig(timezone=timelines[0].tz))
 
 
-def run_house(args: argparse.Namespace) -> HouseReplay:
+def run_house(args: argparse.Namespace) -> list[tuple[int, HouseReplay]]:
     """A12: both partners of the couple scenario replayed as one house, per seed."""
     if args.jobs > 1 and len(args.seeds) > 1:
         with ProcessPoolExecutor(min(args.jobs, len(args.seeds))) as pool:
@@ -219,17 +219,27 @@ def run_house(args: argparse.Namespace) -> HouseReplay:
     else:
         done = [_house_job(seed) for seed in args.seeds]
     total = HouseReplay()
-    print("\n== house (couple, both partners): q25 coverage of the first arrival")
-    print(f"{'seed':<6} {'house':>7} {'indep':>7} {'persons':>7} {'rho':>6} {'landmarks':>9}")
+    print("\n== house (couple, both partners): co-arrival share and Brier of F(H)")
+    print(
+        f"{'seed':<6} {'rho':>6} {'true':>6} {'n':>5} {'Brier':>7} {'rho=0':>7} {'rho=1':>7}"
+        f" | q25 cov: {'house':>6} {'indep':>6} {'persons':>7}"
+    )
     for seed, r in zip(args.seeds, done, strict=True):
         total = total + r
         print(
-            f"{seed:<6} {_fmt(r.coverage, 3):>7} {_fmt(r.coverage_independent, 3):>7} "
-            f"{_fmt(r.coverage_persons, 3):>7} {_fmt(r.rho, 3):>6} {r.landmarks:>9}"
+            f"{seed:<6} {_fmt(r.rho, 3):>6} {_fmt(r.true_rho, 3):>6} {r.co_total:>5} "
+            f"{_fmt(r.brier, 4):>7} {_fmt(r.brier_zero, 4):>7} {_fmt(r.brier_one, 4):>7}"
+            f" | {_fmt(r.coverage, 3):>16} {_fmt(r.coverage_independent, 3):>6} "
+            f"{_fmt(r.coverage_persons, 3):>7}"
         )
+    print(
+        f"pooled Brier F(H): learnt {_fmt(total.brier, 4)}, rho 0 {_fmt(total.brier_zero, 4)}, "
+        f"rho 1 {_fmt(total.brier_one, 4)} ({total.brier_n} steps)"
+    )
     cov, ok = a12_literal(total)
-    print(f"A12 literal (0.25 +- 0.08): {_fmt(cov, 3)} {'ok' if ok else 'outside (informational)'}")
-    return total
+    verdict = "ok" if ok else "outside"
+    print(f"A12 q25 coverage (0.25 +- 0.08): {_fmt(cov, 3)} {verdict} (informative)")
+    return list(zip(args.seeds, done, strict=True))
 
 
 def run_storage(args: argparse.Namespace) -> list[EpisodeResult]:

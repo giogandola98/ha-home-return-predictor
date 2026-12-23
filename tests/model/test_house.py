@@ -10,7 +10,13 @@ import pytest
 
 from hrp_core import ModelConfig, ModelInput, PersonModel, PositionFix
 from hrp_core.base import PresenceTransition
-from hrp_core.evaluation import A12_TARGET, A12_TOLERANCE, replay_house
+from hrp_core.evaluation import (
+    A12_BRIER_MARGIN,
+    A12_RHO_TOLERANCE,
+    HouseReplay,
+    house_checks,
+    replay_house,
+)
 from hrp_core.house import (
     CO_ARRIVAL_WINDOW_MINUTES,
     COLOCATED_DISTANCE_M,
@@ -238,31 +244,56 @@ def couple_replay():
     """The couple scenario (seed 1) replayed as a house: ~80 s CPU, shared."""
     result = replay_house(couple_scenario_pair(1), ModelConfig(timezone=DEFAULT_TZ))
     print(
-        f"A12 coverage {result.coverage:.3f} (independent {result.coverage_independent:.3f}, "
-        f"persons {result.coverage_persons:.3f}), rho {result.rho:.3f}, "
-        f"{result.landmarks} landmarks, {result.colocated_steps} co-located steps"
+        f"A12 rho learnt {result.rho:.3f} true {result.true_rho:.3f} "
+        f"({result.co_total} / {result.true_total} first arrivals); Brier learnt "
+        f"{result.brier:.4f}, rho 0 {result.brier_zero:.4f}, rho 1 {result.brier_one:.4f}; "
+        f"q25 coverage {result.coverage:.3f} (informative)"
     )
     return result
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="needs a ruling: on the synthetic schedules each person's own q25 coverage is "
-    "only ~0.13-0.15 (the habit kernels are wider than the synthetic spread, as for A5), "
-    "so no aggregation of those distributions reaches 0.25 +- 0.08",
-)
-def test_a12_house_q25_coverage_on_the_couple_scenario(couple_replay) -> None:
-    """Spec §5.4 A12 literally: the house q25 holds 25 % +- 8 % on the couple scenario."""
-    assert abs(couple_replay.coverage - A12_TARGET) <= A12_TOLERANCE
-
-
-def test_a12_the_aggregation_keeps_the_calibration_of_its_inputs(couple_replay) -> None:
-    """What the house aggregation itself owns: closer to 0.25 than the independence
-    baseline (reported next to it), and within the tolerance of the persons' own q25
-    coverage on the same steps."""
+def test_a12a_the_learnt_rho_tracks_the_true_co_arrival_rate(couple_replay) -> None:
+    """Fix round 1 ruling (a): within 0.10 of the rate of the timelines, same definition
+    (first arrivals into the empty house, the other within 5 min, not in the same car)."""
     r = couple_replay
-    assert r.landmarks > 3000
-    assert abs(r.coverage - A12_TARGET) < abs(r.coverage_independent - A12_TARGET)
-    assert abs(r.coverage - r.coverage_persons) <= A12_TOLERANCE
-    assert r.rho > 1 / 3  # the couple often comes back together
-    assert r.colocated_steps > 0  # shared drives are seen as one car
+    assert r.co_total > 20 and r.true_total > 20
+    assert abs(r.rho - r.true_rho) <= A12_RHO_TOLERANCE
+
+
+def test_a12b_the_learnt_rho_scores_no_worse_than_either_extreme(couple_replay) -> None:
+    """Fix round 1 ruling (b): Brier of F(H) against the house outcome, same steps."""
+    r = couple_replay
+    assert r.brier_n > 3000
+    assert r.brier <= min(r.brier_zero, r.brier_one) + A12_BRIER_MARGIN
+
+
+def test_a12_checks_discriminate() -> None:
+    good = HouseReplay(
+        co_joint=5,
+        co_total=97,
+        true_joint=5,
+        true_total=100,
+        brier_n=10,
+        brier_sum=1.0,
+        brier_zero_sum=1.0,
+        brier_one_sum=2.0,
+    )
+    assert all(c.ok for c in house_checks([(1, good)]))
+    off = HouseReplay(
+        co_joint=40,
+        co_total=97,
+        true_joint=5,
+        true_total=100,
+        brier_n=10,
+        brier_sum=1.5,
+        brier_zero_sum=1.0,
+        brier_one_sum=2.0,
+    )
+    assert [c.ok for c in house_checks([(1, off)])] == [False, False]
+
+
+def test_pooled_rho_comes_from_the_pooled_counts() -> None:
+    a = HouseReplay(co_joint=1, co_total=10, true_joint=1, true_total=10)
+    b = HouseReplay(co_joint=9, co_total=10, true_joint=9, true_total=10)
+    both = a + b
+    assert both.rho == CoArrival(10, 20).rho() and both.true_rho == 0.5
