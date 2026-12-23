@@ -29,10 +29,11 @@ workdays), weekday-aware or not, with a **long** memory or a **short** one (half
 of 30 observed days), and one by duration only. Their weights start equal and are
 learnt: when a routine absence ends, each expert is scored on what it would have said
 every 10 minutes of it, and the weights move towards the ones that were right. On the
-synthetic scenarios this is 6 % better than 0.5.0 on the pooled Brier score and better
-on 16 of the 19 scenarios; two of the others (a retiree at home most of the time, a
-departure time that moves) stay within the per-scenario tolerance (2 %, or 0.002 on
-near-perfect scores), the third is the return-time change below.
+synthetic scenarios this is 7 % better than 0.5.0 on the pooled Brier score and better
+on 17 of the 20 scenarios; the other three (a retiree at home most of the time, and the
+two sudden changes of hours below) stay within the per-scenario tolerance (2 %, or
+0.002 on near-perfect scores). On a private replay of real households it is 10 %
+better, and much better calibrated.
 
 What you may notice:
 
@@ -74,19 +75,22 @@ prediction, a few quantiles of its distribution.
 
 ### Numbers (synthetic scenarios, habits only, prequential replay)
 
-`python scripts/evaluate.py --scenario all --check thresholds` reproduces them; seed 1:
+`python scripts/evaluate.py --scenario all --check thresholds` reproduces them (seeds
+1–3 pooled; it is also the CI gate):
 
-| | 0.5.0 (v0.4 prior) | 0.6.0 |
+| Brier score (lower is better) | 0.5.0 (v0.4 prior) | 0.6.0 |
 |---|---|---|
-| pooled Brier | 0.0468 | 0.0439 (−6 %) |
-| office worker | 0.0380 | 0.0347 |
-| rotating shifts | 0.0562 | 0.0478 |
-| sparse (2 absences a week) | 0.1936 | 0.1909 |
-| return time moves +2.5 h, whole scenario | 0.0553 | 0.0577 (+4 %) |
-| same, weeks 7–12 after the change | 0.0370 | 0.0400 |
+| all 20 scenarios pooled | 0.0501 | 0.0468 (−7 %) |
+| office worker | 0.0364 | 0.0328 |
+| rotating shifts | 0.0524 | 0.0451 |
+| sparse (2 absences a week) | 0.2000 | 0.1878 |
+| no pattern at all ("unpredictable") | 0.2535 | 0.2454 |
+| departure and return move +3 h | 0.0412 | 0.0421 (+2 %) |
+| return time moves +2.5 h, whole scenario | 0.0541 | 0.0559 (+3 %) |
+| same, weeks 7–12 after the change | 0.0361 | 0.0375 |
 
-The one regression: after a sudden change of return time the ensemble takes a few
-weeks to move its weight to the short-memory experts, a little longer than 0.5.0.
+The one weak spot: after a sudden change of hours the ensemble needs a few weeks to
+move its weight to the short-memory experts, a little longer than 0.5.0 needed.
 
 ## Upgrading
 

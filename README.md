@@ -682,7 +682,7 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
 - The first returns after a radical change of habits (new job, new hours) are poorly
   predicted: the short-memory experts take over within a few weeks, and the ensemble
   lags them a little (in the synthetic "return time moves 2.5 h" scenario, weeks 7–12
-  after the change are within 10 % of 0.4).
+  after the change are 4 % worse than 0.5.0).
 - The house probability means "someone returns"; with several people away the ETA is
   that of the first predicted return.
 - Zone schedules are read with the approximation described above (a block starting
