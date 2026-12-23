@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from hrp_core.ensemble import ALPHA, ETA, Ensemble
+from hrp_core.ensemble import ALPHA, ETA, MAX_LOSS, Ensemble
 from hrp_core.experts import EXPERTS
 from hrp_core.survival import GRID, Distribution
 
@@ -36,8 +36,8 @@ def test_weights_sum_to_one_and_keep_the_floor() -> None:
 def test_update_follows_the_rule() -> None:
     e = _equal()
     losses = [0.1 * i for i in range(K)]
-    e.update(losses, 9)
-    raw = [math.exp(-ETA * x * 3 / 3) / K for x in losses]
+    e.update(losses, 16)
+    raw = [math.exp(-ETA * x * 4 / 3) / K for x in losses]
     tot = sum(raw)
     want = [(1 - ALPHA) * r / tot + ALPHA / K for r in raw]
     assert e.weights == pytest.approx(want)
@@ -89,3 +89,37 @@ def test_bad_weights_are_rejected() -> None:
         _equal().update([0.0] * (K - 1), 3)
     with pytest.raises(ValueError):
         _equal().update([0.0] * K, 0)
+
+
+def test_non_finite_and_negative_losses_are_sanitised() -> None:
+    e = _equal()
+    e.update([math.nan, math.inf, -math.inf, -1.0, 0.0, 0.1, 0.2, 0.3, 0.4], 9)
+    assert all(math.isfinite(w) for w in e.weights)
+    assert sum(e.weights) == pytest.approx(1.0)
+    assert min(e.weights) >= ALPHA / K - 1e-12
+    assert e.weights[3] > e.weights[0]  # negative -> 0 beats NaN -> MAX_LOSS
+    assert e.weights[0] == pytest.approx(e.weights[1]) == pytest.approx(e.weights[2])
+
+
+def test_clean_update_after_a_bad_one_is_normal() -> None:
+    bad, ref = _equal(), _equal()
+    bad.update([math.nan] * K, 9)
+    assert bad.weights == pytest.approx([1.0 / K] * K)
+    bad.update(_losses(2, 0.0, 0.7), 9)
+    ref.update(_losses(2, 0.0, 0.7), 9)
+    assert bad.weights == pytest.approx(ref.weights)
+
+
+def test_update_is_shift_invariant() -> None:
+    losses = [0.1 * i for i in range(K)]
+    a, b = _equal(), _equal()
+    a.update(losses, 9)
+    b.update([x + 10.0 for x in losses], 9)
+    assert MAX_LOSS == 20.0
+    assert b.weights == pytest.approx(a.weights)
+
+
+def test_large_losses_do_not_restart_to_equal_shares() -> None:
+    e = _equal()
+    e.update([20.0] * 8 + [19.0], 10**6)  # exp(-20*333) underflows without the shift
+    assert e.weights[8] > 0.9

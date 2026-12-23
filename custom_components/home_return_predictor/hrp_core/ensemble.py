@@ -17,6 +17,14 @@ from .survival import Distribution
 
 ETA = 1.0
 ALPHA = 0.03
+MAX_LOSS = 20.0  # cap on one expert's mean log loss; NaN and infinities count as the cap
+
+
+def _clean(loss: float) -> float:
+    """Clamp to [0, MAX_LOSS]; NaN and +-inf count as MAX_LOSS, negatives as 0."""
+    if not math.isfinite(loss):
+        return MAX_LOSS
+    return min(max(loss, 0.0), MAX_LOSS)
 
 
 class Ensemble:
@@ -40,8 +48,10 @@ class Ensemble:
             raise ValueError("one loss per expert")
         if n < 1:
             raise ValueError("an absence needs at least one landmark")
+        clean = [_clean(x) for x in losses]
+        low = min(clean)  # shift: only differences matter, and exp() must not underflow
         scale = ETA * math.sqrt(n) / 3.0
-        raw = [w * math.exp(-scale * x) for w, x in zip(self.weights, losses, strict=True)]
+        raw = [w * math.exp(-scale * (x - low)) for w, x in zip(self.weights, clean, strict=True)]
         total = sum(raw)
         if total <= 0:  # every weight underflowed: restart from equal shares
             raw, total = [1.0] * len(raw), float(len(raw))
