@@ -123,3 +123,37 @@ def test_large_losses_do_not_restart_to_equal_shares() -> None:
     e = _equal()
     e.update([20.0] * 8 + [19.0], 10**6)  # exp(-20*333) underflows without the shift
     assert e.weights[8] > 0.9
+
+
+# --- persistence (Task 13: validated from_dict) ---
+def test_round_trip_through_the_store_block() -> None:
+    ens = Ensemble.equal(K)
+    ens.update([0.1, 0.9, 0.3, 0.2, 0.5, 0.4, 0.6, 0.7, 0.8], 12)
+    again = Ensemble.from_dict(ens.to_dict(), K)
+    assert again.weights == ens.weights
+    assert Ensemble.equal(K).weights == [1.0 / K] * K
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        None,
+        {},
+        {"w": "0.1"},
+        {"w": [1.0 / 8] * 8},  # another number of experts
+        {"w": [1.0 / K] * (K - 1) + [True]},
+        {"w": [1.0 / K] * (K - 1) + ["x"]},
+        {"w": [0.5, 0.5] + [0.0] * (K - 2)},  # below the fixed-share floor
+        {"w": [0.2] * K},  # does not sum to 1
+        {"w": [math.nan] + [1.0 / K] * (K - 1)},
+    ],
+)
+def test_from_dict_rejects_invalid_weights(block: object) -> None:
+    with pytest.raises(ValueError):
+        Ensemble.from_dict(block, K)
+
+
+def test_from_dict_accepts_the_floor_exactly() -> None:
+    floor = ALPHA / K
+    w = [floor] * (K - 1) + [1.0 - floor * (K - 1)]
+    assert Ensemble.from_dict({"w": w}, K).weights == w

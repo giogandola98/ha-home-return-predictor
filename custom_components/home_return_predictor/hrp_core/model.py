@@ -10,9 +10,13 @@ It owns everything learnt about one person:
   absence in progress (one byte each, ``MISSING`` while not sampled);
 - the score records of the last ``window`` scorable absences (``scoring``) and the
   maturity computed from them (``maturity``);
-- the prediction engine: the v0.4 habit prior plus the GPS evidence fusion with the
-  0.4.1 LR calibrator (``bayes_model.KernelBayesReturnModel``). Its episode lists are
-  a view of the store (v0.4 retention: 10 half-lives on the habit clock).
+- the habit ensemble (``habit.Habit`` over the store, ``ensemble.Ensemble`` weights
+  updated when a routine absence closes) and the GPS calibration
+  (``gps_calibration.GpsCalibration``, the 0.4.1 LR counts until Phase 4).
+
+``predict`` serves one distribution (spec §4.1): the habit distribution with the GPS
+evidence applied on it (``survival.apply_evidence``). The probability is its value at
+the horizon, the ETA its median.
 
 Two change counters tell the caller what to persist: ``version`` moves on durable
 changes (transitions, closed absences, merged history, rescoring, reset) and
@@ -24,16 +28,21 @@ Persisted block (:meth:`to_dict`, merged into the schema-v3 person block)::
     "episodes": {...},                      # EpisodeStore columns
     "absence": {"is_home": false, "since": 1798000000, "holiday": false,
                 "arrival": [arrived, left, holiday] | null},
-    "scores": {"h": 90, "hl": 28, "th": 36, "i": [...], "n": [...], "hb": [...],
-               "bb": [...], "hp": ["base64", ...], "p": ["base64" | null, ...]},
+    "scores": {"h": 90, "hv": 2, "th": 36, "i": [...], "n": [...], "hb": [...],
+               "bb": [...], "hp": ["base64", ...], "p": ["base64" | null, ...],
+               "qh": [...], "qn": [...]},
+    "ensemble": {"w": [9 floats]},
     "gps": {"lr": {...}, "pending": [...], "segments": {...}, "h": 90, "warm": false},
-    "open": {"t0": 1798000000, "p": "base64"} | null
+    "open": {"t0": 1798000000, "p": "base64", "q": [25, -1, ...]} | null
 
 ``scores`` holds the last ``window`` scorable records only (habit replay bytes ``hp``
-and served bytes ``p``, same encoding); ``h`` is the horizon they were scored for,
-``hl``/``th`` the half-life and trip clock of the habit replay. A different horizon at
-load drops them (served bytes included) and the habit replay rebuilds them; a
-different ``hl``/``th`` rebuilds only the habit side. ``gps.h`` is the horizon of the
+and served bytes ``p``, same encoding; ``qh``/``qn`` the q25 coverage counts, missing
+in a 0.5.0 store); ``h`` is the horizon they were scored for,
+``hv``/``th`` the habit model version and trip clock of the habit replay. A different
+horizon at load drops them (served bytes included) and the habit replay rebuilds
+them; a different ``hv``/``th`` (a 0.5.0 store has ``hl`` and no ``hv``) rebuilds
+only the habit side. ``ensemble`` is missing in a 0.5.0 store, and an invalid block
+is ignored: the weights then start at equal shares. ``gps.h`` is the horizon of the
 pending observations and segments (dropped on a change; the LR counts are kept);
 ``gps.warm`` is true while the counts still wait for the recorder history (a person
 migrated from v0.4 has no ``gps`` block at all: same meaning). Standard library only.
@@ -46,31 +55,33 @@ import binascii
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
-from . import prior as _prior
 from .alarms import DEFAULT_STEP_MIN
-from .base import (
-    AbsenceEpisode,
-    ModelConfig,
-    ModelInput,
-    PositionFix,
-    Prediction,
-    PresenceTransition,
-)
-from .bayes_model import EPISODE_RETENTION_HALF_LIVES, KernelBayesReturnModel
+from .base import ModelConfig, ModelInput, PositionFix, Prediction, PresenceTransition
+from .baseline import Predictor
 from .daytype import day_type
+from .ensemble import Ensemble
 from .episodes import (
     MIN_HOME_STAY_MINUTES,
     EpisodeStore,
     build_episodes,
     minutes_between,
+    to_local,
     to_utc,
 )
-from .evaluation import HabitPrior, Predictor
+from .evidence import (
+    compute_evidence,
+    evidence_key,
+    fuse_probability,
+    min_travel_minutes,
+    position_eta_minutes,
+)
+from .experts import EXPERTS, Situation
+from .gps_calibration import GpsCalibration
+from .habit import EnsembleHabit, Habit, expert_losses
 from .maturity import DEFAULT_WINDOW, MaturityReport, maturity
-from .prior import active_age_days, trip_spans
 from .scoring import (
     SERVED_SCALE,
     ScoreRecord,
@@ -78,6 +89,7 @@ from .scoring import (
     replay_scores,
     score_episode,
 )
+from .survival import apply_evidence
 from .types import Episode
 
 _LOGGER = logging.getLogger(__name__)
@@ -87,6 +99,22 @@ MISSING = 255  # open buffer: landmark not sampled (restart, outage); > SERVED_S
 # The "returning" off-hysteresis of the integration: keep equal to
 # const.RETURNING_OFF_HYSTERESIS (hrp_core cannot import the integration's const).
 OFF_HYSTERESIS = 0.05
+# Version of the habit model behind the stored habit bytes (``scores.hv``): 2 = the
+# expert ensemble (0.6.0); 0.5.0 stored v0.4-prior bytes without the key.
+HABIT_VERSION = 2
+ACTIVE_MODEL = "ensemble"
+FUSION = "bayes"  # the GPS likelihood ratio on the habit odds, applied as pi
+
+
+def shift_label(local_hour: int) -> str:
+    """Descriptive label of a departure hour."""
+    if 4 <= local_hour < 10:
+        return "morning"
+    if 10 <= local_hour < 16:
+        return "afternoon"
+    if 16 <= local_hour < 22:
+        return "evening"
+    return "night"
 
 
 def _b64(data: bytes) -> str:
@@ -128,7 +156,8 @@ class PersonModel:
 
     def _init_state(self) -> None:
         """Everything learnt or observed, at its empty default (``__init__``, ``reset``)."""
-        self._engine = KernelBayesReturnModel(self.config)
+        self._gps = GpsCalibration()
+        self._ensemble = Ensemble.equal(len(EXPERTS))
         self._store = EpisodeStore()
         self._is_home: bool | None = None
         self._away_since: datetime | None = None
@@ -137,15 +166,16 @@ class PersonModel:
         # absence): (arrived_at, left_at, departure holiday flag).
         self._arrival: tuple[datetime, datetime, bool] | None = None
         self._open = bytearray()  # served bytes of the absence in progress
+        self._open_q: list[int] = []  # published q25 (minutes) per landmark, -1 if none
         self._records: dict[int, ScoreRecord] = {}  # last `window` scorable, by index
-        self._habit: Predictor | None = None
+        self._habit: Predictor | None = None  # habit replay predictor (current weights)
+        self._habit_model: tuple[int, Habit] | None = None  # by store version
         # A stored person without a ``gps`` block (migrated from v0.4, D2): its counts
         # must be learnt from the recorder history even if live observations come
         # first. (A model with no observation at all is warmed anyway.)
         self._gps_warm_pending = False
         # Stored habit bytes were replayed with another habit configuration.
         self._habit_stale = False
-        self._view_version = -1
         self._records_version = 0
         self._columns: tuple[int, dict[str, Any]] | None = None
         self._maturity: tuple[tuple[Any, ...], MaturityReport] | None = None
@@ -160,15 +190,25 @@ class PersonModel:
         return self.config.horizon_minutes
 
     def _habit_predictor(self) -> Predictor:
+        """The habit replay of the scores: the ensemble at the current weights."""
         if self._habit is None:
-            self._habit = HabitPrior(
-                _prior,
-                tz=self.config.timezone,
+            self._habit = EnsembleHabit(
+                tz=self.tz,
                 horizon_min=self.horizon,
-                half_life_days=self.config.half_life_days,
+                weights=self._ensemble.weights,
                 trip_hours=self.config.trip_absence_hours,
             )
         return self._habit
+
+    def _habit_of_store(self) -> Habit:
+        """The habit model of the whole store (every closed absence but excluded ones)."""
+        if self._habit_model is None or self._habit_model[0] != self._store_version:
+            self._habit_model = (self._store_version, Habit(self._store.all(), self.tz))
+        return self._habit_model[1]
+
+    def _usable_before(self, when: datetime) -> list[Episode]:
+        """Closed routine absences and trips that returned at or before ``when``."""
+        return [e for e in self._store.all() if e.kind != "x" and e.returned_at <= when]
 
     def _changed(self) -> None:
         self.version += 1
@@ -195,9 +235,14 @@ class PersonModel:
         return self._store
 
     @property
-    def engine(self) -> KernelBayesReturnModel:
-        """The v0.4 prediction engine (GPS calibration state lives there)."""
-        return self._engine
+    def gps(self) -> GpsCalibration:
+        """The GPS calibration (LR counts, pending observations)."""
+        return self._gps
+
+    @property
+    def weights(self) -> list[float]:
+        """The ensemble weights, in ``experts.EXPERTS`` order."""
+        return list(self._ensemble.weights)
 
     def records(self) -> list[ScoreRecord]:
         """Score records of the last ``window`` scorable absences, oldest first."""
@@ -250,7 +295,7 @@ class PersonModel:
                 return None
             closed = self._close_arrival()
             self._away_since, self._away_holiday = ts, is_holiday
-            self._open = bytearray()
+            self._open, self._open_q = bytearray(), []
             self._changed()
             return closed
 
@@ -260,7 +305,7 @@ class PersonModel:
         self._away_since = None
         if not was_away or left is None:
             if self._arrival is None:
-                self._engine.settle_gps(arrival=ts)
+                self._gps.settle(arrival=ts)
             self._changed()
             return None
         closed = self._close_arrival()
@@ -277,9 +322,9 @@ class PersonModel:
                 if minutes_between(self._arrival[0], now) < MIN_HOME_STAY_MINUTES:
                     return None  # a quick new departure would continue the absence
                 closed = self._close_arrival()
-            self._engine.drop_stale_gps(now)
+            self._gps.drop_stale(now)
             return closed
-        if self._engine.settle_gps(now=now):
+        if self._gps.settle(now=now):
             self.buffer_version += 1
         return None
 
@@ -288,9 +333,9 @@ class PersonModel:
             return None
         arrived, left, holiday = self._arrival
         self._arrival = None
-        self._engine.settle_gps(arrival=arrived)
+        self._gps.settle(arrival=arrived)
         episode = self._close(left, arrived, holiday)
-        self._open = bytearray()
+        self._open, self._open_q = bytearray(), []
         self._changed()
         return episode
 
@@ -301,19 +346,32 @@ class PersonModel:
             return None
         kind = "t" if minutes > self.config.trip_absence_hours * 60.0 else "e"
         episode = Episode(left, returned, kind, day_type(left, self.config.timezone, holiday), "l")
+        history = self._usable_before(episode.left_at)
         self._store.merge([episode])
         self._store_changed()
         self._drop_orphan_records()
         if self._scorable(episode):
-            history = [e for e in self._store.routine() if e.returned_at <= episode.left_at]
+            # scored with the weights in force during the absence, then learnt from
             record = score_episode(
                 history, episode, self._habit_predictor(), None, self.horizon, tz=self.tz
             )
-            record = replace(record, served=self._served_bytes(episode, record))
+            hits, n = self._q25_counts(episode, record)
+            record = replace(
+                record, served=self._served_bytes(episode, record), q25_hits=hits, q25_n=n
+            )
             self._records[record.index] = record
             self._trim_records()
             self._records_version += 1
+        if kind == "e":
+            self._learn(history, episode)
         return episode
+
+    def _learn(self, history: Sequence[Episode], episode: Episode) -> None:
+        """Fixed-share update of the ensemble weights from a closed routine absence."""
+        losses, n = expert_losses(Habit(history, self.tz), episode, self.horizon, STEP_MIN)
+        if n:
+            self._ensemble.update(losses, n)
+            self._habit = None  # the replay predictor holds the old weights
 
     def _served_bytes(self, episode: Episode, record: ScoreRecord) -> bytes | None:
         """The open buffer aligned on the episode's landmarks; gaps take the habit replay."""
@@ -325,6 +383,19 @@ class PersonModel:
             return None
         habit = record.habit or bytes(record.n)
         return bytes(b if b != MISSING else h for b, h in zip(buf, habit, strict=True))
+
+    def _q25_counts(self, episode: Episode, record: ScoreRecord) -> tuple[int, int]:
+        """(arrivals before the published q25, landmarks with one) of the record."""
+        full = len(landmarks(episode.left_at, episode.returned_at, STEP_MIN, max_n=1 << 30))
+        hits = n = 0
+        for k in range(full - record.n, min(full, len(self._open_q))):
+            q = self._open_q[k]
+            if q < 0:
+                continue
+            n += 1
+            at = episode.left_at + timedelta(minutes=STEP_MIN * (k + 1))
+            hits += minutes_between(at, episode.returned_at) < q
+        return hits, n
 
     def _trim_records(self) -> None:
         """Keep the records of the last ``window`` scorable routine episodes."""
@@ -344,12 +415,16 @@ class PersonModel:
             self._records_version += 1
 
     # --------------------------------------------------------------- landmarks
-    def observe_landmark(self, now: datetime, probability: float) -> bool:
-        """Record the served probability at the current landmark of the absence.
+    def observe_landmark(
+        self, now: datetime, probability: float, q25_minutes: float | None = None
+    ) -> bool:
+        """Record the served probability (and q25 of the arrival) at the current landmark.
 
         Landmarks are ``away_since + k x 10 min`` (k >= 1). The first call at or after
         a landmark fills it; landmarks missed (restart, outage) stay ``MISSING`` and
-        take the habit replay at close. Returns True when a landmark was filled.
+        take the habit replay at close. ``q25_minutes``: the published first quartile
+        of the arrival, minutes from ``now`` (``maturity.arrival_q25_coverage``).
+        Returns True when a landmark was filled.
         """
         start = self.away_since
         if start is None:
@@ -364,60 +439,136 @@ class PersonModel:
             return False
         p = min(max(float(probability), 0.0), 1.0)
         self._open[k - 1] = round(p * SERVED_SCALE)
+        if len(self._open_q) < k:
+            self._open_q.extend([-1] * (k - len(self._open_q)))
+        if q25_minutes is not None and q25_minutes >= 0:
+            # minutes from the landmark (the call may come a little after it)
+            late = minutes_between(start + timedelta(minutes=STEP_MIN * k), to_utc(now))
+            self._open_q[k - 1] = round(float(q25_minutes) + late)
         self.buffer_version += 1
         return True
 
     # -------------------------------------------------------------- prediction
-    def _sync_engine(self) -> None:
-        if self._view_version != self._store_version:
-            episodes, trips = self._engine_lists()
-            self._engine.set_history(episodes, trips)
-            self._view_version = self._store_version
-        self._engine.set_presence(self._is_home, self.away_since, self._away_holiday)
-
-    def _engine_lists(self) -> tuple[list[AbsenceEpisode], list[AbsenceEpisode]]:
-        """v0.4 episode/trip lists: the store minus excluded episodes and episodes
-        older than 10 half-lives on the habit clock (v0.4 retention, measured from the
-        newest return so the view does not depend on "now")."""
-        tz = self.config.timezone
-        stored = [e for e in self._store.all() if e.kind != "x"]
-
-        def absence(e: Episode) -> AbsenceEpisode:
-            weekday = e.left_at.astimezone(tz or UTC).weekday()
-            return AbsenceEpisode(
-                e.left_at, e.returned_at, weekday, e.day_type == "r" and weekday < 5
-            )
-
-        episodes = [absence(e) for e in stored if e.kind == "e"]
-        trips = [absence(e) for e in stored if e.kind == "t"]
-        if not stored:
-            return episodes, trips
-        limit = EPISODE_RETENTION_HALF_LIVES * self.config.half_life_days
-        spans = trip_spans(trips)
-        now_ts = max(e.returned_at for e in stored).timestamp()
-
-        def fresh(e: AbsenceEpisode) -> bool:
-            return active_age_days(e.left_at.timestamp(), now_ts, spans) <= limit
-
-        return [e for e in episodes if fresh(e)], [e for e in trips if fresh(e)]
+    def _departure_day_type(self, model_input: ModelInput, left_at: datetime) -> str:
+        """Day type of the departure day (the habits are keyed on it); today's holiday
+        flag only when the model did not see the departure."""
+        if self._away_since is not None and abs(minutes_between(self._away_since, left_at)) < 1:
+            holiday = self._away_holiday
+        else:
+            holiday = model_input.is_holiday
+        return day_type(left_at, self.config.timezone, holiday)
 
     def predict(self, model_input: ModelInput) -> Prediction:
-        """The v0.4 prediction: habit prior x calibrated GPS evidence (pure)."""
-        self._sync_engine()
-        return self._engine.predict(model_input)
+        """The served distribution and what is read from it (pure).
 
-    def arrival(self, model_input: ModelInput, prediction: Prediction) -> Any:
-        """Arrival distribution while away (``arrival.ArrivalDistribution``) or None."""
-        self._sync_engine()
-        return self._engine.arrival(model_input, prediction)
+        Habits: the ensemble of the experts over the store. GPS: ``pi`` from the
+        calibrated likelihood ratio on the habit odds, with the kinematic ETA when
+        approaching; the straight-line distance at the top speed bounds the arrival.
+        ``probability`` is ``distribution.cdf(horizon)``; ``eta`` the median.
+        """
+        cfg = self.config
+        now = to_utc(model_input.now)
+        if model_input.is_home:
+            return Prediction(
+                probability=1.0,
+                prior_probability=None,
+                likelihood_ratio=1.0,
+                eta=None,
+                eta_habit=None,
+                eta_position=None,
+                approach_speed_kmh=None,
+                approach_class=None,
+                distance_m=None,
+                is_home=True,
+                reason={"at_home": True, "fusion": FUSION, "active_model": ACTIVE_MODEL},
+            )
+        left_at = to_utc(model_input.left_at) if model_input.left_at else self.away_since
+        left_at = min(left_at, now) if left_at is not None else now
+        s = Situation(left_at, now, self._departure_day_type(model_input, left_at))
+        weights = self._ensemble.weights
+        habit = self._habit_of_store().distribution(s, weights)
+        p_habit = habit.cdf(self.horizon)
+
+        ev = compute_evidence(
+            model_input.fixes, now, cfg.regression_window_minutes, cfg.max_fix_accuracy_m
+        )
+        pos_min = position_eta_minutes(ev.distance_m, ev.speed_kmh, self.horizon)
+        # Physical bound, whatever the horizon: too far to be home before travel_min.
+        # A stationary phone reports rarely, so fall back to the last known fix and its age.
+        feas_distance, feas_age = ev.distance_m, 0.0
+        if feas_distance is None and model_input.last_fix is not None:
+            feas_distance = model_input.last_fix.distance_m
+            feas_age = max(minutes_between(to_utc(model_input.last_fix.ts), now), 0.0)
+        key = evidence_key(ev.approach_class, feas_distance)
+        lr = self._gps.likelihood_ratio(key)
+        pi = fuse_probability(p_habit, lr) if key is not None else None
+        travel_min = min_travel_minutes(feas_distance)
+        if travel_min is not None:
+            travel_min = max(travel_min - feas_age, 0.0)
+        dist = apply_evidence(
+            habit,
+            horizon_minutes=self.horizon,
+            pi=pi,
+            eta_minutes=pos_min,
+            min_minutes=travel_min,
+        )
+        probability = dist.cdf(self.horizon)
+        minutes_away = minutes_between(left_at, now)
+
+        def at(minutes: float | None) -> datetime | None:
+            return now + timedelta(minutes=minutes) if minutes is not None else None
+
+        local_left = to_local(left_at, cfg.timezone)
+        leading = max(range(len(EXPERTS)), key=lambda k: weights[k])
+        reason: dict[str, Any] = {
+            "left_at_local": local_left.strftime("%H:%M"),
+            "shift_label": shift_label(local_left.hour),
+            "minutes_away": round(minutes_away, 1),
+            "prior": round(p_habit, 4),
+            "approach_class": ev.approach_class,
+            "evidence": key,
+            "approach_speed_kmh": round(ev.speed_kmh, 1) if ev.speed_kmh is not None else None,
+            "distance_km": round(ev.distance_m / 1000.0, 2) if ev.distance_m is not None else None,
+            "lr": round(lr, 3),
+            "eta_source": "gps" if dist.kinematic_mass > 0 else "habit",
+            "fusion": FUSION,
+            "active_model": ACTIVE_MODEL,
+            "leading_expert": EXPERTS[leading].name,
+            "probability_bayes": round(pi, 4) if pi is not None else None,
+            "feasible": travel_min is None or travel_min <= self.horizon,
+            "min_travel_minutes": round(travel_min, 1) if travel_min is not None else None,
+        }
+        return Prediction(
+            probability=probability,
+            prior_probability=p_habit,
+            likelihood_ratio=lr,
+            eta=at(dist.quantile(0.5)),
+            eta_habit=at(habit.quantile(0.5)),
+            eta_position=at(pos_min),
+            approach_speed_kmh=ev.speed_kmh,
+            approach_class=ev.approach_class,
+            distance_m=ev.distance_m,
+            is_home=False,
+            evidence_key=key,
+            reason=reason,
+            distribution=dist,
+        )
 
     def observe_gps(self, model_input: ModelInput, prediction: Prediction) -> bool:
-        """Queue a GPS calibration observation (see the engine); True if queued."""
-        self._sync_engine()
-        if self._engine.observe_gps(model_input, prediction):
+        """Queue a GPS calibration observation (``GpsCalibration.observe``); True if queued."""
+        if model_input.is_home or prediction.is_home:
+            return False
+        left_at = to_utc(model_input.left_at) if model_input.left_at else self.away_since
+        queued = self._gps.observe(
+            now=model_input.now,
+            left_at=left_at,
+            key=prediction.evidence_key,
+            horizon_minutes=self.horizon,
+            trip_hours=self.config.trip_absence_hours,
+        )
+        if queued:
             self.buffer_version += 1
-            return True
-        return False
+        return queued
 
     # ----------------------------------------------------------------- history
     def load_history(
@@ -446,28 +597,36 @@ class PersonModel:
             self._records = {}
             changed = len(rebuilt)
             self._is_home, self._away_since = built.is_home, built.away_since
-            self._away_holiday, self._arrival, self._open = False, None, bytearray()
+            self._away_holiday, self._arrival = False, None
+            self._open, self._open_q = bytearray(), []
         else:
             changed = self._store.merge(rebuilt)
             if built.is_home is not None:
                 if _epoch(built.away_since) != _epoch(self._away_since):
                     self._away_holiday = False
                     if built.away_since is not None:
-                        self._open = bytearray()
+                        self._open, self._open_q = bytearray(), []
                     self._away_since = built.away_since
                 self._is_home = built.is_home
         self._store_changed()
         fix_list = sorted(fixes, key=lambda f: to_utc(f.ts))
-        warm = replace or self._gps_warm_pending or not self._engine.calibrator.has_observations()
+        warm = replace or self._gps_warm_pending or not self._gps.has_observations()
         if fix_list and warm:
-            self._sync_engine()
-            self._engine.warm_gps(fix_list)
+            self._gps.warm(
+                fix_list,
+                [(e.left_at, e.returned_at) for e in self._store.all() if e.kind != "x"],
+                horizon_minutes=self.horizon,
+                regression_window_minutes=self.config.regression_window_minutes,
+                max_fix_accuracy_m=self.config.max_fix_accuracy_m,
+            )
             self.buffer_version += 1
         if self._gps_warm_pending:  # learnt (or nothing in the recorder to learn from)
             self._gps_warm_pending = False
             self._changed()
         self._drop_orphan_records()
-        self.rescore(full=True)
+        # A changed store changes the histories behind the records: replay them all
+        # (at the current weights). An unchanged one keeps the records as scored.
+        self.rescore(full=changed > 0)
         return changed
 
     # ---------------------------------------------------------------- scoring
@@ -476,19 +635,21 @@ class PersonModel:
 
         Records already held for the window are kept unless ``full`` (then rebuilt,
         keeping their served bytes). Only the last ``window`` scorable absences are
-        scored: the replay of the whole store costs minutes at 5000 episodes. Records
-        replayed with another habit configuration (half-life, trip clock) are rebuilt.
+        scored: the replay of the whole store costs minutes at 5000 episodes. The replay
+        uses the ensemble at the current weights; a live record keeps the habit bytes
+        scored with the weights in force during its absence. Records replayed with
+        another habit configuration (habit version, trip clock) are rebuilt.
         """
         full = full or self._habit_stale
         self._habit_stale = False
         targets = self._window_indices()
         kept: dict[int, ScoreRecord] = {}
-        served: dict[int, bytes] = {}
+        served: dict[int, ScoreRecord] = {}
         for index, rec in self._records.items():
             if index not in targets:
                 continue
             if rec.served is not None:
-                served[index] = rec.served
+                served[index] = rec
             if not full:
                 kept[index] = rec
         missing = targets - set(kept)
@@ -498,9 +659,9 @@ class PersonModel:
                 self._store, self._habit_predictor(), self.horizon, tz=self.tz, only=missing
             )
         for rec in fresh:
-            data = served.get(rec.index)
-            if data is not None and len(data) == rec.n:
-                rec = replace(rec, served=data)
+            old = served.get(rec.index)
+            if old is not None and old.served is not None and len(old.served) == rec.n:
+                rec = replace(rec, served=old.served, q25_hits=old.q25_hits, q25_n=old.q25_n)
             kept[rec.index] = rec
         if fresh or set(kept) != set(self._records):
             self._records = kept
@@ -557,14 +718,17 @@ class PersonModel:
                 "bb": [r.base_brier for r in records],
                 "hp": [_b64(r.habit or b"") for r in records],
                 "p": [_b64(r.served) if r.served is not None else None for r in records],
+                "qh": [r.q25_hits for r in records],
+                "qn": [r.q25_n for r in records],
             },
+            "ensemble": self._ensemble.to_dict(),
             "gps": {
-                **self._engine.gps_to_dict(),
+                **self._gps.to_dict(),
                 "h": self.horizon,
                 "warm": self._gps_warm_pending,
             },
             "open": (
-                {"t0": _epoch(open_t0), "p": _b64(bytes(self._open))}
+                {"t0": _epoch(open_t0), "p": _b64(bytes(self._open)), "q": list(self._open_q)}
                 if open_t0 is not None and self._open
                 else None
             ),
@@ -587,6 +751,7 @@ class PersonModel:
         model._gps_warm_pending = True  # until a ``gps`` block says otherwise
         model._load_absence(data.get("absence"))
         model._load_gps(data.get("gps"))
+        model._load_ensemble(data.get("ensemble"))
         model._load_scores(data.get("scores"))
         model._load_open(data.get("open"))
         return model
@@ -605,12 +770,16 @@ class PersonModel:
                 self._arrival = (arrived, left, bool(arrival[2]))
 
     def _habit_key(self) -> dict[str, float]:
-        """What the persisted habit bytes depend on (horizon, half-life, trip clock)."""
-        return {
-            "h": self.horizon,
-            "hl": self.config.half_life_days,
-            "th": self.config.trip_absence_hours,
-        }
+        """What the persisted habit bytes depend on (horizon, habit model, trip clock)."""
+        return {"h": self.horizon, "hv": HABIT_VERSION, "th": self.config.trip_absence_hours}
+
+    def _load_ensemble(self, block: Any) -> None:
+        if block is None:
+            return  # a 0.5.0 store: equal shares
+        try:
+            self._ensemble = Ensemble.from_dict(block, len(EXPERTS))
+        except ValueError as err:
+            _LOGGER.warning("Unreadable ensemble weights (%s): starting at equal shares", err)
 
     def _load_gps(self, block: Any) -> None:
         if not isinstance(block, dict):
@@ -619,12 +788,12 @@ class PersonModel:
             # pending observations and segments wait for "a return within h"
             block = {"lr": block.get("lr"), "warm": block.get("warm")}
         try:
-            self._engine.gps_from_dict(block)
+            self._gps = GpsCalibration.from_dict(block)
         except (TypeError, ValueError, AttributeError) as err:
             # Counts only: worth less than the episodes. Start from the defaults and
             # learn them again from the recorder.
             _LOGGER.warning("Unreadable GPS calibration (%s): re-learning it", err)
-            self._engine.gps_from_dict({})
+            self._gps = GpsCalibration()
             self._gps_warm_pending = True
             return
         self._gps_warm_pending = block.get("warm") is True
@@ -659,6 +828,11 @@ class PersonModel:
                 records[index] = ScoreRecord(index, n, float(hb), float(bb), served, habit)
         except (KeyError, TypeError, ValueError):
             return
+        qh, qn = block.get("qh"), block.get("qn")  # 0.6.0; a 0.5.0 block has none
+        if _int_list(qh, len(records)) and _int_list(qn, len(records)):
+            for (index, rec), hits, n in zip(list(records.items()), qh, qn, strict=True):
+                if 0 <= hits <= n <= rec.n:
+                    records[index] = replace(rec, q25_hits=hits, q25_n=n)
         routine = {int(e.left_at.timestamp()): e for e in self._store.routine()}
 
         def matches(rec: ScoreRecord) -> bool:
@@ -682,6 +856,18 @@ class PersonModel:
         limit = int(self.config.trip_absence_hours * 60.0 // STEP_MIN)
         if len(data) <= limit and all(b <= SERVED_SCALE or b == MISSING for b in data):
             self._open = bytearray(data)
+            q = block.get("q")
+            if _int_list(q, None) and len(q) <= len(data):
+                self._open_q = list(q)
+
+
+def _int_list(value: Any, length: int | None) -> bool:
+    """A JSON list of ints (not bools), of ``length`` items when given."""
+    return (
+        isinstance(value, list)
+        and (length is None or len(value) == length)
+        and all(isinstance(x, int) and not isinstance(x, bool) for x in value)
+    )
 
 
 def served_probabilities(data: Sequence[int]) -> list[float | None]:

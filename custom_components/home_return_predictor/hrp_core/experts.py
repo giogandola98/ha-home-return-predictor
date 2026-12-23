@@ -182,14 +182,17 @@ class PreparedHistory:
             now_ts = s.now.timestamp()
             num = math.log(d + LOG_RATIO_OFFSET_MINUTES)
             out: list[tuple[int, float, float]] = []
-            for i, (t, dur) in enumerate(zip(self.tod, self.dur, strict=True)):
-                if self.ret[i] > now_ts:
+            log, exp, inv = math.log, math.exp, 1.0 / LOG_RATIO_SCALE
+            for i, (t, dur, ret) in enumerate(zip(self.tod, self.dur, self.ret, strict=True)):
+                if ret > now_ts:
                     continue
-                o = (c - t) % DAY_MINUTES
-                for off in (o, o + DAY_MINUTES):
-                    if dur > off:
-                        z = (num - math.log(off + LOG_RATIO_OFFSET_MINUTES)) / LOG_RATIO_SCALE
-                        out.append((i, dur - off, math.exp(-0.5 * z * z)))
+                off = (c - t) % DAY_MINUTES
+                while dur > off:  # offsets o and o + 24 h (the next one is longer)
+                    z = (num - log(off + LOG_RATIO_OFFSET_MINUTES)) * inv
+                    out.append((i, dur - off, exp(-0.5 * z * z)))
+                    if off >= DAY_MINUTES:
+                        break
+                    off += DAY_MINUTES
             self._clock_key, self._clock_cache = key, out
         return self._clock_cache
 

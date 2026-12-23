@@ -262,7 +262,7 @@ async def test_migrated_person_warms_gps_counts_from_the_recorder_without_retrai
         await hass.async_block_till_done()
     history.assert_called()  # bootstrap queued at setup, no retrain service call
     model = entry.runtime_data.persons[A].model
-    assert model.engine.calibrator.has_observations()
+    assert model.gps.calibrator.has_observations()
     assert not model.gps_warm_pending
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

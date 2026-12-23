@@ -10,8 +10,9 @@ import random
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from typing import Any
 
-from .base import ModelInput, PositionFix, Prediction, PresenceTransition, ReturnModel
+from .base import ModelInput, PositionFix, Prediction, PresenceTransition
 from .episodes import MIN_HOME_STAY_MINUTES
 
 try:
@@ -530,7 +531,7 @@ class StepRecord:
 
 
 def replay_online(
-    model: ReturnModel,
+    model: Any,  # model.PersonModel (or anything with its observe/predict/resolve)
     timeline: Timeline,
     *,
     horizon_minutes: float = 90.0,
@@ -571,6 +572,7 @@ def replay_online(
 # Seeded synthetic people for the evaluation harness; every entry is ``seed -> Timeline``.
 
 SCENARIO_DAYS = 120
+SHIFT_DAY = 60  # departure_shift / return_shift: the habit moves from this day on
 # The window covers both 2026 switches in Europe/Rome: 03-29 CET -> CEST, 10-25 CEST -> CET.
 _DST_START = date(2026, 2, 23)
 _DST_DAYS = 250
@@ -638,9 +640,10 @@ def _silent_window(seed: int, *, keep_truth: bool) -> Timeline:
 
 
 def _shifted(seed: int, *, leave_h: float, return_h: float) -> Timeline:
-    """Office worker whose work-day departure/return move by the given hours after day 60."""
+    """Office worker whose work-day departure/return move by the given hours from day
+    ``SHIFT_DAY`` (60) on."""
     base = fixed_schedule_person(SCENARIO_DAYS, seed)
-    cut = _local(_day_of(60), 0, base.tz)
+    cut = _local(_day_of(SHIFT_DAY), 0, base.tz)
     out: list[Absence] = []
     for a in base.absences:
         if a.kind == "work" and a.left_at >= cut:

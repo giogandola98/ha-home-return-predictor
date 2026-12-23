@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from hrp_core import KernelBayesReturnModel, ModelConfig, ModelInput, PresenceTransition
+from hrp_core import ModelConfig, ModelInput, PresenceTransition
 from hrp_core.daytype import day_type
 from hrp_core.episodes import EpisodeStore
 from hrp_core.migrate import (
@@ -178,30 +178,45 @@ def _model(v3: dict) -> PersonModel:
     return PersonModel.from_dict(v3, ModelConfig(timezone=TZ))
 
 
+def _v1_list(items: list[dict]) -> list[tuple[int, int, int, bool]]:
+    """``(left, returned, weekday, holiday)`` of a v1 episode list."""
+    return [
+        (_secs(e["left_at"]), _secs(e["returned_at"]), e["weekday"], e["is_holiday"]) for e in items
+    ]
+
+
+def _store_list(model: PersonModel, kind: str) -> list[tuple[int, int, int, bool]]:
+    out = []
+    for e in model.store.all():
+        if e.kind == kind:
+            local = e.left_at.astimezone(TZ)
+            holiday = e.day_type == "r" and local.weekday() < 5
+            out.append(
+                (
+                    int(e.left_at.timestamp()),
+                    int(e.returned_at.timestamp()),
+                    local.weekday(),
+                    holiday,
+                )
+            )
+    return out
+
+
 def test_migrated_person_loads_with_the_v1_episode_lists(v1_doc: dict) -> None:
     doc, _ = migrate_document(v1_doc, TZ)
-    v1_model = KernelBayesReturnModel.from_dict(
-        v1_doc["persons"]["person.a"]["model"], ModelConfig(timezone=TZ)
-    )
+    v1 = v1_doc["persons"]["person.a"]["model"]
     model = _model(doc["persons"]["person.a"])
     model.predict(ModelInput(now=datetime(2026, 6, 1, tzinfo=UTC), is_home=True, left_at=None))
-    engine = model.engine
-
-    def key(eps):
-        return [
-            (int(e.left_at.timestamp()), int(e.returned_at.timestamp()), e.weekday, e.is_holiday)
-            for e in eps
-        ]
-
-    assert key(engine.episodes()) == key(v1_model.episodes())
-    assert key(engine.trips()) == key(v1_model.trips())
-    assert model.away_since == v1_model.away_since.replace(microsecond=0)  # absence in progress
-    assert not engine.calibrator.has_observations()  # D2: GPS calibration restarts
+    assert _store_list(model, "e") == _v1_list(v1["episodes"])
+    assert _store_list(model, "t") == _v1_list(v1["trips"])
+    away_since = datetime.fromisoformat(v1["away_since"]).replace(microsecond=0)
+    assert model.away_since == away_since  # absence in progress
+    assert not model.gps.calibrator.has_observations()  # D2: GPS calibration restarts
     assert model.records() == []  # rebuilt by the habit replay (rescore)
     assert model.rescore() > 0 and model.maturity(0.6).scored_absences > 0
 
 
-def test_engine_view_skips_excluded_and_keeps_holiday_flag() -> None:
+def test_habit_view_skips_excluded_and_keeps_holiday_flag() -> None:
     monday = datetime(2026, 3, 2, 8, 0, tzinfo=TZ)
     store = EpisodeStore()
     store.add(Episode(monday, monday + timedelta(hours=9), "e", "r", "m"))  # holiday
@@ -211,10 +226,13 @@ def test_engine_view_skips_excluded_and_keeps_holiday_flag() -> None:
     v3 = migrate_person({"model": {}}, TZ)
     v3["episodes"] = store.to_columns()
     model = _model(v3)
-    model.predict(ModelInput(now=monday + timedelta(days=3), is_home=True, left_at=None))
-    eps = model.engine.episodes()
-    assert len(eps) == 1 and model.engine.trips() == []
-    assert eps[0].weekday == 0 and eps[0].is_holiday is True
+    now = monday + timedelta(days=3)
+    model.predict(ModelInput(now=now, is_home=False, left_at=now - timedelta(hours=1)))
+    habit = model._habit_of_store()  # noqa: SLF001
+    assert len(habit) == 1  # the excluded absence is not in the habits
+    assert _store_list(model, "e") == [
+        (int(monday.timestamp()), int(monday.timestamp()) + 9 * 3600, 0, True)
+    ]
 
 
 def test_corrupt_columns_raise_value_error() -> None:

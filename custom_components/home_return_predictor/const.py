@@ -40,7 +40,7 @@ MATURITY_HYSTERESIS: Final = 0.1
 RETURNING_OFF_HYSTERESIS: Final = 0.05  # returning stays on until p < threshold - this
 HOUSE_ETA_MIN_PROBABILITY: Final = 0.25  # away persons considered for the house ETA
 
-DEFAULT_ACTIVE_MODEL: Final = "kernel_bayes"
+DEFAULT_ACTIVE_MODEL: Final = "ensemble"
 
 # Modes
 MODE_AUTO: Final = "auto"

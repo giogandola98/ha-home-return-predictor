@@ -190,7 +190,7 @@ def test_observed_absences_come_from_transitions_not_ground_truth() -> None:
 def test_baselines_run_and_v04_beats_climatology_on_the_office_worker() -> None:
     tl = SCENARIOS["office"](1)
     predictors = baseline_predictors(legacy_prior, tz=tl.tz)
-    assert set(predictors) == {"climatology", "duration", "v0.4", "preheat_knn"}
+    assert set(predictors) == {"homeward", "climatology", "duration", "v0.4", "preheat_knn"}
     results = replay(observed_absences(tl, ModelConfig(timezone=tl.tz)), predictors)
     scores = {name: summarize(results, name, 0.6) for name in predictors}
     for m in scores.values():
@@ -376,3 +376,99 @@ def test_evaluate_script_trip_hours_and_scenario_warnings(tmp_path: Path) -> Non
     sc = _run("--scenario", "sparse", "--seeds", "1", "--tz", "UTC", "--trip-hours", "48")
     assert sc.returncode == 0, sc.stderr
     assert "--tz" in sc.stderr and "--trip-hours" in sc.stderr and "ignored" in sc.stderr
+
+
+# ------------------------------------------------- schema-3 storage, Task 13
+def _storage_v3(tmp_path: Path) -> Path:
+    """A 0.5.0 store (schema 3): episode columns per person, kinds e / t / x."""
+    from hrp_core.episodes import EpisodeStore
+    from hrp_core.types import Episode
+
+    eps = []
+    for i, ab in enumerate(_daily(30)):
+        kind = "x" if i == 3 else "e"
+        eps.append(Episode(ab.left_at, ab.returned_at, kind, "w", "l"))
+    trip_left = _local(date(2026, 2, 10), 9 * 60, DEFAULT_TZ)
+    eps.append(Episode(trip_left, trip_left + timedelta(days=3), "t", "w", "r"))
+    holiday = _local(date(2026, 2, 16), 8 * 60, DEFAULT_TZ)  # a Monday off
+    eps.append(Episode(holiday, holiday + timedelta(hours=5), "e", "r", "l"))
+    doc = {
+        "version": 2,
+        "data": {
+            "schema": 3,
+            "persons": {
+                "person.a": {"mode": "auto", "episodes": EpisodeStore(eps).to_columns()},
+                "person.empty": {"mode": "auto"},
+            },
+        },
+    }
+    path = tmp_path / "home_return_predictor.v3"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def test_load_storage_v3(tmp_path: Path) -> None:
+    persons = load_storage(_storage_v3(tmp_path), tz=DEFAULT_TZ)
+    assert set(persons) == {"person.a", "person.empty"}
+    eps = persons["person.a"]
+    assert len(eps) == 29 + 1 + 1  # the excluded absence is left out
+    assert eps == sorted(eps, key=lambda e: e.left_at)
+    assert sum(1 for e in eps if e.duration_minutes > 36 * 60) == 1
+    monday = next(e for e in eps if e.left_at.date() == date(2026, 2, 16))
+    assert monday.is_holiday and monday.weekday == 0
+    assert persons["person.empty"] == []
+
+
+def test_evaluate_script_reads_a_v3_store(tmp_path: Path) -> None:
+    st = _run("--storage", str(_storage_v3(tmp_path)), "--tz", "Europe/Rome")
+    assert st.returncode == 0, st.stderr
+    assert "person.a" in st.stdout and "homeward" in st.stdout
+
+
+# ------------------------------------------------------ acceptance checks, Task 13
+def _const_results(p_by_name: dict[str, float], n: int = 4) -> list[EpisodeResult]:
+    out = []
+    for ep in _daily(n):
+        times = tuple(ep.left_at + timedelta(minutes=10 * k) for k in range(1, 50))
+        outcomes = tuple((ep.returned_at - t).total_seconds() / 60.0 <= 90 for t in times)
+        preds = {name: tuple(p for _ in times) for name, p in p_by_name.items()}
+        out.append(EpisodeResult(ep, True, times, outcomes, preds))
+    return out
+
+
+def test_acceptance_checks_a1_a2_a5() -> None:
+    from hrp_core.evaluation import acceptance
+
+    good = _const_results({"homeward": 0.2, "v0.4": 0.3})  # homeward is closer to 9/49
+    bad = _const_results({"homeward": 0.5, "v0.4": 0.2})
+    checks = acceptance({"good": good, "bad": bad})
+    by_id = {(c.id, c.scope): c for c in checks}
+    assert by_id[("A1", "good")].ok and not by_id[("A1", "bad")].ok
+    a1 = by_id[("A1", "bad")]
+    assert a1.limit == pytest.approx(max(1.02 * a1.reference, a1.reference + 0.002))
+    assert not by_id[("A2", "pooled")].ok  # 0.5 everywhere on "bad" dominates
+    assert ("A3", "return_shift") not in by_id  # no return_shift scenario given
+    a5 = [c for c in checks if c.id == "A5"]
+    assert a5 and all(c.scope.startswith("[") for c in a5)
+
+
+def test_acceptance_a3_uses_weeks_7_to_12_after_the_change() -> None:
+    from hrp_core.evaluation import a3_window
+    from hrp_core.synthetic import SHIFT_DAY
+
+    tl = SCENARIOS["return_shift"](1)
+    lo, hi = a3_window(tl.tz)
+    change = date(2026, 1, 5) + timedelta(days=SHIFT_DAY)  # local midnights (DST in between)
+    assert lo == datetime.combine(change + timedelta(weeks=6), datetime.min.time(), tl.tz)
+    assert hi == datetime.combine(change + timedelta(weeks=12), datetime.min.time(), tl.tz)
+
+
+def test_replay_full_serves_f_of_h() -> None:
+    from hrp_core.evaluation import replay_full
+
+    tl = SCENARIOS["office"](1)
+    steps = replay_full(tl, ModelConfig(timezone=tl.tz), until_days=20)
+    away = [s for s in steps if s.prediction is not None and not s.prediction.is_home]
+    assert len(away) > 500
+    for s in away:
+        assert s.prediction.probability == s.prediction.distribution.cdf(90.0)

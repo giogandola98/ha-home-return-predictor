@@ -18,7 +18,6 @@ about 60 writes on a day away.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import logging
 import math
 from collections import deque
@@ -83,7 +82,6 @@ from .history import (
     state_to_fix,
 )
 from .hrp_core import create_model
-from .hrp_core.arrival import ArrivalDistribution, first_arrival
 from .hrp_core.base import (
     ModelConfig,
     ModelInput,
@@ -94,6 +92,7 @@ from .hrp_core.base import (
 from .hrp_core.maturity import MaturityReport
 from .hrp_core.migrate import from_epoch, person_block, to_epoch
 from .hrp_core.model import PersonModel
+from .hrp_core.survival import ArrivalDistribution, first_arrival
 from .storage import (
     QUARANTINE_KEY,
     QUARANTINE_MAX_BLOCKS,
@@ -174,7 +173,7 @@ class PersonResult:
     effective_mode: str  # learning/live
     returning: bool
     reason: str
-    arrival: ArrivalDistribution | None = None  # while away, with habits
+    arrival: ArrivalDistribution | None = None  # while away: the served distribution
     left_at: datetime | None = None  # start of the current absence
 
     @property
@@ -189,7 +188,7 @@ class PersonResult:
 
     @property
     def active_model(self) -> str:
-        """Engine whose probability is served (always ``kernel_bayes`` since state v2)."""
+        """Model whose probability is served (``ensemble`` since 0.6.0)."""
         reason = self.prediction.reason if self.prediction is not None else {}
         return str(
             reason.get("active_model")
@@ -252,11 +251,6 @@ class _Computed:
     arrival: ArrivalDistribution | None = None
 
 
-def _numpy_installed() -> bool:
-    """Cheap check (no import) whether numpy is installed."""
-    return importlib.util.find_spec("numpy") is not None
-
-
 def _fmt_dt(value: datetime | None) -> str | None:
     return dt_util.as_local(value).strftime("%H:%M") if value else None
 
@@ -283,7 +277,9 @@ def build_reason(prediction: Prediction, left_at: datetime | None) -> str:
     evidence = []
     if prediction.prior_probability is not None:
         evidence.append(f"habit P {prediction.prior_probability:.2f}")
-    evidence.append(f"GPS LR {prediction.likelihood_ratio:.1f}")
+    if prediction.evidence_key is not None:
+        evidence.append(f"GPS LR {prediction.likelihood_ratio:.1f}")
+    evidence.append(f"P {prediction.probability:.2f}")
     parts.append(", ".join(evidence))
     if prediction.eta is not None:
         parts.append(f"ETA {_fmt_dt(prediction.eta)}")
@@ -330,11 +326,6 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self.persons: dict[str, PersonRuntime] = {}
         self.last_predictions: dict[str, Prediction] = {}
         self._lock = asyncio.Lock()
-        # The gradient-boosting challenger is retired (single kernel engine): its
-        # stored option is read and ignored, numpy is never installed.
-        self.challenger_requested: bool = False
-        self.challenger_enabled: bool = False
-        self.numpy_available: bool = False
         self._unsub_tracking: CALLBACK_TYPE | None = None
         self._unsub_stop: CALLBACK_TYPE | None = None
         self._tracked: set[str] = set()
@@ -353,11 +344,6 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._quarantine: dict[str, list[Any]] = {}  # unreadable person blocks, kept
 
     # ------------------------------------------------------------------ helpers
-
-    @property
-    def training_persons(self) -> set[str]:
-        """Always empty (no background training since the challenger was retired)."""
-        return set()
 
     @property
     def home_zone(self) -> HomeZone | None:
@@ -503,17 +489,10 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._unsub_flush = async_track_time_interval(
             self.hass, self._async_flush_buffer, timedelta(minutes=BUFFER_FLUSH_MINUTES)
         )
-        # Attribute kept for compatibility (the retired challenger needed numpy).
-        self.numpy_available = await self.hass.async_add_executor_job(_numpy_installed)
         if to_bootstrap:
             self.config_entry.async_create_background_task(
                 self.hass, self.async_retrain(to_bootstrap, bootstrap=True), f"{DOMAIN}_bootstrap"
             )
-
-    @property
-    def sklearn_available(self) -> bool:
-        """Deprecated alias of ``numpy_available`` (attribute kept for one release)."""
-        return self.numpy_available
 
     @callback
     def _async_subscribe(self) -> None:
@@ -686,8 +665,9 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             prediction = model.predict(model_input)
             model.observe_gps(model_input, prediction)
             if not model_input.is_home:
-                model.observe_landmark(now, prediction.probability)
-                arrival = model.arrival(model_input, prediction)
+                arrival = prediction.distribution
+                q25 = arrival.quantile(0.25) if arrival is not None else None
+                model.observe_landmark(now, prediction.probability, q25)
         maturity = model.maturity(self.return_threshold)
         durable = model.version != runtime.snapshot_version
         buffered = model.buffer_version != runtime.snapshot_buffer

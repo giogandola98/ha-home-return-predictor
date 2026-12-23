@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from model_helpers import approach_fixes
 
-from hrp_core import KernelBayesReturnModel, ModelConfig, ModelInput, PositionFix
+from hrp_core import ModelConfig, ModelInput, PersonModel, PositionFix
 from hrp_core.base import PresenceTransition
 from hrp_core.clock import EvidenceClock
 from hrp_core.experts import Situation, prepare
@@ -15,10 +15,10 @@ from hrp_core.survival import (
     GRID,
     ArrivalDistribution,
     Distribution,
+    apply_evidence,
     first_arrival,
     from_residuals,
     long_tail,
-    with_evidence,
 )
 from hrp_core.types import Episode
 
@@ -26,9 +26,9 @@ TZ = UTC
 D0 = datetime(2026, 9, 1, 8, 0, tzinfo=TZ)
 
 
-def _model(days: int = 60, hours: float = 10.0) -> KernelBayesReturnModel:
+def _model(days: int = 60, hours: float = 10.0) -> PersonModel:
     """Every day: out at 08:00, back after ``hours``."""
-    model = KernelBayesReturnModel(ModelConfig(timezone=TZ))
+    model = PersonModel(ModelConfig(timezone=TZ))
     transitions = []
     for i in range(days):
         transitions += [
@@ -42,7 +42,7 @@ def _model(days: int = 60, hours: float = 10.0) -> KernelBayesReturnModel:
 def _arrival(model, left: datetime, now: datetime, fixes=(), last_fix=None):
     inp = ModelInput(now=now, is_home=False, left_at=left, fixes=fixes, last_fix=last_fix)
     pred = model.predict(inp)
-    return pred, model.arrival(inp, pred)
+    return pred, pred.distribution
 
 
 def test_ten_hour_habit_gives_an_arrival_long_before_the_horizon() -> None:
@@ -97,12 +97,20 @@ def test_stationary_far_away_cannot_arrive_soon() -> None:
     assert dist.quantile(0.1) >= 100
 
 
-def test_no_history_no_distribution() -> None:
-    model = KernelBayesReturnModel(ModelConfig(timezone=TZ))
+def test_no_history_serves_the_tail() -> None:
+    """Cold start: the long-absence tail (it was "no distribution" before 0.6.0)."""
+    model = PersonModel(ModelConfig(timezone=TZ))
     now = D0 + timedelta(hours=1)
-    assert _arrival(model, D0, now)[1] is None
+    pred, dist = _arrival(model, D0, now)
+    assert dist is not None and pred.probability == dist.cdf(90.0)
+    assert (
+        dist.values
+        == apply_evidence(
+            long_tail(prepare([], None, TZ), Situation(D0, now, "w")), horizon_minutes=90.0
+        ).values
+    )
     at_home = ModelInput(now=now, is_home=True, left_at=None)
-    assert model.arrival(at_home, model.predict(at_home)) is None
+    assert model.predict(at_home).distribution is None
 
 
 def _step(at_minutes: float) -> ArrivalDistribution:
@@ -122,31 +130,44 @@ def test_first_arrival_of_the_house() -> None:
 
 def test_evidence_truncation_and_kinematic_mass() -> None:
     base = ArrivalDistribution(tuple(min(x / 600.0, 1.0) for x in GRID))  # uniform 0-10 h
-    moved = with_evidence(base, prior=0.1, p_bayes=0.82, eta_minutes=20, min_minutes=None)
+    moved = apply_evidence(base, horizon_minutes=90, pi=0.8, eta_minutes=20)
     assert moved.kinematic_mass == pytest.approx(0.8)
     assert moved.cdf(40) > 0.75
-    cut = with_evidence(base, prior=0.1, p_bayes=0.1, eta_minutes=None, min_minutes=120)
+    cut = apply_evidence(base, horizon_minutes=90, min_minutes=120)
     assert cut.cdf(120) == 0.0 and cut.quantile(0.5) == pytest.approx(360, abs=10)
+    assert cut.min_minutes == 120
+    assert apply_evidence(base, horizon_minutes=90).values == base.values  # no evidence
 
 
 def test_approach_moves_the_whole_in_horizon_mass_onto_the_eta() -> None:
     """Driving home: a return within the horizon is this trip, not the habit time."""
     # habits: half the mass at 80 min (inside the 90-min horizon), half at 8 h
     base = ArrivalDistribution(tuple(0.0 if x < 80 else (0.5 if x < 480 else 1.0) for x in GRID))
-    old = with_evidence(base, prior=0.5, p_bayes=0.6, eta_minutes=20, min_minutes=None)
-    assert old.quantile(0.5) == pytest.approx(80, abs=5)  # stuck on the habit time
-    new = with_evidence(
-        base, prior=0.5, p_bayes=0.6, eta_minutes=20, min_minutes=None, horizon_minutes=90
-    )
+    new = apply_evidence(base, horizon_minutes=90, pi=0.6, eta_minutes=20)
     assert new.kinematic_mass == pytest.approx(0.6)
     assert new.quantile(0.5) < 35
-    assert new.cdf(90) == pytest.approx(0.6, abs=0.01)  # P(within horizon) = p_bayes
+    assert new.cdf(90) == pytest.approx(0.6, abs=0.01)  # P(within horizon) = pi
     assert new.quantile(0.9) == pytest.approx(480, abs=15)  # the rest keeps the habits
-    # no kinematic ETA: unchanged habits
-    still = with_evidence(
-        base, prior=0.5, p_bayes=0.4, eta_minutes=None, min_minutes=None, horizon_minutes=90
-    )
-    assert still.values == base.values
+    # no kinematic ETA: the habit shape, rescaled to pi inside the horizon
+    still = apply_evidence(base, horizon_minutes=90, pi=0.4)
+    assert still.kinematic_mass == 0.0 and still.gps_mass == 0.4
+    assert still.cdf(90) == pytest.approx(0.4)
+    assert still.quantile(0.3) == pytest.approx(80, abs=5)
+    assert still.quantile(0.9) == pytest.approx(480, abs=15)
+
+
+def test_published_probability_is_the_value_at_the_horizon() -> None:
+    """A16 on the formula: F(H) = pi exactly, with or without an ETA, unless the
+    feasibility bound removes the horizon."""
+    base = ArrivalDistribution(tuple(min(x / 600.0, 1.0) for x in GRID))
+    for h in (45.0, 90.0, 95.0, 180.0):  # the horizon option moves in 5-min steps (grid)
+        for eta in (None, 10.0):
+            dist = apply_evidence(base, horizon_minutes=h, pi=0.37, eta_minutes=eta)
+            assert dist.cdf(h) == pytest.approx(0.37, abs=0.002), (h, eta)
+    # an ETA beyond the horizon: only the kinematic mass inside it counts
+    late = apply_evidence(base, horizon_minutes=45, pi=0.37, eta_minutes=60)
+    assert late.cdf(45) < 0.37 / 2
+    assert apply_evidence(base, horizon_minutes=90, pi=0.9, min_minutes=100).cdf(90) == 0.0
 
 
 # --- survival core (Task 11) ---
@@ -270,10 +291,3 @@ def test_arrival_distribution_is_a_distribution() -> None:
     assert type(cut) is Distribution  # kinematic fields do not survive a truncation
     assert not hasattr(cut, "source") and not hasattr(cut, "kinematic_mass")
     assert a.mix([a], [1, 1]).cdf(300) == pytest.approx(0.5)
-
-
-def test_arrival_module_still_re_exports_the_legacy_api() -> None:
-    from hrp_core import arrival
-
-    assert arrival.ArrivalDistribution is ArrivalDistribution
-    assert arrival.first_arrival is first_arrival and arrival.GRID is GRID

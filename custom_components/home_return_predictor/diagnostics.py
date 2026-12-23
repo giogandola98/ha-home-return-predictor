@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import DIAGNOSTICS_SCORE_RECORDS
 from .coordinator import HRPConfigEntry
+from .hrp_core.base import Prediction
 from .hrp_core.model import MISSING
 
 TO_REDACT = {CONF_LATITUDE, CONF_LONGITUDE}
@@ -38,6 +39,21 @@ def _sampled(block: Any) -> int:
     except (TypeError, ValueError):
         return 0
     return sum(1 for b in data if b != MISSING)
+
+
+def _prediction(prediction: Prediction) -> dict[str, Any]:
+    """The prediction without its full distribution (a few quantiles instead)."""
+    dist = prediction.distribution
+    out = asdict(replace(prediction, distribution=None))
+    del out["distribution"]
+    quantiles = None
+    if dist is not None:
+        quantiles = {}
+        for q in (0.1, 0.25, 0.5, 0.75, 0.9):
+            value = dist.quantile(q)
+            quantiles[str(q)] = round(value, 1) if value is not None else None
+    out["distribution_quantiles"] = quantiles
+    return out
 
 
 async def async_get_config_entry_diagnostics(
@@ -66,7 +82,8 @@ async def async_get_config_entry_diagnostics(
             "returning": result.returning if result else None,
             "reason": result.reason if result else None,
             "active_model": result.active_model if result else None,
-            "last_prediction": asdict(prediction) if prediction else None,
+            "last_prediction": _prediction(prediction) if prediction else None,
+            "ensemble_weights": (snapshot.get("ensemble") or {}).get("w"),
             "score_records": [_record(r) for r in records[-DIAGNOSTICS_SCORE_RECORDS:]],
             "open_landmarks": _sampled(snapshot.get("open")),
             "gps_calibration": {

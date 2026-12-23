@@ -1,4 +1,4 @@
-"""Pure-Python prediction core of Home Return Predictor (no Home Assistant imports)."""
+"""Pure-Python prediction core of Homeward (no Home Assistant imports)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,7 @@ from .base import (
     PositionFix,
     Prediction,
     PresenceTransition,
-    ReturnModel,
 )
-from .bayes_model import KernelBayesReturnModel
 from .evidence import haversine_m
 from .maturity import MaturityReport
 from .model import PersonModel
@@ -24,7 +22,6 @@ def create_model(config: ModelConfig | None = None) -> PersonModel:
 
 __all__ = [
     "AbsenceEpisode",
-    "KernelBayesReturnModel",
     "MaturityReport",
     "ModelConfig",
     "ModelInput",
@@ -32,7 +29,6 @@ __all__ = [
     "PositionFix",
     "Prediction",
     "PresenceTransition",
-    "ReturnModel",
     "create_model",
     "haversine_m",
 ]

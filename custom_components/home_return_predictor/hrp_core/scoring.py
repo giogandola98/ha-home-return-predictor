@@ -20,8 +20,8 @@ from datetime import datetime, timedelta, tzinfo
 
 from .alarms import DEFAULT_STEP_MIN, AlarmResult, alarm_runs
 from .base import AbsenceEpisode
+from .baseline import DurationOnly, Predictor, checked_probability, is_trip
 from .episodes import EpisodeStore, minutes_between
-from .evaluation import DurationOnly, Predictor, checked_probability, is_trip
 from .types import Episode
 
 __all__ = [
@@ -79,6 +79,8 @@ class ScoreRecord:
     ``served`` is None when nothing was served (migrated / recorder episodes).
     ``habit`` holds the habit-only probabilities of the same landmarks (same byte
     encoding): the alarm rule falls back to them when nothing was served.
+    ``q25_n`` counts the landmarks where a q25 of the arrival was published while the
+    absence ran, ``q25_hits`` those where the arrival came earlier than it.
     """
 
     index: int
@@ -87,15 +89,20 @@ class ScoreRecord:
     base_brier: float
     served: bytes | None = None
     habit: bytes | None = None
+    q25_hits: int = 0
+    q25_n: int = 0
 
 
 def to_absence(episode: Episode, tz: tzinfo | None = None) -> AbsenceEpisode:
-    """Adapter to the evaluation ``Predictor`` input (the old type goes away in Phase 3).
+    """Adapter to the evaluation ``Predictor`` input.
 
-    The weekday is taken in ``tz`` (UTC when None); the holiday flag is not stored.
+    The weekday is taken in ``tz`` (UTC when None). A rest day on a weekday is a
+    holiday (``habit.to_episodes`` turns it back into the same day type).
     """
     left = episode.left_at.astimezone(tz) if tz is not None else episode.left_at
-    return AbsenceEpisode(episode.left_at, episode.returned_at, left.weekday(), False)
+    weekday = left.weekday()
+    holiday = episode.day_type == "r" and weekday < 5
+    return AbsenceEpisode(episode.left_at, episode.returned_at, weekday, holiday)
 
 
 def score_episode(

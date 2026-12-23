@@ -29,6 +29,6 @@ async def test_diagnostics(hass: HomeAssistant, loaded_entry: MockConfigEntry) -
     assert set(alice["gps_calibration"]) == {"counts", "pending"}
     assert data["house"]["occupied"] is True
     assert alice["last_prediction"]["reason"]["latitude"] == "**REDACTED**"
-    assert alice["active_model"] == "kernel_bayes"
+    assert alice["active_model"] == "ensemble"
     assert data["storage_schema"] == 3
     assert "challenger" not in data

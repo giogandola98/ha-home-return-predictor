@@ -29,9 +29,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components" / "home_return_predictor"))
 
-from hrp_core import KernelBayesReturnModel, ModelConfig, PresenceTransition  # noqa: E402
+from hrp_core import ModelConfig, PresenceTransition  # noqa: E402
 
 try:  # v0.4 only (see the module docstring)
+    from hrp_core import KernelBayesReturnModel  # type: ignore[attr-defined]  # noqa: E402
     from hrp_core.maturity import MAX_RESOLVED  # type: ignore[attr-defined]  # noqa: E402
 except ImportError:
     raise SystemExit("run this script from a v0.4.1 checkout (see its docstring)") from None

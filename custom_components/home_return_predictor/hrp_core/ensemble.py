@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import Any
 
 from .survival import Distribution
 
@@ -57,3 +58,34 @@ class Ensemble:
             raw, total = [1.0] * len(raw), float(len(raw))
         k = len(raw)
         self.weights = [(1 - ALPHA) * r / total + ALPHA / k for r in raw]
+
+    @classmethod
+    def equal(cls, k: int) -> Ensemble:
+        """``k`` experts at equal shares (the cold start)."""
+        return cls([1.0 / k] * k)
+
+    def to_dict(self) -> dict[str, Any]:
+        """``{"w": [...]}`` (JSON-safe), the ``ensemble`` block of the store."""
+        return {"w": list(self.weights)}
+
+    @classmethod
+    def from_dict(cls, data: Any, k: int) -> Ensemble:
+        """Restore :meth:`to_dict` output; ValueError unless it is a valid state.
+
+        Valid: exactly ``k`` finite numbers, each at least the fixed-share floor
+        ``ALPHA / k``, summing to 1 (within 1e-6). Anything else (another number of
+        experts, a hand-edited or corrupt block) raises: the caller starts over from
+        equal shares.
+        """
+        weights = data.get("w") if isinstance(data, dict) else None
+        if not isinstance(weights, list) or len(weights) != k:
+            raise ValueError(f"ensemble weights: expected a list of {k}")
+        if any(isinstance(w, bool) or not isinstance(w, int | float) for w in weights):
+            raise ValueError("ensemble weights: not numbers")
+        values = [float(w) for w in weights]
+        floor = ALPHA / k
+        if any(not math.isfinite(w) or w < floor * (1 - 1e-9) for w in values):
+            raise ValueError(f"ensemble weights: a weight is below the floor {floor:.6f}")
+        if abs(sum(values) - 1.0) > 1e-6:
+            raise ValueError("ensemble weights: they do not sum to 1")
+        return cls(values)

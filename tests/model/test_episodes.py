@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from model_helpers import CONFIG, approach_fixes, away_input, local
 
-from hrp_core import KernelBayesReturnModel, PresenceTransition
+from hrp_core import PersonModel, PresenceTransition
 from hrp_core.episodes import MAX_EPISODES, MIN_HOME_STAY_MINUTES, EpisodeStore, build_episodes
 from hrp_core.types import Episode
 
@@ -53,16 +53,18 @@ def test_duplicates_and_open_absence() -> None:
 
 
 def test_live_observation_matches_filters() -> None:
-    model = KernelBayesReturnModel(CONFIG)
+    model = PersonModel(CONFIG)
     model.observe_transition(PresenceTransition(local(DAY, 0), True))
     model.observe_transition(PresenceTransition(local(DAY, 60), False))
     assert model.observe_transition(PresenceTransition(local(DAY, 65), True)) is None
-    model.observe_transition(PresenceTransition(local(DAY, 120), False))
-    ep = model.observe_transition(PresenceTransition(local(DAY, 240), True), is_holiday=True)
-    assert ep is not None and ep.duration_minutes == 120 and ep.is_holiday
-    model.observe_transition(PresenceTransition(local(DAY, 300), False))
+    model.observe_transition(PresenceTransition(local(DAY, 120), False), is_holiday=True)
+    model.observe_transition(PresenceTransition(local(DAY, 240), True))
+    # closed once the stay at home is confirmed (here: by the next departure)
+    ep = model.observe_transition(PresenceTransition(local(DAY, 300), False))
+    assert ep is not None and ep.duration == timedelta(minutes=120) and ep.day_type == "r"
     model.observe_transition(PresenceTransition(local(DAY, 300 + 37 * 60), True))
-    assert len(model.episodes()) == 1 and len(model.trips()) == 1
+    model.resolve(local(DAY, 300 + 37 * 60 + MIN_HOME_STAY_MINUTES), True)
+    assert model.episode_counts() == {"e": 1, "t": 1, "x": 0}
 
 
 def test_holidays_marked() -> None:
@@ -91,30 +93,30 @@ def test_short_home_stay_does_not_split_absence() -> None:
 
 def test_live_short_home_stay_continues_absence() -> None:
     """Live: leaving again within MIN_HOME_STAY_MINUTES continues the same absence."""
-    model = KernelBayesReturnModel(CONFIG)
+    model = PersonModel(CONFIG)
     left = local(DAY, 8 * 60)
     model.observe_transition(PresenceTransition(local(DAY, 0), True))
     model.observe_transition(PresenceTransition(left, False))
     for minute in range(8 * 60 + 150, 8 * 60 + 240, 10):  # far from home: no return expected
         inp = away_input(DAY, 8 * 60, minute, approach_fixes(local(DAY, minute), 40_000, 0.0))
         model.observe_gps(inp, model.predict(inp))
-    pending = list(model._calib_pending)  # GPS calibration observations
+    pending = list(model.gps.pending)  # GPS calibration observations
     assert pending
     blip = left + timedelta(minutes=240)
     model.observe_transition(PresenceTransition(blip, True))
     model.resolve(blip + timedelta(minutes=2), True)
     model.observe_transition(PresenceTransition(blip + timedelta(minutes=3), False))
-    assert model.episodes() == [] and model.away_since == left
-    assert model._calib_pending == pending  # nothing settled against the blip
-    before = model.calibrator.to_dict()
+    assert model.store.all() == [] and model.away_since == left
+    assert model.gps.pending == pending  # nothing settled against the blip
+    before = model.gps.calibrator.to_dict()
     # The real return settles everything against the real arrival.
     back = left + timedelta(minutes=540)
-    ep = model.observe_transition(PresenceTransition(back, True))
-    assert ep is not None and ep.duration_minutes == 540
-    model.resolve(back + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)
-    assert model._calib_pending == []
-    assert model.calibrator.to_dict() != before  # horizons elapsed: "not returned" counted
-    assert len(model.episodes()) == 1
+    model.observe_transition(PresenceTransition(back, True))
+    ep = model.resolve(back + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)
+    assert ep is not None and ep.duration == timedelta(minutes=540)
+    assert model.gps.pending == []
+    assert model.gps.calibrator.to_dict() != before  # horizons elapsed: "not returned" counted
+    assert model.episode_counts()["e"] == 1
 
 
 # --------------------------------------------------------------------------

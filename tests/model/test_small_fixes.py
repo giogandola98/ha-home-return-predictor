@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from hrp_core import KernelBayesReturnModel, ModelConfig, ModelInput, PositionFix
+from hrp_core import ModelConfig, ModelInput, PersonModel, PositionFix
 from hrp_core.base import PresenceTransition
 from hrp_core.evidence import (
     APPROACH_CLASSES,
@@ -95,7 +95,7 @@ def test_lr_counts_decay_towards_the_defaults() -> None:
 
 def test_holiday_is_judged_on_the_departure_day() -> None:
     tz = UTC
-    model = KernelBayesReturnModel(ModelConfig(timezone=tz))
+    model = PersonModel(ModelConfig(timezone=tz))
     start = datetime(2026, 1, 5, 8, 0, tzinfo=tz)  # Monday
     transitions = []
     for i in range(56):
@@ -117,7 +117,7 @@ def test_holiday_is_judged_on_the_departure_day() -> None:
     # the calendar flag of "now" no longer matters: the departure day was a holiday
     assert prior(False) == pytest.approx(prior(True))
     # and it is treated like a rest day (back soon), unlike a plain working Tuesday
-    plain = KernelBayesReturnModel(ModelConfig(timezone=tz))
+    plain = PersonModel(ModelConfig(timezone=tz))
     plain.load_history(transitions)
     plain.observe_transition(PresenceTransition(left, False), is_holiday=False)
     inp = ModelInput(now=now, is_home=False, left_at=left, is_holiday=True)

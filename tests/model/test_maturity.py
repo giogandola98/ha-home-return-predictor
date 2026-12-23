@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -304,3 +305,31 @@ def test_observed_days_follow_the_local_timezone() -> None:
     assert _report([late, early], []).observed_days == 2  # UTC: 2 and 3 March
     rome = _report([late, early], [], tz=ZoneInfo("Europe/Rome"))
     assert rome.observed_days == 1  # both depart on 3 March local time
+
+
+# ------------------------------------------- served Brier skill, q25 coverage (Task 13)
+def _truth(ep: Episode) -> list[float]:
+    return [1.0 if m <= HORIZON else 0.0 for m in _mtr(ep)]
+
+
+def test_served_brier_skill_is_read_from_the_served_bytes() -> None:
+    a, b = _ep(0, 300), _ep(1, 300)
+    base = sum((0.5 - y) ** 2 for y in _truth(a))  # a duration baseline of 0.5 everywhere
+    perfect = _record(a, _truth(a), bb=base)
+    habit_only = _record(b, None, habit=_truth(b), bb=base)
+    report = _report([a, b], [perfect, habit_only])
+    assert report.served_brier_skill == pytest.approx(1.0)  # only the served record counts
+    halves = _record(a, [0.5] * perfect.n, bb=base)
+    assert _report([a], [halves]).served_brier_skill == pytest.approx(0.0, abs=1e-9)
+    assert _report([b], [habit_only]).served_brier_skill is None
+
+
+def test_arrival_q25_coverage_pools_the_landmark_counts() -> None:
+    a, b, c = _ep(0, 300), _ep(1, 300), _ep(2, 300)
+    recs = [
+        replace(_record(a, _truth(a)), q25_hits=3, q25_n=10),
+        replace(_record(b, _truth(b)), q25_hits=2, q25_n=10),
+        _record(c, _truth(c)),  # nothing published: not counted
+    ]
+    assert _report([a, b, c], recs).arrival_q25_coverage == pytest.approx(0.25)
+    assert _report([c], recs[2:]).arrival_q25_coverage is None
