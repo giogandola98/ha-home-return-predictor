@@ -291,3 +291,16 @@ def test_arrival_distribution_is_a_distribution() -> None:
     assert type(cut) is Distribution  # kinematic fields do not survive a truncation
     assert not hasattr(cut, "source") and not hasattr(cut, "kinematic_mass")
     assert a.mix([a], [1, 1]).cdf(300) == pytest.approx(0.5)
+
+
+def test_the_travel_bound_is_a_gps_source_only_when_it_bites() -> None:
+    """M-a: a known distance whose bound removes no habit mass leaves the source habit."""
+    from hrp_core.survival import first_arrival
+
+    base = ArrivalDistribution(tuple(0.0 if x < 80 else (0.5 if x < 480 else 1.0) for x in GRID))
+    loose = apply_evidence(base, horizon_minutes=90, min_minutes=30)  # habit cdf(30) = 0
+    assert loose.min_minutes == 30 and loose.source == "habit"
+    tight = apply_evidence(base, horizon_minutes=90, min_minutes=120)  # cuts the 80-min mass
+    assert tight.source == "gps"
+    assert first_arrival([loose, loose]).source == "habit"
+    assert first_arrival([loose, tight]).source == "gps"

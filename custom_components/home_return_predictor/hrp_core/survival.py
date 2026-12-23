@@ -140,11 +140,14 @@ class ArrivalDistribution(Distribution):
 
     kinematic_mass: float = 0.0  # share put on the GPS ETA
     min_minutes: float = 0.0  # physical lower bound applied (0 = none)
+    bound_mass: float = 0.0  # habit mass before ``min_minutes`` (removed by the bound)
 
     @property
     def source(self) -> str:
-        """``gps`` when the position changed the distribution, else ``habit``."""
-        return "gps" if self.kinematic_mass > 0.01 or self.min_minutes > 0 else "habit"
+        """``gps`` when the position changed the distribution (a kinematic share, or a
+        travel bound that removed habit mass), else ``habit``: the one GPS-source rule
+        of the person's ``eta_source`` and the house ``source``."""
+        return "gps" if self.kinematic_mass > 0.01 or self.bound_mass > 0.01 else "habit"
 
 
 def _monotone(values: Sequence[float]) -> tuple[float, ...]:
@@ -469,7 +472,12 @@ def apply_evidence(
         else:
             values = _rescale_inside(values, habit.cdf(h), pi, h)
     values = _truncate(values, m0)
-    return ArrivalDistribution(_monotone(values), kinematic_mass=kinematic, min_minutes=m0)
+    return ArrivalDistribution(
+        _monotone(values),
+        kinematic_mass=kinematic,
+        min_minutes=m0,
+        bound_mass=habit.cdf(m0) if m0 > 0 else 0.0,
+    )
 
 
 def _rescale_inside(values: list[float], inside: float, pi: float, h: float) -> list[float]:
@@ -500,6 +508,7 @@ def first_arrival(dists: Iterable[Distribution]) -> ArrivalDistribution | None:
         _monotone(values),
         kinematic_mass=max(getattr(d, "kinematic_mass", 0.0) for d in items),
         min_minutes=min(getattr(d, "min_minutes", 0.0) for d in items),
+        bound_mass=max(getattr(d, "bound_mass", 0.0) for d in items),
     )
 
 
