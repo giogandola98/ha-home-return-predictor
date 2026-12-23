@@ -13,12 +13,17 @@ observation rules stay:
 - ``warm`` re-learns the counts from recorded fixes over the stored absences.
 
 Persisted as ``{"lr": ..., "pending": ..., "segments": ...}`` (the 0.5.0 layout).
-Standard library only.
+
+The second half of the module is the Task 14 core (spec §4.6), not wired yet: the 8
+cells (motion x band), ``cell_of``, the per-cell offset-logistic intercept
+``CellCalibration`` and ``posterior``. Standard library only.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import math
+from collections import deque
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -26,6 +31,8 @@ from .base import PositionFix
 from .episodes import minutes_between, to_utc
 from .evidence import (
     EXTENDED_WINDOW_FACTOR,
+    NEAR_DISTANCE_M,
+    PRIOR_CLAMP,
     CalibrationSegments,
     LRCalibrator,
     PendingObservation,
@@ -156,3 +163,189 @@ class GpsCalibration:
         except (TypeError, ValueError):
             gps.segments = CalibrationSegments()
         return gps
+
+
+# ============================================================ Task 14: 8 GPS cells
+# Motion {approach, still, receding, silent} x band {near <= NEAR_DISTANCE_M, far}.
+# The speed sub-classes go: the speed already enters through the kinematic ETA.
+MOTIONS: tuple[str, ...] = ("approach", "still", "receding", "silent")
+BANDS: tuple[str, ...] = ("near", "far")
+CELLS: tuple[str, ...] = tuple(f"{m}_{b}" for m in MOTIONS for b in BANDS)
+# evidence.CLASS_NAMES (and the coarse names themselves) -> motion
+_MOTION_OF: dict[str, str] = {
+    "away_fast": "receding",
+    "away": "receding",
+    "receding": "receding",
+    "still": "still",
+    "approach_slow": "approach",
+    "approach": "approach",
+    "approach_fast": "approach",
+    "silent": "silent",
+}
+# Default likelihood ratio per cell: the 0.4.1 DEFAULT_LR of the matching unsuffixed
+# class (approach, still, away, silent), so the start equals today's behaviour.
+CELL_DEFAULT_LR: dict[str, float] = {
+    "approach_near": 8.0,
+    "approach_far": 4.0,
+    "still_near": 1.2,
+    "still_far": 1.0,
+    "receding_near": 0.8,
+    "receding_far": 0.5,
+    "silent_near": 2.0,
+    "silent_far": 0.8,
+}
+BUFFER_SIZE = 200  # last observations kept per cell
+INTERCEPT_BOUND = math.log(50.0)  # |b| <= ln 50
+PRIOR_VARIANCE = 1.0  # b ~ N(b0, PRIOR_VARIANCE), spec §4.6
+_OFFSET_BOUND = math.log((1.0 - PRIOR_CLAMP) / PRIOR_CLAMP)  # habit clamp 0.02..0.98
+_Z_DECIMALS = 4
+_NEWTON_STEPS = 50
+_NEWTON_TOL = 1e-10
+
+
+def cell_of(motion: str | None, distance_m: float | None) -> str | None:
+    """GPS cell of the evidence; None without any (no motion and no distance).
+
+    ``motion`` is an ``evidence.CLASS_NAMES`` class (or a coarse motion name); None with a
+    known distance is ``silent``. Without a distance the band is ``far`` (as the 0.4.1
+    keys). An unknown motion or a non-finite distance gives None.
+    """
+    if distance_m is not None and not math.isfinite(distance_m):
+        return None
+    if motion is None:
+        if distance_m is None:
+            return None
+        motion = "silent"
+    coarse = _MOTION_OF.get(motion)
+    if coarse is None:
+        return None
+    near = distance_m is not None and distance_m <= NEAR_DISTANCE_M
+    return f"{coarse}_{'near' if near else 'far'}"
+
+
+def _sigmoid(z: float) -> float:
+    if z >= 0:
+        return 1.0 / (1.0 + math.exp(-z))
+    e = math.exp(z)
+    return e / (1.0 + e)
+
+
+def _clamp(x: float, bound: float) -> float:
+    return min(max(x, -bound), bound)
+
+
+def habit_offset(p_habit: float) -> float:
+    """The offset of the logistic model: logit of the habit probability clamped to 0.02..0.98."""
+    p = min(max(p_habit, PRIOR_CLAMP), 1.0 - PRIOR_CLAMP)
+    return math.log(p / (1.0 - p))
+
+
+def _finite_number(x: Any) -> bool:
+    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+class CellCalibration:
+    """Offset-logistic intercept of one cell: ``P(return <= H) = sigmoid(logit p_habit + b)``.
+
+    ``b`` is the MAP estimate under ``b ~ N(b0, PRIOR_VARIANCE)`` on the last BUFFER_SIZE
+    observations ``(logit p_habit, outcome)``, bounded to ``|b| <= ln 50``. The log
+    posterior is strictly concave, so the bounded optimum is the clamped unconstrained one.
+    """
+
+    def __init__(self, b0: float) -> None:
+        self.b0 = _clamp(b0, INTERCEPT_BOUND) if math.isfinite(b0) else 0.0
+        self._z: deque[float] = deque(maxlen=BUFFER_SIZE)
+        self._o: deque[bool] = deque(maxlen=BUFFER_SIZE)
+        self._b: float | None = None
+
+    def observe(self, logit_prior: float, outcome: bool) -> None:
+        """Add one observation; the offset is clamped to the habit clamp, non-finite ignored."""
+        if not _finite_number(logit_prior):
+            return
+        # rounded as stored, so a restored cell fits exactly the same intercept
+        self._z.append(round(_clamp(float(logit_prior), _OFFSET_BOUND), _Z_DECIMALS))
+        self._o.append(bool(outcome))
+        self._b = None
+
+    def __len__(self) -> int:
+        return len(self._z)
+
+    def intercept(self) -> float:
+        """The current intercept ``b`` (1-D Newton MAP, cached until the next observation)."""
+        if self._b is None:
+            self._b = self._fit()
+        return self._b
+
+    def _fit(self) -> float:
+        b = self.b0
+        if not self._z:
+            return b
+        data = list(zip(self._z, self._o, strict=True))
+        for _ in range(_NEWTON_STEPS):
+            grad = -(b - self.b0) / PRIOR_VARIANCE
+            hess = 1.0 / PRIOR_VARIANCE
+            for z, o in data:
+                s = _sigmoid(z + b)
+                grad += (1.0 if o else 0.0) - s
+                hess += s * (1.0 - s)
+            step = grad / hess
+            # beyond the bound, with the gradient pointing outward: the bound is the optimum
+            nxt = b + step
+            if abs(nxt) > INTERCEPT_BOUND + 1.0:
+                nxt = math.copysign(INTERCEPT_BOUND + 1.0, nxt)
+            if abs(nxt - b) < _NEWTON_TOL:
+                b = nxt
+                break
+            b = nxt
+        return _clamp(b, INTERCEPT_BOUND)
+
+    # ------------------------------------------------------------- persistence
+    def to_dict(self) -> dict[str, list[Any]]:
+        """``{"z": [logit priors], "o": [0/1 outcomes]}`` (spec §4.3 layout)."""
+        return {"z": list(self._z), "o": [1 if o else 0 for o in self._o]}
+
+    @classmethod
+    def from_dict(cls, data: Any, b0: float) -> CellCalibration:
+        """Restore :meth:`to_dict` output; anything malformed gives the defaults (no data).
+
+        A buffer longer than BUFFER_SIZE keeps its last BUFFER_SIZE observations.
+        """
+        cal = cls(b0)
+        if not isinstance(data, dict):
+            return cal
+        zs, os_ = data.get("z"), data.get("o")
+        if not isinstance(zs, list) or not isinstance(os_, list) or len(zs) != len(os_):
+            return cal
+        if not all(_finite_number(z) for z in zs):
+            return cal
+        if not all(isinstance(o, int) and o in (0, 1) for o in os_):
+            return cal
+        for z, o in zip(zs[-BUFFER_SIZE:], os_[-BUFFER_SIZE:], strict=True):
+            cal.observe(float(z), bool(o))
+        return cal
+
+
+def default_calibrations() -> dict[str, CellCalibration]:
+    """One calibration per cell at ``b0 = ln(CELL_DEFAULT_LR)``."""
+    return {cell: CellCalibration(math.log(CELL_DEFAULT_LR[cell])) for cell in CELLS}
+
+
+def calibrations_to_dict(cals: Mapping[str, CellCalibration]) -> dict[str, Any]:
+    """The ``gps.cells`` block: one :meth:`CellCalibration.to_dict` per cell."""
+    return {cell: cals[cell].to_dict() for cell in CELLS if cell in cals}
+
+
+def calibrations_from_dict(data: Any) -> dict[str, CellCalibration]:
+    """Restore the ``gps.cells`` block; a missing or corrupt cell starts from its default."""
+    block = data if isinstance(data, dict) else {}
+    return {
+        cell: CellCalibration.from_dict(block.get(cell), math.log(CELL_DEFAULT_LR[cell]))
+        for cell in CELLS
+    }
+
+
+def posterior(p_habit: float, cell: CellCalibration | None) -> float:
+    """``sigmoid(logit p_habit + b)`` of the cell in force; the habit itself without one."""
+    if cell is None:
+        return p_habit
+    return _sigmoid(habit_offset(p_habit) + cell.intercept())
