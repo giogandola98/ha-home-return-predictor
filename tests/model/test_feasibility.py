@@ -14,7 +14,8 @@ import pytest
 from model_helpers import CONFIG, away_input, local, next_weekday
 
 from hrp_core import PersonModel, PositionFix
-from hrp_core.evidence import MAX_TRAVEL_SPEED_KMH, min_travel_minutes
+from hrp_core.evidence import MAX_TRAVEL_SPEED_KMH, fuse_probability, min_travel_minutes
+from hrp_core.survival import apply_evidence
 from hrp_core.synthetic import DEFAULT_START, fixed_schedule_person, replay_online
 
 FAR_M = 1_102_970.0  # the real case: ~1103 km from home
@@ -70,6 +71,17 @@ def test_elapsed_time_since_fix_is_credited(trained: PersonModel) -> None:
     older = PositionFix(now - timedelta(minutes=minimum - 30), FAR_M, 15.0)
     pred = trained.predict(replace(base, last_fix=older))
     assert pred.reason["feasible"] is True and pred.probability > 0.0
+    # 30 min still to cover: the habit, with the "silent" evidence of the quiet phone,
+    # truncated at 30 min
+    h = CONFIG.horizon_minutes
+    habit = trained.predict(base).distribution
+    assert pred.evidence_key == "silent"
+    pi = fuse_probability(habit.cdf(h), trained.gps.likelihood_ratio("silent"))
+    expected = apply_evidence(habit, horizon_minutes=h, pi=pi).truncate(30.0)
+    assert pred.distribution.values == pytest.approx(expected.values, abs=1e-9)
+    assert pred.probability == pytest.approx(expected.cdf(h), abs=1e-9)
+    assert pred.distribution.cdf(30.0) == 0.0
+    assert pred.reason["min_travel_minutes"] == pytest.approx(30.0, abs=0.1)
 
 
 def test_stale_last_fix_still_caps_when_phone_is_quiet(trained: PersonModel) -> None:

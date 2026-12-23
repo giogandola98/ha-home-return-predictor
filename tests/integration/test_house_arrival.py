@@ -151,3 +151,20 @@ async def test_next_arrival_is_the_configured_quantile_of_the_served_distributio
     state = hass.states.get(NEXT).state
     expected = data.house.arrival_now + timedelta(minutes=max(minutes, 2))
     assert abs(dt_util.parse_datetime(state) - expected) < timedelta(seconds=1)
+
+
+async def test_published_probability_state_is_f_of_h(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """A16 at the sensor: the published state is F(H) of the served distribution."""
+    entry = await _setup(hass, {})
+    coordinator = entry.runtime_data
+    await _leave(hass, ALICE, "Alice")
+    horizon = coordinator.model_config.horizon_minutes
+    for _ in range(4):  # a few updates along the absence
+        freezer.tick(timedelta(minutes=50))
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        dist = coordinator.data.persons[ALICE].prediction.distribution
+        state = float(hass.states.get("sensor.alice_return_probability").state)
+        assert state == round(dist.cdf(horizon) * 100, 1)
