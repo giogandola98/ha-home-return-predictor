@@ -15,16 +15,19 @@ from collections.abc import Iterable, Sequence
 from datetime import date, tzinfo
 
 from .base import AbsenceEpisode
+from .types import Episode
+
+_Departure = AbsenceEpisode | Episode  # anything with an aware ``left_at``
 
 
-def _local_date(episode: AbsenceEpisode, tz: tzinfo) -> date:
+def _local_date(episode: _Departure, tz: tzinfo) -> date:
     return episode.left_at.astimezone(tz).date()
 
 
 def observed_days(
-    episodes: Sequence[AbsenceEpisode],
+    episodes: Sequence[_Departure],
     tz: tzinfo,
-    trips: Iterable[AbsenceEpisode] = (),
+    trips: Iterable[_Departure] = (),
 ) -> list[date]:
     """Sorted distinct local dates with at least one non-trip departure."""
     skip = set(trips)
@@ -36,12 +39,17 @@ class EvidenceClock:
 
     def __init__(
         self,
-        episodes: Sequence[AbsenceEpisode],
+        episodes: Sequence[_Departure],
         tz: tzinfo,
-        trips: Iterable[AbsenceEpisode] = (),
+        trips: Iterable[_Departure] = (),
     ) -> None:
         self._dates = [_local_date(e, tz) for e in episodes]
         self._days = observed_days(episodes, tz, trips)
+
+    @property
+    def days(self) -> tuple[date, ...]:
+        """The observed days, sorted."""
+        return tuple(self._days)
 
     def age_days(self, index: int) -> float:
         """Observed days strictly after the day of ``episodes[index]``."""
