@@ -102,15 +102,15 @@ start-up does not raise it.
 ### Numbers
 
 `python scripts/evaluate.py --scenario all --check baseline thresholds` (seeds 1–3,
-also the CI gate). The habit side is unchanged from 0.6.0 (A1–A5: same values). The
+also the CI gate). The habit side is unchanged from 0.6.0 (A1–A5: same values; the gate is about 2.5 minutes longer for A12). The
 house is new (A12, the couple scenario, both partners replayed as one house, 10-minute
 landmarks of every empty period):
 
 | q25 coverage of the house's first arrival (target 0.25) | seed 1 | seed 2 | seed 3 |
 |---|---|---|---|
-| independent persons (0.6.0) | 0.090 | 0.092 | A12_S3_IND |
-| 0.7.0 (learnt `ρ`, same car) | 0.112 | 0.115 | A12_S3 |
-| each partner's own q25, same steps | 0.134 | 0.150 | A12_S3_OWN |
+| independent persons (0.6.0) | 0.090 | 0.092 | 0.078 |
+| 0.7.0 (learnt `ρ`, same car) | 0.112 | 0.115 | 0.100 |
+| each partner's own q25, same steps | 0.134 | 0.150 | 0.125 |
 
 The house aggregation moves the coverage towards 0.25 and stays within 0.08 of the
 coverage of its inputs. The absolute 0.25 is not reached on the synthetic schedules:
