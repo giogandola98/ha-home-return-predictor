@@ -225,11 +225,11 @@ def test_incremental_baseline_matches_the_plain_one() -> None:
 
 def test_rescore_of_the_window_at_5000_episodes_is_bounded() -> None:
     model = PersonModel.from_dict({"episodes": _store(5000).to_columns()}, CONFIG)
-    start = time.perf_counter()
+    start = time.process_time()  # CPU time: robust to a parallel run (-n 2) or load
     assert model.rescore() == 60
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
     assert model.maturity(0.6).scored_absences == 60
-    assert elapsed < 30.0, elapsed  # measured in the Task 9 report
+    assert elapsed < 30.0, elapsed  # bound of the Task 9 report; 0.6.0: ~21 s CPU
 
 
 @pytest.mark.parametrize("only", [None, set()])
