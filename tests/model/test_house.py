@@ -260,7 +260,7 @@ def couple_replay():
 
 
 def test_a12a_the_learnt_rho_tracks_the_true_co_arrival_rate(couple_replay) -> None:
-    """Fix round 1 ruling (a): within 0.10 of the rate of the timelines, same definition
+    """A12a (fix round 2): within 0.05 of the rate of the timelines, same definition
     (first arrivals into the empty house, the other within 5 min, not in the same car)."""
     r = couple_replay
     assert r.co_total > 20 and r.true_total > 20
@@ -268,7 +268,8 @@ def test_a12a_the_learnt_rho_tracks_the_true_co_arrival_rate(couple_replay) -> N
 
 
 def test_a12b_the_learnt_rho_scores_no_worse_than_either_extreme(couple_replay) -> None:
-    """Fix round 1 ruling (b): Brier of F(H) against the house outcome, same steps."""
+    """A12b (fix round 2): Brier of F(H) against the house outcome, same steps, no
+    worse than the better of rho 0 and rho 1 (no margin)."""
     r = couple_replay
     assert r.brier_n > 3000
     assert r.brier <= min(r.brier_zero, r.brier_one) + A12_BRIER_MARGIN
@@ -297,6 +298,25 @@ def test_a12_checks_discriminate() -> None:
         brier_one_sum=2.0,
     )
     assert [c.ok for c in house_checks([(1, off)])] == [False, False]
+
+
+FORCED_DAYS = 60  # enough first arrivals, a third of the full replay's time
+
+
+@pytest.mark.parametrize("forced", [0.0, 1.0])
+def test_a12_rejects_a_forced_rho(forced: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate discriminates: a replay whose learner always serves ``forced`` (test
+    hook on ``CoArrival.rho``) fails A12a; rho 1 also fails A12b (rho 0 ties B0)."""
+    monkeypatch.setattr(CoArrival, "rho", lambda self: forced)
+    r = replay_house(
+        couple_scenario_pair(1), ModelConfig(timezone=DEFAULT_TZ), until_days=FORCED_DAYS
+    )
+    assert r.rho == forced and r.true_total > 20
+    rho_check, brier_check = house_checks([(1, r)])
+    assert not rho_check.ok
+    if forced == 1.0:
+        assert r.brier == r.brier_one > r.brier_zero
+        assert not brier_check.ok
 
 
 def test_pooled_rho_comes_from_the_pooled_counts() -> None:

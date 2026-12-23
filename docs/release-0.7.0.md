@@ -122,8 +122,9 @@ landmarks of every empty period):
 
 Brier of the house probability within the horizon, pooled over 16 858 steps: 0.0458
 with the learnt `ρ`, 0.0463 with `ρ = 0` (0.6.0's independence), 0.0476 with `ρ = 1`.
-The gate requires the learnt `ρ` within 0.10 of the true rate on every seed and its
-Brier no worse than the better extreme plus 0.002.
+The gate requires the learnt `ρ` within 0.05 of the true rate on every seed (a fixed
+`ρ = 0` or `ρ = 1` fails it) and its pooled Brier no worse than the better extreme, with
+no margin.
 
 Without the departure rule the learnt `ρ` was 0.37–0.43: the synthetic phones report
 every few minutes, so the GPS co-location sees only about a third of the trips made

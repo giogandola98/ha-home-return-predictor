@@ -736,8 +736,8 @@ def replay_full(
 
 # ------------------------------------------------------------ house replay (A12)
 A12_TARGET, A12_TOLERANCE = 0.25, 0.08  # house q25 coverage 0.25 +- 0.08 (informative)
-A12_RHO_TOLERANCE = 0.10  # (a) per seed: |learnt rho - true co-arrival rate|
-A12_BRIER_MARGIN = 0.002  # (b) pooled: Brier(learnt rho) <= min(Brier(0), Brier(1)) + this
+A12_RHO_TOLERANCE = 0.05  # (a) per seed: |learnt rho - true co-arrival rate|
+A12_BRIER_MARGIN = 0.0  # (b) pooled: Brier(learnt rho) <= min(Brier(0), Brier(1)), no margin
 A12_COLOCATION_LOOKBACK_MIN, A12_COLOCATION_PROBE_MIN = 10, 2
 
 
@@ -946,10 +946,10 @@ def replay_house(
 
 
 def house_checks(results: Sequence[tuple[int, HouseReplay]], scope: str = "couple") -> list[Check]:
-    """A12 as ruled (fix round 1), on the synthetic couple: (a) per seed, the learnt rho
+    """A12 as ruled (fix rounds 1-2), on the synthetic couple: (a) per seed, the learnt rho
     within ``A12_RHO_TOLERANCE`` of the true co-arrival rate of the timelines; (b)
     pooled, the Brier of the house F(H) with the learnt rho no worse than the better of
-    rho 0 and rho 1 plus ``A12_BRIER_MARGIN``. The q25 coverage and the literal band
+    rho 0 and rho 1 (``A12_BRIER_MARGIN`` = 0, fix round 2). The q25 coverage and the literal band
     (``a12_literal``) are informative."""
     checks = []
     total = HouseReplay()
