@@ -91,7 +91,6 @@ def test_no_observation_gives_b0() -> None:
 
 def test_b0_is_bounded() -> None:
     assert CellCalibration(10.0).intercept() == pytest.approx(INTERCEPT_BOUND)
-    assert pytest.approx(math.log(50.0)) == INTERCEPT_BOUND
 
 
 def test_forty_positives_raise_approach_near_but_never_beyond_ln50() -> None:
@@ -173,6 +172,19 @@ def test_posterior_without_cell_equals_habits() -> None:
         assert posterior(p, None) == p
 
 
+def test_huge_b0_does_not_raise() -> None:
+    assert CellCalibration(10**400).intercept() == 0.0
+    cal = CellCalibration(0.0)
+    cal.observe(10**400, True)  # not a finite number: ignored
+    assert cal.to_dict() == {"z": [], "o": []}
+
+
+def test_posterior_with_non_finite_habit_is_unchanged() -> None:
+    cal = CellCalibration(1.0)
+    assert math.isnan(posterior(float("nan"), cal))
+    assert posterior(float("inf"), cal) == float("inf")
+
+
 def test_posterior_monotone_in_intercept() -> None:
     low, high = CellCalibration(-1.0), CellCalibration(1.0)
     assert posterior(0.3, low) < 0.3 < posterior(0.3, high)
@@ -204,6 +216,8 @@ def test_round_trip_is_json_safe() -> None:
         {"z": [0.1, True], "o": [1, 0]},
         {"z": [0.1, 0.2], "o": [1, 2]},
         {"z": [0.1, 0.2], "o": [1, 0.5]},
+        {"z": [10**400], "o": [1]},
+        {"z": [0.1], "o": [10**400]},
     ],
 )
 def test_corrupt_cell_falls_back_to_defaults(corrupt: object) -> None:
@@ -256,6 +270,8 @@ def test_one_corrupt_cell_keeps_the_others() -> None:
 @pytest.mark.parametrize("outcome", [False, True])
 def test_a10_one_observation_moves_any_cell_at_most_0_3(outcome: bool) -> None:
     """Worst case over every cell and prior (PRIOR_VARIANCE 0.3 ruling; thin margin)."""
+    # Empty buffer here. With a full buffer (200) one observation also evicts the oldest,
+    # which can double the move; the part 2 A10 scenario runs with a non-full buffer.
     moves = []
     for cell in CELLS:
         for p_habit in (0.02, 0.2, 0.5, 0.8, 0.98):

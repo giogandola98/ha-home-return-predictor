@@ -244,7 +244,13 @@ def habit_offset(p_habit: float) -> float:
 
 
 def _finite_number(x: Any) -> bool:
-    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+    """A real, finite int/float (not bool); a huge int that overflows a float is not."""
+    if not isinstance(x, int | float) or isinstance(x, bool):
+        return False
+    try:
+        return math.isfinite(float(x))
+    except (OverflowError, ValueError, TypeError):
+        return False
 
 
 class CellCalibration:
@@ -256,7 +262,7 @@ class CellCalibration:
     """
 
     def __init__(self, b0: float) -> None:
-        self.b0 = _clamp(b0, INTERCEPT_BOUND) if math.isfinite(b0) else 0.0
+        self.b0 = _clamp(float(b0), INTERCEPT_BOUND) if _finite_number(b0) else 0.0
         self._z: deque[float] = deque(maxlen=BUFFER_SIZE)
         self._o: deque[bool] = deque(maxlen=BUFFER_SIZE)
         self._b: float | None = None
@@ -348,7 +354,10 @@ def calibrations_from_dict(data: Any) -> dict[str, CellCalibration]:
 
 
 def posterior(p_habit: float, cell: CellCalibration | None) -> float:
-    """``sigmoid(logit p_habit + b)`` of the cell in force; the habit itself without one."""
-    if cell is None:
+    """``sigmoid(logit p_habit + b)`` of the cell in force; the habit itself without one.
+
+    Callers pass a finite ``p_habit``; a non-finite one is returned unchanged.
+    """
+    if cell is None or not math.isfinite(p_habit):
         return p_habit
     return _sigmoid(habit_offset(p_habit) + cell.intercept())
