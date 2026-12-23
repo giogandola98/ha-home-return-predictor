@@ -130,10 +130,10 @@ landmarks of every empty period):
 |---|---|---|---|
 | learnt `ρ` | 0.090 | 0.102 | 0.112 |
 | true co-arrival rate (independent trips, the other within 5 min) | 0.081 | 0.105 | 0.105 |
-| q25 coverage: independent (0.6.0) / 0.7.0 / persons (informative) | 0.090 / 0.097 / 0.134 | 0.092 / 0.099 / 0.150 | 0.078 / 0.083 / 0.125 |
+| q25 coverage: independent (0.6.0) / 0.7.0 / persons (informative) | 0.091 / 0.097 / 0.135 | 0.093 / 0.100 / 0.152 | 0.078 / 0.084 / 0.126 |
 
-Brier of the house probability within the horizon, pooled over 16 858 steps: 0.0458
-with the learnt `ρ`, 0.0463 with `ρ = 0` (0.6.0's independence), 0.0476 with `ρ = 1`.
+Brier of the house probability within the horizon, pooled over 16 858 steps: 0.0455
+with the learnt `ρ`, 0.0460 with `ρ = 0` (0.6.0's independence), 0.0476 with `ρ = 1`.
 The gate requires the learnt `ρ` within 0.05 of the true rate on every seed (a fixed
 `ρ = 0` or `ρ = 1` fails it) and its pooled Brier no worse than the better extreme, with
 no margin.
