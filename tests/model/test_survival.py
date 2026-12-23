@@ -1,4 +1,4 @@
-"""Arrival-time distribution per person and for the house."""
+"""Survival core: the distribution, residual smoothing, long tail; arrival (ported)."""
 
 from __future__ import annotations
 
@@ -8,13 +8,19 @@ import pytest
 from model_helpers import approach_fixes
 
 from hrp_core import KernelBayesReturnModel, ModelConfig, ModelInput, PositionFix
-from hrp_core.arrival import (
+from hrp_core.base import PresenceTransition
+from hrp_core.clock import EvidenceClock
+from hrp_core.experts import Situation, prepare
+from hrp_core.survival import (
     GRID,
     ArrivalDistribution,
+    Distribution,
     first_arrival,
+    from_residuals,
+    long_tail,
     with_evidence,
 )
-from hrp_core.base import PresenceTransition
+from hrp_core.types import Episode
 
 TZ = UTC
 D0 = datetime(2026, 9, 1, 8, 0, tzinfo=TZ)
@@ -141,3 +147,130 @@ def test_approach_moves_the_whole_in_horizon_mass_onto_the_eta() -> None:
         base, prior=0.5, p_bayes=0.4, eta_minutes=None, min_minutes=None, horizon_minutes=90
     )
     assert still.values == base.values
+
+
+# --- survival core (Task 11) ---
+
+
+def _dist(f) -> Distribution:
+    return Distribution(tuple(f(x) for x in GRID))
+
+
+def _ep(left: datetime, minutes: float) -> Episode:
+    return Episode(left, left + timedelta(minutes=minutes), "e", "w", "l")
+
+
+def _situation(left: datetime, minutes: float) -> Situation:
+    return Situation(left, left + timedelta(minutes=minutes), "w")
+
+
+def _tail() -> Distribution:
+    return long_tail(prepare([], None, TZ), _situation(D0, 30))
+
+
+def test_grid_shape() -> None:
+    assert GRID[0] == 0.0 and GRID[1] == 5.0 and GRID[288] == 1440.0
+    assert GRID[289] == 1470.0 and GRID[-1] == 14 * 1440.0
+    assert all(a < b for a, b in zip(GRID, GRID[1:], strict=False))
+
+
+def test_residual_distribution_is_monotone_from_zero() -> None:
+    d = from_residuals([(60.0, 1.0), (300.0, 2.0)], _tail())
+    assert d.cdf(0) == 0.0 and d.values[0] == 0.0
+    assert all(a <= b for a, b in zip(d.values, d.values[1:], strict=False))
+    assert 0.0 <= d.values[-1] <= 1.0
+
+
+def test_empty_residuals_equal_the_tail() -> None:
+    tail = _tail()
+    assert from_residuals([], tail).values == tail.values
+    assert from_residuals([(-5.0, 1.0), (30.0, 0.0)], tail).values == tail.values
+
+
+def test_single_residual_of_60_has_its_median_near_60() -> None:
+    d = from_residuals([(60.0, 1000.0)], _tail())  # heavy: the tail barely counts
+    assert 55 <= d.quantile(0.5) <= 65
+
+
+def test_pseudo_weight_pulls_a_thin_residual_set_toward_the_tail() -> None:
+    tail = _tail()
+    thin = from_residuals([(60.0, 0.1)], tail)
+    thick = from_residuals([(60.0, 100.0)], tail)
+    assert thin.cdf(60) < thick.cdf(60)
+    assert thin.cdf(60) == pytest.approx((0.1 * 0.5 + 1.5 * tail.cdf(60)) / 1.6, abs=0.02)
+
+
+def test_truncate_zeroes_up_to_the_bound_and_renormalises() -> None:
+    d = _dist(lambda x: min(x / 600.0, 1.0))
+    t = d.truncate(120)
+    assert t.cdf(120) == 0.0
+    assert t.cdf(360) == pytest.approx((360 - 120) / (600 - 120), abs=0.01)
+    assert t.values[-1] == pytest.approx(1.0)
+    assert d.truncate(0).values == d.values
+    # everything before the bound: all mass lands right after it
+    assert _dist(lambda x: 1.0 if x >= 5 else 0.0).truncate(60).cdf(60) == 0.0
+
+
+def test_mix_is_the_weighted_mean_pointwise() -> None:
+    a = _dist(lambda x: min(x / 300.0, 1.0))
+    b = _dist(lambda x: min(x / 1000.0, 1.0))
+    m = a.mix([b], [1.0, 3.0])
+    for x, va, vb, vm in zip(GRID, a.values, b.values, m.values, strict=True):
+        assert vm == pytest.approx((va + 3 * vb) / 4, abs=1e-12), x
+    with pytest.raises(ValueError):
+        a.mix([b], [1.0])
+    with pytest.raises(ValueError):
+        a.mix([b], [0.0, 0.0])
+
+
+def test_long_tail_works_with_an_empty_history() -> None:
+    tail = long_tail(prepare([], None, TZ), _situation(D0, 600))
+    assert tail.cdf(0) == 0.0 and 0.0 < tail.values[-1] < 1.0
+    assert all(a <= b for a, b in zip(tail.values, tail.values[1:], strict=False))
+    # a trip-length absence without any habit: return hazard falls with elapsed time
+    short = long_tail(prepare([], None, TZ), _situation(D0, 30))
+    far = long_tail(prepare([], None, TZ), _situation(D0, 3000))
+    assert short.cdf(1440) > far.cdf(1440)
+
+
+def test_long_tail_follows_the_habitual_arrival_time_of_day() -> None:
+    eps = [_ep(D0 + timedelta(days=i), 600) for i in range(40)]  # out 08:00, back 18:00
+    hist = prepare(eps, EvidenceClock(eps, TZ), TZ)
+    left = D0 + timedelta(days=41)
+    tail = long_tail(hist, _situation(left, 60))  # 09:00
+    assert tail.cdf(4 * 60) < 0.1 * tail.cdf(11 * 60)  # little by 13:00, mass by 20:00
+    assert tail.cdf(11 * 60) > 0.5
+
+
+def test_long_tail_ignores_absences_not_yet_closed_at_now() -> None:
+    left = D0 + timedelta(days=5)
+    eps = [_ep(D0 + timedelta(days=i), 600) for i in range(5)] + [_ep(left, 600)]
+    hist = prepare(eps, None, TZ)
+    sit = _situation(left, 120)  # the last episode ends after "now"
+    without = prepare(eps[:-1], None, TZ)
+    assert long_tail(hist, sit).values == pytest.approx(long_tail(without, sit).values)
+
+
+def test_elapsed_time_is_real_time_across_dst() -> None:
+    from zoneinfo import ZoneInfo
+
+    rome = ZoneInfo("Europe/Rome")
+    left = datetime(2026, 3, 28, 22, 0, tzinfo=rome)
+    now = datetime(2026, 3, 29, 8, 0, tzinfo=rome)  # spring forward: 9 h elapsed
+    hist = prepare([], None, rome)
+    a = long_tail(hist, Situation(left, now, "r"))
+    b = long_tail(hist, Situation(left.astimezone(UTC), now.astimezone(UTC), "r"))
+    assert a.values == b.values
+
+
+def test_arrival_distribution_is_a_distribution() -> None:
+    a = ArrivalDistribution(tuple(min(x / 600.0, 1.0) for x in GRID))
+    assert isinstance(a, Distribution) and a.truncate(60).cdf(60) == 0.0
+    assert a.truncate(60).source == "habit" and a.mix([a], [1, 1]).cdf(300) == pytest.approx(0.5)
+
+
+def test_arrival_module_still_re_exports_the_legacy_api() -> None:
+    from hrp_core import arrival
+
+    assert arrival.ArrivalDistribution is ArrivalDistribution
+    assert arrival.first_arrival is first_arrival and arrival.GRID is GRID
