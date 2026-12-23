@@ -30,7 +30,6 @@ DEFAULT_MATURITY_THRESHOLD: Final = 0.7
 DEFAULT_HORIZON_MINUTES: Final = 90
 DEFAULT_HALF_LIFE_DAYS: Final = 28
 DEFAULT_UPDATE_INTERVAL_MINUTES: Final = 2
-DEFAULT_ENABLE_CHALLENGER: Final = False
 DEFAULT_ARRIVAL_QUANTILE: Final = 0.25
 # Expected absence classes (hours, judged on the q25 of the remaining empty time)
 SHORT_ABSENCE_HOURS: Final = 4.0

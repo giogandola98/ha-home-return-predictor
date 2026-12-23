@@ -986,9 +986,4 @@ def _int_list(value: Any, length: int | None) -> bool:
     )
 
 
-def served_probabilities(data: Sequence[int]) -> list[float | None]:
-    """Decode an open buffer (``None`` where not sampled); for diagnostics and tests."""
-    return [None if b == MISSING else b / SERVED_SCALE for b in data]
-
-
-__all__ = ["MISSING", "PersonModel", "served_probabilities"]
+__all__ = ["MISSING", "PersonModel"]

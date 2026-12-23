@@ -140,7 +140,6 @@ class ArrivalDistribution(Distribution):
 
     kinematic_mass: float = 0.0  # share put on the GPS ETA
     min_minutes: float = 0.0  # physical lower bound applied (0 = none)
-    gps_mass: float | None = None  # pi, the in-horizon mass set by GPS evidence
 
     @property
     def source(self) -> str:
@@ -243,17 +242,9 @@ def _bin_coordinate(r: float) -> float:
     return _LINEAR_BINS + math.log(r / _LINEAR_MAX) / _LOG_STEP
 
 
-def bin_residuals(pairs: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
-    """``(minutes, weight)`` pairs moved onto the residual bins, by centre ascending."""
-    rs, ws = [], []
-    for r, w in pairs:
-        rs.append(r)
-        ws.append(w)
-    return bin_weighted(rs, ws)
-
-
 def bin_weighted(rs: Sequence[float], ws: Sequence[float]) -> list[tuple[float, float]]:
-    """:func:`bin_residuals` of residuals ``rs`` (minutes > 0) with weights ``ws``."""
+    """Residuals ``rs`` (minutes > 0) with weights ``ws`` moved onto the residual bins,
+    as ``(centre, weight)`` by centre ascending."""
     if not rs:
         return []
     top = max(rs)
@@ -478,9 +469,7 @@ def apply_evidence(
         else:
             values = _rescale_inside(values, habit.cdf(h), pi, h)
     values = _truncate(values, m0)
-    return ArrivalDistribution(
-        _monotone(values), kinematic_mass=kinematic, min_minutes=m0, gps_mass=pi
-    )
+    return ArrivalDistribution(_monotone(values), kinematic_mass=kinematic, min_minutes=m0)
 
 
 def _rescale_inside(values: list[float], inside: float, pi: float, h: float) -> list[float]:

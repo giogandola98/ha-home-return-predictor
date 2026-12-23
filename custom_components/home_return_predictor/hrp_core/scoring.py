@@ -5,10 +5,11 @@ duration-only baseline over the episode's landmarks, plus the probabilities that
 actually served (if any). Records are a pure function of the store, so holidays and
 restarts never erase skill.
 
-The habit replay leaves trips and holidays out: trips (kind ``t``) and excluded
-absences (``x``) are neither scored nor part of any history, and the replayed habit
-model gets no holiday flag (``to_absence``), unlike the live prior. The served bytes,
-where recorded, are what the live model (holiday-aware, with GPS) actually showed.
+Only routine absences (kind ``e``) are scored. Trips (``t``) are not scored but are
+part of every history, as for a live close (they stay in the risk sets, spec §4.4);
+excluded absences (``x``) are neither. The replayed habit model gets no holiday flag
+(``to_absence``). The served bytes, where recorded, are what the live model
+(holiday-aware, with GPS) actually showed.
 """
 
 from __future__ import annotations

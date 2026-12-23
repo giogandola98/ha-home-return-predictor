@@ -150,7 +150,7 @@ def test_approach_moves_the_whole_in_horizon_mass_onto_the_eta() -> None:
     assert new.quantile(0.9) == pytest.approx(480, abs=15)  # the rest keeps the habits
     # no kinematic ETA: the habit shape, rescaled to pi inside the horizon
     still = apply_evidence(base, horizon_minutes=90, pi=0.4)
-    assert still.kinematic_mass == 0.0 and still.gps_mass == 0.4
+    assert still.kinematic_mass == 0.0
     assert still.cdf(90) == pytest.approx(0.4)
     assert still.quantile(0.3) == pytest.approx(80, abs=5)
     assert still.quantile(0.9) == pytest.approx(480, abs=15)
