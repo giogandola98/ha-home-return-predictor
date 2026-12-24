@@ -124,8 +124,9 @@ absences already scored, **but does not apply it yet**:
   near-term probability (`F(horizon)`, what the return threshold reads) does not
   always improve with it. On the synthetic scenarios it fails the reliability gate
   in one bin, and on a private real-data check it did not leave every score
-  better. A later release can switch it on without any replay: the PITs are already
-  stored.
+  better. Switching it on is work for a later release of its own (the GPS cells
+  were learnt against the uncorrected habits and need re-baselining, and the gates
+  must be rerun with the map served); the PITs it needs are already stored.
 - Diagnostics show the state per person (`timing_calibration`: on or off, the knots,
   the raw coverage of q25/q50/q75, how many absences, the weight, the largest change
   it would make) and `calibration_weight` in the reason of the last prediction.
@@ -147,7 +148,9 @@ absences already scored, **but does not apply it yet**:
 CI gate) is unchanged from 0.7.0: the day-type sources, the trip sensor and the
 announced return do not enter it, and the timing calibration is off. A new table
 gives the share of arrivals before the habits' q25 / q50 / q75, raw and with the map
-(measured even while it is off). Pooled over the scenarios:
+(measured even while it is off); its criterion CAL (no level further from nominal
+with the map than without) is printed as informative while the map is off and gates
+only with `--calibration on`. Pooled over the scenarios:
 
 | | q25 | q50 | q75 |
 |---|---|---|---|

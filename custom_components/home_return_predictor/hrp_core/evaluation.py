@@ -409,6 +409,11 @@ class Homeward:
         """The ensemble weights after learning from ``history``."""
         return self._cache.get(history)[1]
 
+    @property
+    def pits(self) -> tuple[bytes, ...]:
+        """The PIT bytes learnt so far (scorable routine absences, return order)."""
+        return tuple(self._pits)
+
     def calibration(self, history: Sequence[Episode]) -> Calibration:
         """The timing calibration after learning from ``history``."""
         return self._cache.get(history)[2]
@@ -744,7 +749,7 @@ def timing_coverage(homeward: Homeward, skip: int = DEFAULT_WARMUP) -> TimingCov
     against the calibration learnt from the ones before it (the first ``skip`` are
     only learnt from). A PIT byte on a level counts half, as ``calibration`` counts.
     The map is measured whether ``calibration.ENABLED`` is on or not."""
-    pits = homeward._pits  # noqa: SLF001  (the replay's own record)
+    pits = homeward.pits
     raw = [0.0] * len(LEVELS)
     cal_hits = [0.0] * len(LEVELS)
     n = 0

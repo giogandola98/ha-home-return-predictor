@@ -53,6 +53,15 @@ def _coverage(cal: Calibration, absences: list[bytes]) -> list[float]:
 
 
 def test_a_late_person_is_brought_to_the_nominal_coverage_after_30_absences() -> None:
+    """Asserted on the mean over 10 seeds, not per seed (accepted brief deviation).
+
+    The PITs of one absence all come from its one arrival, so 30 absences are about
+    30 effective samples: a quantile learnt from them has an out-of-sample coverage
+    error of sd ~ sqrt(tau (1 - tau) / 30) ~ 0.08, whatever the shrinkage. "Within
+    +-0.05 on every seed" is then a coin toss; the seed mean tests that the bias is
+    removed (the noise averages out), and the per-seed check that the map is not
+    worse than raw tests that it does not add error.
+    """
     raw, calibrated = [], []
     for seed in SEEDS:
         rng = random.Random(seed)
@@ -77,6 +86,13 @@ def test_a_late_person_is_brought_to_the_nominal_coverage_after_30_absences() ->
 
 
 def test_a_calibrated_person_keeps_the_identity() -> None:
+    """Asserted on the median over 10 seeds (accepted brief deviation).
+
+    With 60 correlated absences the raw coverage of a calibrated person still wanders
+    by ~ +-0.06; the noise threshold (2 cluster-robust s.e.) keeps the map at the
+    identity on most seeds, but a seed in the tail of that noise moves it a little
+    (up to ~0.07 seen). The median pins the typical case.
+    """
     deviations = []
     for seed in SEEDS:
         rng = random.Random(100 + seed)
@@ -135,7 +151,7 @@ def test_the_evaluation_measures_the_coverage_with_and_without_the_map() -> None
 
     homeward = Homeward(tz=UTC)
     rng = random.Random(11)
-    homeward._pits = [_absence(rng, DELAY) for _ in range(200)]  # noqa: SLF001
+    homeward._pits = [_absence(rng, DELAY) for _ in range(200)]  # noqa: SLF001 (test input)
     cov = timing_coverage(homeward, skip=15)
     raw, cal = cov.coverage(False), cov.coverage(True)
     assert raw[0] < 0.25 - 0.05  # the model runs early
@@ -149,3 +165,31 @@ def test_the_evaluation_measures_the_coverage_with_and_without_the_map() -> None
         assert timing_coverage(homeward, skip=15) == cov
     finally:
         calibration_module.ENABLED = True
+
+
+def test_the_slopes_are_clamped() -> None:
+    """Knots so close (or so far) that the logit-logit slope would leave
+    [SLOPE_MIN, SLOPE_MAX] are pushed out to the bound, from the middle knot out."""
+    from hrp_core.calibration import SLOPE_MAX, SLOPE_MIN, _bounded, _logit
+
+    steep = _bounded((0.499, 0.5, 0.501), LEVELS)  # slope ~ 1000: clamped to SLOPE_MAX
+    flat = _bounded((0.0001, 0.5, 0.9999), LEVELS)  # slope ~ 0.12: clamped to SLOPE_MIN
+    for knots, slope in ((steep, SLOPE_MAX), (flat, SLOPE_MIN)):
+        assert knots[1] == pytest.approx(0.5)
+        for j in (0, 2):
+            dx = _logit(knots[j]) - _logit(knots[1])
+            dy = _logit(LEVELS[j]) - _logit(LEVELS[1])
+            assert dy / dx == pytest.approx(slope)
+    within = _bounded((0.3, 0.5, 0.7), LEVELS)  # slopes inside the bounds: unchanged
+    assert within == pytest.approx((0.3, 0.5, 0.7))
+
+
+def test_the_evaluation_exposes_its_pits_read_only() -> None:
+    from datetime import UTC
+
+    from hrp_core.evaluation import Homeward
+
+    homeward = Homeward(tz=UTC)
+    assert homeward.pits == ()
+    with pytest.raises(AttributeError):
+        homeward.pits = ()  # type: ignore[misc]

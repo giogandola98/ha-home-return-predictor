@@ -22,7 +22,8 @@ The map (``Calibration``):
   ``[SLOPE_MIN, SLOPE_MAX]``, so ``G`` is bounded and strictly monotone.
 
 ``ENABLED`` (off by default) switches the map on; off it is the identity, and the PIT
-bytes are still scored and stored, so switching it on needs no replay. It ships off
+bytes are still scored and stored, so switching it on needs no replay of the scores
+(it is still its own task: see ``ENABLED``). It ships off
 because on the private real-data check it did not clear the "no worse anywhere" bar:
 the house Brier improved, the pooled per-person Brier did not (by less than its
 reporting precision). A pure function of the PIT bytes of the score records: a reset,
@@ -50,7 +51,10 @@ __all__ = [
     "fit_calibration",
 ]
 
-ENABLED = False  # see the module docstring
+# Off (see the module docstring). Switching it on is its own task, not a flip of this
+# line: the GPS cell intercepts were learnt against the raw habit offsets and need a
+# re-baseline (or a settle period), and CAL and A5 must be rerun with the map served.
+ENABLED = False
 LEVELS: tuple[float, ...] = (0.25, 0.5, 0.75)
 FULL_WEIGHT_ABSENCES = 20
 NOISE_Z = 2.0

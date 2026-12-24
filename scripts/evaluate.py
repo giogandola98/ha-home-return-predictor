@@ -400,6 +400,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         checks = acceptance(per_scenario)
         if calibration.ENABLED:  # the coverage gate binds only what is served
             checks += timing_checks(timing)
+        else:
+            print("\n== CAL (informative: the timing calibration is not served)")
+            for c in timing_checks(timing):
+                verdict = "ok" if c.ok else "worse"
+                print(
+                    f"{c.id:<4} {c.scope:<22} {c.value:>8.4f} {c.reference:>8.4f} "
+                    f"{c.limit:>8.4f}  {verdict} (informative)"
+                )
         if args.scenario in ("all", "couple"):
             checks += house_checks(run_house(args))
         code = max(code, report_thresholds(checks))
