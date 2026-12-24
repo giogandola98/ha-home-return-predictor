@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from awesomeversion import AwesomeVersion
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
+from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr
@@ -46,6 +48,10 @@ from .registry_dump import diff, dump_registries
 
 FIXTURE = Path(__file__).parent / "fixtures" / "registry_0_8_0.json"
 CAROL = "person.carol"
+# The fixture's device fields (``composite_device_id``, a singular
+# ``config_subentry_id``) are those of Home Assistant 2026.10; the CI job on the
+# minimum version (2026.1) checks the migration without the field-by-field dump.
+REGISTRY_FIXTURE_FORMAT = AwesomeVersion(HA_VERSION) >= AwesomeVersion("2026.10.0")
 
 
 def _seed_registries(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -122,12 +128,14 @@ async def test_v1_entry_migrates_to_subentries_with_identical_registries(
     hass: HomeAssistant, setup_home: None
 ) -> None:
     """Two persons become two subentries; every device and entity (unique IDs, entity
-    IDs, user changes) is exactly as 0.8.0 left it."""
+    IDs, user changes) is exactly as 0.8.0 left it. Before Home Assistant 2026.10 the
+    registry dump has other fields: only the registry IDs are compared."""
     entry = _v1_entry(hass)
     _seed_registries(hass, entry)
     expected = json.loads(FIXTURE.read_text())
     seeded = dump_registries(hass, entry.entry_id)
-    assert seeded == expected, diff(seeded, expected)  # the seeding is faithful
+    if REGISTRY_FIXTURE_FORMAT:
+        assert seeded == expected, diff(seeded, expected)  # the seeding is faithful
     ids_before = _registry_ids(hass, entry)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -153,7 +161,8 @@ async def test_v1_entry_migrates_to_subentries_with_identical_registries(
     ]
     assert sorted(e["entity_id"] for e in added) == ["sensor.alice_arrival", "sensor.bob_arrival"]
     after["entities"] = [e for e in after["entities"] if e not in added]
-    assert after == expected, diff(after, expected)
+    if REGISTRY_FIXTURE_FORMAT:
+        assert after == expected, diff(after, expected)
     # the registry IDs too: device triggers and automations reference them
     ids_after = _registry_ids(hass, entry)
     assert ids_after["devices"] == ids_before["devices"]

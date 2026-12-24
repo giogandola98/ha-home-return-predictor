@@ -1,0 +1,3 @@
+# The minimum Home Assistant of hacs.json (2026.1.0), for the CI job of that name
+pytest-homeassistant-custom-component==0.13.305
+pytest-xdist
