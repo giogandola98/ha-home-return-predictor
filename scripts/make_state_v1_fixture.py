@@ -27,6 +27,7 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# append, never insert first: its datetime.py and select.py would shadow the stdlib
 sys.path.append(str(ROOT / "custom_components" / "home_return_predictor"))
 
 from hrp_core import ModelConfig, PresenceTransition  # noqa: E402

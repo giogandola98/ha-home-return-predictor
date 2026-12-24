@@ -45,9 +45,13 @@ settings of a later release.
 
 New per person: `binary_sensor.<person>_on_trip`. It turns on while the absence lasts
 longer than the trip clock (36 h), or while the person's last position puts home more
-than 6 h away at 90 km/h. Its attributes give the departure, the minutes away and the
-minimum travel time. While on trip no landmarks are recorded for the maturity (and, as
-in 0.7.0, no GPS observation is taken once home is out of reach). The parts of
+than 6 h away at 90 km/h. The distance is judged when that position was reported, so
+the sensor stays on while the phone is silent, until a new position brings home within
+6 h. Its attributes give the departure, the minutes away and the minimum travel time.
+Past the trip clock no landmarks are recorded for the maturity. On a trip by distance
+alone they are, with the probability actually published (near zero while home is out
+of reach), so an absence that ends before 36 h is scored on what Homeward said. As in
+0.7.0, no GPS observation is taken once home is out of reach. The parts of
 `sensor.<person>_return_reason` gain `on_trip`.
 
 ### The announced return
@@ -68,7 +72,9 @@ from that one distribution:
 
 It **clears itself** when someone arrives into the empty house. Set while someone is
 home, it waits for the house to empty; a time already past is ignored (and cleared at
-the next arrival). It survives a restart. The persons' own sensors are not changed: the
+the next arrival). To cancel it, set a time in the past. It survives a restart, unless
+it went stale meanwhile: after a restart it is dropped if its time is past or if
+someone came home after it was set. The persons' own sensors are not changed: the
 announced return is about the house, not about who comes first. A step at the
 announced time (rather than the ±30 min of the first design) is what makes the next
 arrival equal to the announced time: preheating `L` minutes before it starts `L`
@@ -86,7 +92,8 @@ a zone is local):
   the recorder and the co-arrival share of the house.
 - `home_return_predictor.include_absences` undoes it: the same range brings the scores,
   the maturity and the co-arrival share back **exactly** as they were, also after a
-  restart.
+  restart. Records that were not kept aside (an exclusion made before a round trip to
+  0.7.0) are rebuilt by replay instead, right away.
 
 Both answer with the number of absences changed per person. What they do not undo:
 the expert weights and the GPS cells keep what they learnt from those absences while
@@ -98,6 +105,7 @@ it once it has ended.
 
 - A person whose prediction keeps failing no longer stops the co-arrival counting of
   the others.
+- `reset` of a person also forgets the co-arrival shift of that person's exclusions.
 - The co-location sightings of two people in the same car no longer accumulate during
   a long absence together.
 - `sensor.house_next_arrival` is rounded to the nearest second (0.7.0 cut it).
@@ -120,6 +128,10 @@ Both read a 0.8.0 store: install the older release and restart Home Assistant.
   for an `include` (`scores.x`) and the co-arrival shift of the exclusions
   (`house.x`) are ignored and dropped on the first save, so an `include` after
   upgrading again replays those absences instead of restoring their records.
+- The older release keeps the co-arrival counts without the exclusions' shift. An
+  `include` after upgrading again adds the co-arrivals of those absences once more:
+  they are counted twice. It moves the house's `ρ` a little; a `reset` of the person
+  removes that person's shift (and everything else learnt for them).
 - The day-type options are ignored; the first day-type calendar is also saved as the
   old *Holiday calendar*, so 0.7.0 keeps one of them.
 - `binary_sensor.<person>_on_trip` and `datetime.house_expected_return` become
