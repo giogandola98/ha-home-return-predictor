@@ -30,7 +30,7 @@ blueprint:
   domain: automation
   homeassistant:
     min_version: 2024.10.0
-  source_url: https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml
+  source_url: https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/homeward/vtherm_zone_preheat.yaml
   input:
     zone:
       name: Zone

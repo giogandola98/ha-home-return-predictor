@@ -11,7 +11,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.const import (
+from custom_components.homeward.const import (
     CONF_ENABLE_CHALLENGER,
     CONF_PERSONS,
     DOMAIN,

@@ -12,12 +12,12 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.const import (
+from custom_components.homeward.const import (
     CONF_HOME_ZONE,
     CONF_PERSONS,
     DOMAIN,
 )
-from custom_components.home_return_predictor.hrp_core.base import PresenceTransition
+from custom_components.homeward.hrp_core.base import PresenceTransition
 
 from .conftest import ALICE, BOB
 
@@ -50,7 +50,7 @@ async def _setup(hass: HomeAssistant) -> tuple[MockConfigEntry, datetime]:
         BOB: (_history(now, 60, 7 + 3 / 60), []),
     }
     with patch(
-        "custom_components.home_return_predictor.coordinator.async_load_person_history",
+        "custom_components.homeward.coordinator.async_load_person_history",
         side_effect=lambda _hass, person, *_args: history[person],
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)

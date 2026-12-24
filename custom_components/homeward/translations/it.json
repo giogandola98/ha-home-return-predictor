@@ -22,13 +22,23 @@
         "data_description": {
           "home_zone": "Zona che vale come casa. Cambiarla ricarica l'integrazione: le abitudini apprese restano, e da quel momento presenza e distanza GPS si misurano rispetto alla nuova zona (le celle GPS apprese sono della vecchia e si adattano col tempo)."
         }
+      },
+      "legacy": {
+        "title": "Importa da Home Return Predictor",
+        "description": "Homeward è il nuovo nome di Home Return Predictor. Trovato: {homes}.\n\nL'importazione sposta in Homeward le impostazioni, le persone, le entità (stessi entity ID, storico conservato) e tutto ciò che è stato appreso. I vecchi file di archivio restano al loro posto per un eventuale ritorno indietro.",
+        "menu_options": {
+          "import_legacy": "Importa la mia configurazione di Home Return Predictor",
+          "new_home": "Configura invece una nuova casa"
+        }
       }
     },
     "error": {
       "no_persons": "Seleziona almeno una persona."
     },
     "abort": {
-      "already_configured": "Questa zona è già configurata in Homeward."
+      "already_configured": "Questa zona è già configurata in Homeward.",
+      "legacy_imported": "Importato: {homes}. Impostazioni, entità e dati appresi ora sono in Homeward. Rimuovi Home Return Predictor da HACS e riavvia Home Assistant.",
+      "legacy_import_failed": "L'importazione non è stata completata: guarda il log (Impostazioni → Sistema → Log) e riprova dopo un riavvio. Da Home Return Predictor non è stato rimosso nulla che non sia stato spostato."
     }
   },
   "config_subentries": {
@@ -287,6 +297,14 @@
     "stored_person_unreadable": {
       "title": "Impossibile leggere i dati salvati di {person}",
       "description": "Homeward non è riuscito a leggere i dati appresi salvati di {person} (`{entity_id}`). I dati illeggibili restano messi da parte nel file di archivio, senza modifiche, e {person} riparte dalla cronologia del recorder: previsioni e maturità vengono ricostruite dalle assenze trovate lì.\n\nNon serve altro. Se hai un backup precedente al problema, ripristinarlo riporta i dati vecchi. Puoi ignorare questo avviso."
+    },
+    "legacy_entries": {
+      "title": "Configurazione di Home Return Predictor da importare",
+      "description": "Alcune case sono ancora configurate in Home Return Predictor, il vecchio nome di Homeward. Vai in Impostazioni → Dispositivi e servizi → Aggiungi integrazione → Homeward e scegli Importa: impostazioni, entità e dati appresi vengono spostati."
+    },
+    "legacy_installed": {
+      "title": "Home Return Predictor è ancora installato",
+      "description": "Tutto è stato importato in Homeward. Rimuovi Home Return Predictor da HACS (o cancella custom_components/home_return_predictor) e riavvia Home Assistant."
     }
   }
 }

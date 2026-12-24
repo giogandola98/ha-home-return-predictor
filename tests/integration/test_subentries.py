@@ -23,7 +23,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.const import (
+from custom_components.homeward.const import (
     CONF_ARRIVAL_QUANTILE,
     CONF_DAY_TYPE_CALENDARS,
     CONF_DAY_TYPE_SENSORS,
@@ -54,9 +54,11 @@ CAROL = "person.carol"
 REGISTRY_FIXTURE_FORMAT = AwesomeVersion(HA_VERSION) >= AwesomeVersion("2026.10.0")
 
 
-def _seed_registries(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+def _seed_registries(
+    hass: HomeAssistant, entry: MockConfigEntry, dump: dict[str, Any] | None = None
+) -> None:
     """The registries as 0.8.0 left them for ``entry`` (from the frozen fixture)."""
-    dump = json.loads(FIXTURE.read_text())
+    dump = dump or json.loads(FIXTURE.read_text())
     dev_reg, ent_reg = dr.async_get(hass), er.async_get(hass)
 
     def real(value: Any) -> Any:

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2] / "custom_components" / "home_return_predictor"
+ROOT = Path(__file__).resolve().parents[2] / "custom_components" / "homeward"
 LANGUAGES = ("en", "it", "fr", "de")
 
 

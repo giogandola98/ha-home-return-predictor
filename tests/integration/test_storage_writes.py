@@ -16,7 +16,7 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.home_return_predictor.storage import HRPStore
+from custom_components.homeward.storage import HRPStore
 
 from .conftest import ALICE, HOME_LAT, HOME_LON, person_attrs
 
@@ -41,7 +41,7 @@ async def _step(hass: HomeAssistant, freezer: FrozenDateTimeFactory, minutes: fl
     freezer.tick(timedelta(minutes=minutes))
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
-    for entry in hass.config_entries.async_entries("home_return_predictor"):
+    for entry in hass.config_entries.async_entries("homeward"):
         if entry.state is ConfigEntryState.LOADED:
             await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()

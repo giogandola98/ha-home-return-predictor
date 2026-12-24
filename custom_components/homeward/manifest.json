@@ -1,5 +1,5 @@
 {
-  "domain": "home_return_predictor",
+  "domain": "homeward",
   "name": "Homeward",
   "after_dependencies": ["recorder"],
   "codeowners": ["@giogandola98"],
@@ -10,5 +10,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/giogandola98/ha-homeward/issues",
   "requirements": [],
-  "version": "0.10.0"
+  "version": "1.0.0"
 }

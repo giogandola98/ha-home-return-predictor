@@ -1,0 +1,626 @@
+blueprint:
+  name: Homeward - VTherm zone pre-heat
+  description: >
+    Switches the **preset** (never the temperature) of one heating zone made of
+    Versatile Thermostat (VTherm) entities, using Homeward.
+
+
+    Priority (highest first): VTherm protections (window open, safety, power
+    shedding, HVAC off, locked) -> bed switch -> zone schedule / occupancy while
+    someone is home -> predicted return (pre-heat N minutes before each away
+    person's ETA, judged on that person's own probability, only if the zone
+    schedule is active at the expected arrival).
+    With someone at home a predicted return can only *upgrade* a zone.
+    Optional (Heatcast): a `preheat_now` sensor decides *when* to pre-heat
+    instead of probability and ETA, and an expected-absence sensor avoids the deep
+    setback when the house will be empty only for a few hours.
+
+    End of a holiday: set `datetime.house_expected_return` (a Homeward entity).
+    While the house is empty and that time lies ahead, Homeward publishes it as a
+    live, non-advisory return at that time (house ETA and one `announced`
+    candidate at 100 %), also while the persons are learning and however far
+    ahead it is. This blueprint then pre-heats from that time minus the pre-heat
+    minutes, with no extra input; with Heatcast, its `preheat_now` (fed by
+    `sensor.house_next_arrival`) decides when.
+
+
+    One automation per zone. Disable VTherm's own presence and motion features:
+    this blueprint must be the only thing changing presets. The decision logic is
+    identical to `hrp_core/preset_logic.py` (unit tested).
+  domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  source_url: https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/homeward/vtherm_zone_preheat.yaml
+  input:
+    zone:
+      name: Zone
+      icon: mdi:radiator
+      input:
+        climates:
+          name: VTherm thermostats
+          description: One or more Versatile Thermostat climate entities of this zone.
+          selector:
+            entity:
+              domain: climate
+              multiple: true
+        zone_type:
+          name: Zone type
+          description: >
+            day = living areas (go to the night preset when the bed switch is on);
+            night = bedrooms; always = bathroom or zones that are always used.
+          default: day
+          selector:
+            select:
+              options:
+                - label: Day zone (living room, kitchen, office)
+                  value: day
+                - label: Night zone (bedrooms)
+                  value: night
+                - label: Always (bathroom, always used)
+                  value: always
+        schedule_entity:
+          name: Zone schedule (optional)
+          description: >
+            A `schedule` helper describing when the zone is used. With people at
+            home: inside the schedule -> comfort, outside -> "unused" preset.
+            A predicted return pre-heats only if the schedule is active at the ETA.
+            Empty = zone always in use.
+          default: ""
+          selector:
+            entity:
+              domain: schedule
+        occupancy_sensor:
+          name: Zone occupancy sensor (optional)
+          description: >
+            binary_sensor that is `on` when the zone is in use. With someone at home
+            it forces comfort even outside the schedule.
+          default: ""
+          selector:
+            entity:
+              domain: binary_sensor
+        bed_switch:
+          name: Bed / night switch (optional)
+          description: >
+            input_boolean (or switch / binary_sensor) that is on when people are in
+            bed. Day zones -> night preset, night/always zones -> comfort.
+          default: ""
+          selector:
+            entity:
+              domain:
+                - input_boolean
+                - switch
+                - binary_sensor
+    prediction:
+      name: Homeward
+      icon: mdi:home-clock
+      input:
+        house_probability_sensor:
+          name: House return probability
+          default: sensor.house_return_probability
+          selector:
+            entity:
+              domain: sensor
+        house_eta_sensor:
+          name: House next return ETA
+          default: sensor.house_next_return_eta
+          selector:
+            entity:
+              domain: sensor
+        returning_sensor:
+          name: House "someone returning" sensor
+          description: Its `mode` / `advisory` attributes tell whether the model is live.
+          default: binary_sensor.house_someone_returning
+          selector:
+            entity:
+              domain: binary_sensor
+        someone_home_entity:
+          name: Someone-home source
+          description: >
+            zone.home (state = number of people inside), a person, a group or a
+            binary_sensor/input_boolean. The `occupied` attribute of the house
+            probability sensor is also honoured.
+          default: zone.home
+          selector:
+            entity:
+              domain:
+                - zone
+                - person
+                - group
+                - binary_sensor
+                - input_boolean
+                - device_tracker
+        preheat_now_sensor:
+          name: Pre-heat-now sensor (optional)
+          description: >
+            binary_sensor that is `on` when this zone must start pre-heating, e.g.
+            Heatcast `binary_sensor.<zone>_preheat_now` fed by
+            `sensor.house_next_arrival`. When set, the predicted return is `on` ->
+            comfort (if the zone schedule is active at its `arrival_at_latch` /
+            `arrival` attribute), `off` -> no return; probability, ETA and pre-heat
+            time are not used. Empty = probability and ETA rule.
+          default: ""
+          selector:
+            entity:
+              domain: binary_sensor
+        expected_absence_sensor:
+          name: Expected absence sensor (optional)
+          description: >
+            `sensor.house_expected_absence`. With nobody home and its `q25` attribute
+            (hours) below the short-absence threshold, the short-absence preset is
+            used instead of the absent one. Empty = always the absent preset.
+          default: ""
+          selector:
+            entity:
+              domain: sensor
+        short_absence_hours:
+          name: Short absence threshold
+          description: Below this expected empty time no deep setback.
+          default: 12
+          selector:
+            number:
+              min: 0
+              max: 72
+              step: 1
+              unit_of_measurement: h
+        act_only_live:
+          name: Act on predictions only in live mode
+          description: >
+            When on (default), while the model is still learning the predicted
+            return is ignored (presence, schedule and bed logic still work).
+            Turn off to pre-heat from day one.
+          default: true
+          selector:
+            boolean: {}
+    preheat:
+      name: Pre-heat time
+      icon: mdi:timer-outline
+      input:
+        preheat_minutes:
+          name: Fixed pre-heat minutes
+          default: 30
+          selector:
+            number:
+              min: 0
+              max: 240
+              step: 5
+              unit_of_measurement: min
+              mode: slider
+        preheat_sensor:
+          name: Pre-heat minutes sensor (optional)
+          description: >
+            Sensor giving the needed minutes, e.g. Heatcast
+            `sensor.<zone>_preheat_minutes` or Ecronika ha-preheat
+            `sensor.<zone>_predicted_duration`. Used when numeric, otherwise the
+            fixed value above is used.
+          default: ""
+          selector:
+            entity:
+              domain: sensor
+    presets:
+      name: Presets (chosen per zone)
+      icon: mdi:thermostat
+      input:
+        comfort_preset:
+          name: Comfort preset
+          description: >
+            Zone in use with someone home, bed mode in night zones, and return with high probability.
+          default: comfort
+          selector:
+            select:
+              custom_value: true
+              options:
+                - frost
+                - eco
+                - comfort
+                - boost
+        medium_preset:
+          name: Medium-probability preset
+          description: >
+            Predicted return with medium probability (between the medium and high thresholds).
+          default: eco
+          selector:
+            select:
+              custom_value: true
+              options:
+                - frost
+                - eco
+                - comfort
+                - boost
+        absent_preset:
+          name: Absent preset
+          description: >
+            Nobody home and no likely return. VTherm's `away` preset is NOT selectable when its presence feature is disabled, so the default is `frost`.
+          default: frost
+          selector:
+            select:
+              custom_value: true
+              options:
+                - frost
+                - eco
+                - comfort
+                - boost
+        short_absence_preset:
+          name: Short-absence preset
+          description: >
+            Nobody home but back within the short-absence threshold (only with the
+            expected absence sensor).
+          default: eco
+          selector:
+            select:
+              custom_value: true
+              options:
+                - frost
+                - eco
+                - comfort
+                - boost
+        unused_preset:
+          name: Unused-zone preset
+          description: >
+            Someone home but the zone is outside its schedule.
+          default: eco
+          selector:
+            select:
+              custom_value: true
+              options:
+                - frost
+                - eco
+                - comfort
+                - boost
+        night_preset:
+          name: Night preset for day zones
+          description: >
+            Day zones while the bed switch is on.
+          default: eco
+          selector:
+            select:
+              custom_value: true
+              options:
+                - frost
+                - eco
+                - comfort
+                - boost
+    advanced:
+      name: Thresholds and logging
+      icon: mdi:tune
+      collapsed: true
+      input:
+        high_threshold:
+          name: High probability threshold (comfort)
+          default: 70
+          selector:
+            number:
+              min: 1
+              max: 100
+              unit_of_measurement: "%"
+        medium_threshold:
+          name: Medium probability threshold (eco)
+          default: 40
+          selector:
+            number:
+              min: 1
+              max: 100
+              unit_of_measurement: "%"
+        hysteresis:
+          name: Hysteresis
+          default: 5
+          selector:
+            number:
+              min: 0
+              max: 20
+              unit_of_measurement: "%"
+        log_decisions:
+          name: Write decisions to the logbook
+          default: false
+          selector:
+            boolean: {}
+
+mode: queued
+max: 5
+max_exceeded: silent
+
+trigger_variables:
+  t_schedule: !input schedule_entity
+  t_bed: !input bed_switch
+  t_occupancy: !input occupancy_sensor
+  t_preheat_now: !input preheat_now_sensor
+
+triggers:
+  - trigger: homeassistant
+    event: start
+  - trigger: time_pattern
+    minutes: /2
+  - trigger: state
+    entity_id:
+      - !input house_probability_sensor
+      - !input house_eta_sensor
+      - !input returning_sensor
+      - !input someone_home_entity
+    to: null
+  - trigger: state
+    entity_id: !input climates
+    to: null
+  # Optional entities cannot go in a state trigger when empty: template triggers
+  # fire on each on/off transition instead (the 2-minute tick is the safety net).
+  - trigger: template
+    value_template: "{{ t_schedule != '' and is_state(t_schedule, 'on') }}"
+  - trigger: template
+    value_template: "{{ t_schedule != '' and is_state(t_schedule, 'off') }}"
+  - trigger: template
+    value_template: "{{ t_bed != '' and is_state(t_bed, 'on') }}"
+  - trigger: template
+    value_template: "{{ t_bed != '' and is_state(t_bed, 'off') }}"
+  - trigger: template
+    value_template: "{{ t_occupancy != '' and is_state(t_occupancy, 'on') }}"
+  - trigger: template
+    value_template: "{{ t_occupancy != '' and is_state(t_occupancy, 'off') }}"
+  - trigger: template
+    value_template: "{{ t_preheat_now != '' and is_state(t_preheat_now, 'on') }}"
+  - trigger: template
+    value_template: "{{ t_preheat_now != '' and is_state(t_preheat_now, 'off') }}"
+
+variables:
+  climates: !input climates
+  zone_type: !input zone_type
+  schedule_entity: !input schedule_entity
+  occupancy_sensor: !input occupancy_sensor
+  bed_switch: !input bed_switch
+  prob_sensor: !input house_probability_sensor
+  eta_sensor: !input house_eta_sensor
+  returning_sensor: !input returning_sensor
+  someone_home_entity: !input someone_home_entity
+  act_only_live: !input act_only_live
+  preheat_fixed: !input preheat_minutes
+  preheat_sensor: !input preheat_sensor
+  comfort_preset: !input comfort_preset
+  medium_preset: !input medium_preset
+  absent_preset: !input absent_preset
+  unused_preset: !input unused_preset
+  night_preset: !input night_preset
+  high_th: !input high_threshold
+  medium_th: !input medium_threshold
+  hyst: !input hysteresis
+  log_decisions: !input log_decisions
+  preheat_now_entity: !input preheat_now_sensor
+  absence_entity: !input expected_absence_sensor
+  short_hours: !input short_absence_hours
+  short_preset: !input short_absence_preset
+
+  climate_list: "{{ [climates] if climates is string else climates | list }}"
+  now_ts: "{{ as_timestamp(now()) }}"
+
+  # ZoneInputs.someone_home
+  someone_home: >-
+    {% set e = someone_home_entity | default('', true) %}
+    {% set occ = state_attr(prob_sensor, 'occupied') == true %}
+    {% if not e %}{{ occ }}
+    {% elif e.startswith('zone.') %}{{ occ or states(e) | int(0) > 0 }}
+    {% else %}{{ occ or states(e) in ['home', 'on'] }}{% endif %}
+
+  # ZoneInputs.house_eta (0 = none)
+  eta_ts: "{{ as_timestamp(states(eta_sensor), 0) | float(0) }}"
+
+  # ZoneInputs.house_probability, in % (0..100); only used when the ETA sensor has
+  # no `candidates` attribute. The house sensor is 100 while someone is home: then
+  # use its `away_probability` attribute if present, else 100 when an ETA exists.
+  probability: >-
+    {% if state_attr(prob_sensor, 'occupied') == true %}
+      {% set a = state_attr(prob_sensor, 'away_probability') %}
+      {% if is_number(a) %}{{ a | float }}{% elif eta_ts > 0 %}100{% else %}0{% endif %}
+    {% else %}{{ states(prob_sensor) | float(0) }}{% endif %}
+
+  # ZoneInputs.preheat_minutes: the sensor wins when numeric
+  preheat_min: >-
+    {% set v = states(preheat_sensor) if preheat_sensor else '' %}
+    {{ [v | float if is_number(v) else preheat_fixed | float(30), 0] | max }}
+
+  # ZoneInputs.schedule -> (sched_on, sched_next_ts); next_event 0 = None
+  has_schedule: "{{ schedule_entity not in ['', none] }}"
+  sched_on: "{{ has_schedule and is_state(schedule_entity, 'on') }}"
+  sched_next_ts: >-
+    {{ as_timestamp(state_attr(schedule_entity, 'next_event'), 0) | float(0)
+       if has_schedule else 0 }}
+  # schedule_active_at(state_on, next_event, now)
+  sched_active_now: >-
+    {% if not has_schedule %}{{ true }}
+    {% elif sched_on %}{{ sched_next_ts == 0 or now_ts < sched_next_ts }}
+    {% else %}{{ sched_next_ts != 0 and now_ts >= sched_next_ts }}{% endif %}
+
+  # ZoneInputs.expected_absence_hours (q25, -1 = none) and the short-absence rule:
+  # with nobody home and a short absence the "absent" role goes to short_preset.
+  absence_q25: >-
+    {% set v = state_attr(absence_entity, 'q25') if absence_entity not in ['', none] else none %}
+    {{ v | float if is_number(v) else -1 }}
+  absent_eff: >-
+    {{ short_preset if (not someone_home and absence_q25 | float >= 0
+                        and absence_q25 | float < short_hours | float)
+       else absent_preset }}
+  # ZoneInputs.preheat_now (none when no sensor) and preheat_arrival (0 = none)
+  use_preheat_now: "{{ preheat_now_entity not in ['', none] }}"
+  preheat_now_on: "{{ use_preheat_now and is_state(preheat_now_entity, 'on') }}"
+  preheat_arrival_ts: >-
+    {% if use_preheat_now %}
+      {% set a = state_attr(preheat_now_entity, 'arrival_at_latch')
+                 or state_attr(preheat_now_entity, 'arrival') %}
+      {{ as_timestamp(a, 0) | float(0) if a else 0 }}
+    {% else %}0{% endif %}
+
+  bed_on: "{{ bed_switch not in ['', none] and is_state(bed_switch, 'on') }}"
+  occupied_zone: "{{ occupancy_sensor not in ['', none] and is_state(occupancy_sensor, 'on') }}"
+
+  # ZoneInputs.prediction_enabled ("act only in live mode")
+  prediction_enabled: >-
+    {% if not act_only_live %}{{ true }}
+    {% else %}{{ state_attr(returning_sensor, 'mode') == 'live'
+                 or state_attr(returning_sensor, 'advisory') == false }}{% endif %}
+
+  # decide_preset() part shared by all thermostats of the zone (no current preset):
+  # bed rule and base preset.
+  bed_preset: >-
+    {% if bed_on and someone_home %}
+      {{ night_preset if zone_type == 'day' else comfort_preset }}
+    {% else %}{% endif %}
+  base_preset: >-
+    {% if not someone_home %}{{ absent_eff | trim }}
+    {% elif occupied_zone or not has_schedule or sched_active_now %}{{ comfort_preset }}
+    {% else %}{{ unused_preset }}{% endif %}
+  base_reason: >-
+    {% if not someone_home %}nobody home
+    {% elif occupied_zone %}someone home, zone occupied
+    {% elif not has_schedule %}someone home, zone has no schedule
+    {% elif sched_active_now %}someone home, zone schedule active
+    {% else %}someone home, zone outside schedule{% endif %}
+  # ZoneInputs.return_candidates: one {p (%), eta (timestamp, 0 = none)} per away
+  # person from the `candidates` attribute of the house ETA sensor; each return is
+  # judged on its own probability and ETA. Missing/empty attribute (older
+  # integration, nobody likely to return) -> the single (probability, eta_ts) pair.
+  return_candidates: >-
+    {% set raw = state_attr(eta_sensor, 'candidates') %}
+    {% set ns = namespace(items=[]) %}
+    {% if raw is sequence and raw is not string %}
+      {% for c in raw if c is mapping %}
+        {% set e = as_timestamp(c.get('eta'), 0) | float(0) if c.get('eta') else 0 %}
+        {% set ns.items = ns.items + [{'p': c.get('probability') | float(0), 'eta': e}] %}
+      {% endfor %}
+    {% endif %}
+    {% if ns.items | count == 0 %}
+      {% set ns.items = [{'p': probability | float(0), 'eta': eta_ts | float(0)}] %}
+    {% endif %}
+    {{ ns.items }}
+  # _single_return() part that does not depend on the current preset, per candidate:
+  # ok = window reached (now >= eta - preheat, also when the ETA is already past)
+  # and zone scheduled at arrival = max(eta, now).
+  # With a preheat_now sensor: one option, p = 100 (comfort) when on and the zone is
+  # scheduled at arrival = max(preheat arrival or now, now) (_preheat_now()).
+  return_options: >-
+    {% set ns = namespace(items=[]) %}
+    {% if use_preheat_now %}
+      {% set arrival = [preheat_arrival_ts | float(0), now_ts] | max %}
+      {% set hhmm = arrival | timestamp_custom('%H:%M') %}
+      {% if not prediction_enabled %}
+        {% set ok, why = false, 'prediction ignored (not live)' %}
+      {% elif not preheat_now_on %}
+        {% set ok, why = false, 'preheat_now off' %}
+      {% else %}
+        {% if not has_schedule %}{% set ok = true %}
+        {% elif sched_on %}{% set ok = sched_next_ts == 0 or arrival < sched_next_ts %}
+        {% else %}{% set ok = sched_next_ts != 0 and arrival >= sched_next_ts %}{% endif %}
+        {% set why = ('preheat_now on, arrival ' ~ hhmm) if ok
+                     else 'preheat_now on, zone not scheduled at arrival ' ~ hhmm %}
+      {% endif %}
+      {% set ns.items = [{'p': 100, 'ok': ok, 'reason': why}] %}
+    {% endif %}
+    {% for c in (return_candidates if not use_preheat_now else []) %}
+      {% set eta = c.eta | float(0) %}
+      {% set hhmm = eta | timestamp_custom('%H:%M') if eta > 0 else '' %}
+      {% if not prediction_enabled %}
+        {% set ok, why = false, 'prediction ignored (not live)' %}
+      {% elif eta == 0 %}
+        {% set ok, why = false, 'no return predicted' %}
+      {% elif now_ts < eta - preheat_min * 60 %}
+        {% set ok, why = false, 'return ETA ' ~ hhmm ~ ' outside pre-heat window' %}
+      {% else %}
+        {% set arrival = [eta, now_ts] | max %}
+        {% if not has_schedule %}{% set ok = true %}
+        {% elif sched_on %}{% set ok = sched_next_ts == 0 or arrival < sched_next_ts %}
+        {% else %}{% set ok = sched_next_ts != 0 and arrival >= sched_next_ts %}{% endif %}
+        {% set why = ('return probability ' ~ (c.p | round(0)) ~ '% ETA ' ~ hhmm) if ok
+                     else 'zone not scheduled at ETA ' ~ hhmm %}
+      {% endif %}
+      {% set ns.items = ns.items + [{'p': c.p | float(0), 'ok': ok, 'reason': why}] %}
+    {% endfor %}
+    {{ ns.items }}
+
+actions:
+  - repeat:
+      for_each: "{{ climate_list }}"
+      sequence:
+        - variables:
+            ent: "{{ repeat.item }}"
+            current: "{{ state_attr(repeat.item, 'preset_mode') | default('none', true) }}"
+            available: "{{ state_attr(repeat.item, 'preset_modes') or [] }}"
+            # ZoneInputs.protection_active, from VTherm 10.x attributes
+            protection: >-
+              {% set e = repeat.item %}
+              {% set wm = state_attr(e, 'window_manager') or {} %}
+              {% set sm = state_attr(e, 'safety_manager') or {} %}
+              {% set pm = state_attr(e, 'power_manager') or {} %}
+              {% set ss = state_attr(e, 'specific_states') or {} %}
+              {% set window_open = (wm.get('window_state') == 'on'
+                                    or wm.get('window_auto_state') == 'on')
+                                   and wm.get('is_window_bypass') != true %}
+              {{ states(e) in ['off', 'unavailable', 'unknown']
+                 or window_open
+                 or sm.get('safety_state') == 'on'
+                 or pm.get('overpowering_state') == 'on'
+                 or ss.get('is_locked') == true
+                 or state_attr(e, 'preset_mode') in ['safety', 'power'] }}
+            # decide_preset(): returns {'preset': name or '', 'reason': text}
+            decision: >-
+              {% macro rank(p) -%}
+                {%- if p in [none, '', 'none'] -%}-1
+                {%- elif p == comfort_preset -%}2
+                {%- elif p == medium_preset -%}1
+                {%- elif p == absent_eff | trim -%}0
+                {%- else -%}{{ {'frost': 0, 'away': 0, 'eco': 1, 'comfort': 2, 'boost': 3}.get(p, 1) }}
+                {%- endif -%}
+              {%- endmacro %}
+              {% if protection %}
+                {% set t, r = '', 'protection active (window/safety/power/off): not touching' %}
+              {% elif bed_preset | trim != '' %}
+                {% set t = bed_preset | trim %}
+                {% set r = 'bed mode: day zone set to night preset' if zone_type == 'day'
+                           else 'bed mode: night zone kept comfortable' %}
+              {% else %}
+                {# _return_candidate(): each candidate with hysteresis on the current
+                   preset; the highest-ranked preset wins (first one on ties) #}
+                {% set cur = rank(current) | int %}
+                {% set hi = high_th - hyst if cur >= 2 else high_th %}
+                {% set med = medium_th - hyst if cur >= 1 else medium_th %}
+                {% set best = namespace(t='', r='') %}
+                {% for o in return_options %}
+                  {% if not o.ok %}{% set c = '' %}
+                  {% elif o.p >= hi %}{% set c = comfort_preset %}
+                  {% elif o.p >= med %}{% set c = medium_preset %}
+                  {% else %}{% set c = absent_eff | trim %}{% endif %}
+                  {% if loop.first or (c != '' and rank(c) | int > rank(best.t) | int) %}
+                    {% set best.t, best.r = c, o.reason %}
+                  {% endif %}
+                {% endfor %}
+                {% set cand, return_reason = best.t, best.r %}
+                {% if someone_home %}
+                  {# never downgrade because of another person's return #}
+                  {% if cand != '' and rank(cand) | int > rank(base_preset | trim) | int %}
+                    {% set t, r = cand, return_reason | trim ~ ' (upgrade over: ' ~ base_reason | trim ~ ')' %}
+                  {% else %}
+                    {% set t, r = base_preset | trim, base_reason | trim %}
+                  {% endif %}
+                {% elif cand != '' %}
+                  {% set t, r = cand, return_reason | trim %}
+                {% else %}
+                  {% set t, r = absent_eff | trim, base_reason | trim ~ '; ' ~ return_reason | trim %}
+                {% endif %}
+              {% endif %}
+              {{ {'preset': t, 'reason': r} }}
+        - if:
+            - condition: template
+              value_template: >-
+                {{ decision.preset != '' and decision.preset != current
+                   and decision.preset in available }}
+          then:
+            - action: climate.set_preset_mode
+              target:
+                entity_id: "{{ ent }}"
+              data:
+                preset_mode: "{{ decision.preset }}"
+        - if:
+            - condition: template
+              value_template: "{{ log_decisions and decision.preset not in ['', current] }}"
+          then:
+            - action: logbook.log
+              data:
+                name: Homeward
+                entity_id: "{{ ent }}"
+                message: >-
+                  {{ current }} -> {{ decision.preset }} ({{ decision.reason }}{{ ''
+                  if decision.preset in available
+                  else '; preset not available on this thermostat, not applied' }})

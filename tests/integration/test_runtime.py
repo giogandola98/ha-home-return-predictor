@@ -23,36 +23,36 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.home_return_predictor.const import (
+from custom_components.homeward.const import (
     DOMAIN,
     EVENT_RETURN_DETECTED,
     SAVE_DELAY_SECONDS,
 )
-from custom_components.home_return_predictor.coordinator import (
+from custom_components.homeward.coordinator import (
     HRPCoordinator,
     _Computed,
     build_reason,
 )
-from custom_components.home_return_predictor.history import (
+from custom_components.homeward.history import (
     HomeZone,
     _event_dates,
     _load_history_chunked,
     states_to_history,
 )
-from custom_components.home_return_predictor.hrp_core import PersonModel
-from custom_components.home_return_predictor.hrp_core.base import (
+from custom_components.homeward.hrp_core import PersonModel
+from custom_components.homeward.hrp_core.base import (
     ModelConfig,
     Prediction,
     PresenceTransition,
 )
-from custom_components.home_return_predictor.hrp_core.survival import (
+from custom_components.homeward.hrp_core.survival import (
     GRID,
     ArrivalDistribution,
 )
 
 from .conftest import ALICE, BOB, HOME_LAT, HOME_LON, person_attrs
 
-COORD = "custom_components.home_return_predictor.coordinator"
+COORD = "custom_components.homeward.coordinator"
 WORK = HomeZone("zone.work", "Work", HOME_LAT, HOME_LON, 200)
 
 
@@ -506,7 +506,7 @@ def test_history_chunked_queries(hass: HomeAssistant) -> None:
         windows.append((s, e))
         return [_st("not_home" if len(windows) % 2 else "home", s + timedelta(hours=1))]
 
-    with patch("custom_components.home_return_predictor.history._fetch_states", _fetch):
+    with patch("custom_components.homeward.history._fetch_states", _fetch):
         transitions, _ = _load_history_chunked(hass, ALICE, "zone.home", WORK, start, end)
     assert len(windows) == 3
     assert all(e - s <= timedelta(days=7) for s, e in windows)
@@ -535,7 +535,7 @@ def test_history_chunk_start_state_gives_no_fix(hass: HomeAssistant) -> None:
             ]
         return [_st("not_home", s, away)]  # synthetic only: no row in this window
 
-    with patch("custom_components.home_return_predictor.history._fetch_states", _fetch):
+    with patch("custom_components.homeward.history._fetch_states", _fetch):
         transitions, fixes = _load_history_chunked(hass, ALICE, "zone.home", WORK, start, end)
     assert len(windows) == 2
     assert [t.is_home for t in transitions] == [True, False]
@@ -785,7 +785,7 @@ async def test_restart_mid_absence_gives_one_episode_with_landmarks_of_both_halv
 ) -> None:
     """Unload and set up again between departure and arrival: one episode, one record
     whose served bytes hold the landmarks sampled before and after the restart."""
-    from custom_components.home_return_predictor.hrp_core.model import MISSING
+    from custom_components.homeward.hrp_core.model import MISSING
 
     async def _minutes(n: int) -> None:
         # Explicit refreshes: the timer-driven cadence of the test harness jitters.

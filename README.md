@@ -2,7 +2,7 @@
 
 > Predicts when each person will get home, so automations such as pre-heating can start in time.
 
-> Formerly *Home Return Predictor*. The integration domain is still `home_return_predictor` and changes to `homeward` at 1.0, with an automatic migration.
+> Formerly *Home Return Predictor* (domain `home_return_predictor`). 1.0 renamed the domain to `homeward`: an existing setup is imported with its entities and everything learnt, see [Coming from Home Return Predictor](#coming-from-home-return-predictor).
 
 A custom Home Assistant integration that **learns when each member of the household
 comes home** and publishes, per person and for the whole house, the **probability of
@@ -11,7 +11,7 @@ returning** within a horizon (default 90 minutes), the **estimated time of arriv
 with [Versatile Thermostat](https://github.com/jmcollin78/versatile_thermostat) (VTherm)
 through the included blueprint, but the sensors can be used in any automation.
 
-- Domain: `home_return_predictor`
+- Domain: `homeward`
 - No external dependencies, no cloud services: everything runs locally.
 - Install via HACS (custom repository) or by manual copy.
 - Companion: [Heatcast](https://github.com/giogandola98/ha-heatcast). Heatcast learns how fast each room heats so the pre-heat starts at the right time, and feeds the blueprint's pre-heat minutes (see [Thermal plugins](#thermal-plugins-comparison-and-recommended-setup)).
@@ -27,6 +27,7 @@ through the included blueprint, but the sensors can be used in any automation.
 5. [Modes: learning, live, auto](#modes-learning-live-auto)
 6. [How long until live](#how-long-until-live)
 7. [Installation](#installation)
+   - [Coming from Home Return Predictor](#coming-from-home-return-predictor)
 8. [Upgrade and rollback](#upgrade-and-rollback)
 9. [Configuration and options](#configuration-and-options)
 10. [Holidays and the announced return](#holidays-and-the-announced-return)
@@ -247,7 +248,7 @@ least one of the relevant people (those returning, otherwise everyone) is live.
 
 > **`advisory` does not gate anything.** In learning mode `binary_sensor.<p>_returning`
 > and `binary_sensor.house_someone_returning` still turn on and the
-> `home_return_predictor_return_detected` event still fires. Blueprints and
+> `homeward_return_detected` event still fires. Blueprints and
 > automations that should act only on live predictions must check the `advisory`
 > attribute (or the `advisory` field of the event), as the bundled blueprints do.
 
@@ -297,14 +298,50 @@ earlier; `auto` is not needed for anything else.
 
 ### Manual
 
-Copy `custom_components/home_return_predictor/` to
-`<config>/custom_components/home_return_predictor/` and restart.
+Copy `custom_components/homeward/` to
+`<config>/custom_components/homeward/` and restart.
 
 Requirements: Home Assistant 2026.1 or later, `recorder` enabled, `person` entities
 with trackers (ideally the Companion app with GPS).
 
 Before upgrading an existing installation read
 [Upgrade and rollback](#upgrade-and-rollback).
+
+### Coming from Home Return Predictor
+
+Homeward 1.0 is Home Return Predictor (0.10 and older) under a new name and a new
+integration domain, `homeward`. HACS sees it as a different integration, so the
+upgrade is an import, done once:
+
+1. **Take a backup** (Settings → System → Backups).
+2. HACS → Homeward → Download (the repository is the same), then **restart Home
+   Assistant**. Home Return Predictor keeps running meanwhile.
+3. Settings → Devices & services → **Add integration → Homeward** → **Import my Home
+   Return Predictor setup**. Every home is moved over: the settings and the persons,
+   the devices and the entities (same entity IDs and registry IDs, so history,
+   dashboards, automations and device triggers keep working; names, icons, areas and
+   disabled entities as you set them) and everything learnt. A setup of version 1
+   (0.8 and older) becomes one sub-entry per person as in 0.9.0, and a store of 0.4
+   is migrated as in 0.5.0.
+4. Remove Home Return Predictor from HACS and restart. A repair issue reminds you
+   while its files are still installed.
+
+What you may have to change yourself:
+
+- **Service calls**: `home_return_predictor.<service>` is now `homeward.<service>`
+  (`retrain`, `reset`, `export_diagnostics`, `exclude_absences`, `include_absences`).
+- **Event**: automations triggered by `home_return_predictor_return_detected` keep
+  working (Homeward fires it beside `homeward_return_detected` until 2.0); move them
+  to the new name when convenient.
+- **Blueprints**: automations made from the bundled blueprints keep working (they read
+  the entities, which keep their IDs). The blueprints now live in
+  `blueprints/automation/homeward/`; the old folder is still published with the same
+  files, so *Re-import blueprint* keeps working.
+- **Diagnostics files** are named `homeward_diagnostics_*.json`.
+
+The old store files (`.storage/home_return_predictor.<entry id>` and their
+`.v1.bak*` backups) are left in place, for a rollback; delete them once you are happy
+with Homeward.
 
 ---
 
@@ -319,10 +356,11 @@ What a rollback needs depends on where you go back to:
 
 | Going back to | What happens | What you need |
 |---|---|---|
+| Home Return Predictor 0.10 (from Homeward 1.0) | The import removed the old entries; their store files are still there | **Restore the backup** taken before the import, or remove the Homeward entry, reinstall Home Return Predictor and add it again (new entities; the old store file is not picked up) |
 | 0.9.x (from 0.10.0) | Nothing changes in the configuration or the store; `sensor.<p>_arrival` becomes unavailable | Install the older release and restart |
 | 0.8.x or older (from 0.9.0 or later) | The configuration entry moved to **version 2** in 0.9.0 (one sub-entry per person). Home Assistant refuses to load a version 2 entry in a release that only knows version 1 | **Restore the backup** taken before upgrading to 0.9.0. Without one: delete the entry, install the older release and add the integration again (new entities, the learnt data of the deleted entry is not picked up) |
 | 0.5.0 to 0.8.x, store only | The store (schema 3) is readable by every release since 0.5.0. Keys added later (`scores.u`, `scores.sm`, `scores.x`, `house.x`) are ignored by the releases that do not know them and dropped on their first save; the newer release recomputes them when you upgrade again | Nothing beyond the entry backup above |
-| 0.4.x | 0.5.0 migrated the store to schema 3 and kept the original as `<config>/.storage/home_return_predictor.<entry id>.v1.bak` (`.v1.bak.2`, … on later upgrades) | Restore the backup, or put the `.v1.bak` file back in place of the store file |
+| 0.4.x | 0.5.0 migrated the store to schema 3 and kept the original as `<config>/.storage/home_return_predictor.<entry id>.v1.bak` (the name before 1.0) (`.v1.bak.2`, … on later upgrades) | Restore the backup, or put the `.v1.bak` file back in place of the store file |
 
 Entities added by a release (for example `binary_sensor.<p>_on_trip` and
 `datetime.house_expected_return` in 0.8.0) become unavailable after a rollback; remove
@@ -343,7 +381,7 @@ zone. Each person is a **sub-entry** of the entry: **Add person** adds one, the 
 ⋮ menu edits or deletes it. Adding, editing or removing a person does not restart the
 others; a removed person's learnt data stays stored and comes back if they are added
 again. To forget it (someone who left the household), add the person again, call
-`home_return_predictor.reset` for them, then remove them. The person devices are
+`homeward.reset` for them, then remove them. The person devices are
 listed under the entry, not under the sub-entries; a removed person's device stays
 (unavailable) until you delete it from its device page.
 
@@ -507,8 +545,9 @@ probability (it was 200 km/h).
 
 ## Event and services
 
-**Event** `home_return_predictor_return_detected`, fired when a person switches to
-"returning":
+**Event** `homeward_return_detected`, fired when a person switches to
+"returning" (until 2.0 also as `home_return_predictor_return_detected`, the name
+before 1.0, with the same data):
 
 ```yaml
 person: person.alice
@@ -528,11 +567,11 @@ event per absence may now see two (or more) on such days.
 
 | Service | Effect |
 |---|---|
-| `home_return_predictor.retrain` | Rebuilds the model from history (people optional) |
-| `home_return_predictor.reset` | Clears the learnt model for the given people |
-| `home_return_predictor.export_diagnostics` | Writes the diagnostics of each entry to a JSON file in the configuration folder (no coordinates, no friendly names; the person entity ids stay, so if they contain a name, edit the file before sharing it) |
-| `home_return_predictor.exclude_absences` | Leaves the absences of `person` that started in `[start, end)` out of the learning (hospital stay, guests using a tracker); they stay stored. An absence still in progress is not affected: call it again once the person is back |
-| `home_return_predictor.include_absences` | Undoes an exclusion over the same range: scores, maturity and co-arrival share come back exactly as before |
+| `homeward.retrain` | Rebuilds the model from history (people optional) |
+| `homeward.reset` | Clears the learnt model for the given people |
+| `homeward.export_diagnostics` | Writes the diagnostics of each entry to a JSON file in the configuration folder (no coordinates, no friendly names; the person entity ids stay, so if they contain a name, edit the file before sharing it) |
+| `homeward.exclude_absences` | Leaves the absences of `person` that started in `[start, end)` out of the learning (hospital stay, guests using a tracker); they stay stored. An absence still in progress is not affected: call it again once the person is back |
+| `homeward.include_absences` | Undoes an exclusion over the same range: scores, maturity and co-arrival share come back exactly as before |
 
 ---
 
@@ -540,18 +579,18 @@ event per absence may now see two (or more) on such days.
 
 | File | Purpose |
 |---|---|
-| `blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml` | Chooses the VTherm preset of **one zone** (one automation per zone) |
-| `blueprints/automation/home_return_predictor/presence_bridge.yaml` | Mirrors "someone is returning" (and optionally "someone is home") into an `input_boolean`, for tools that only accept an on/off entity |
+| `blueprints/automation/homeward/vtherm_zone_preheat.yaml` | Chooses the VTherm preset of **one zone** (one automation per zone) |
+| `blueprints/automation/homeward/presence_bridge.yaml` | Mirrors "someone is returning" (and optionally "someone is home") into an `input_boolean`, for tools that only accept an on/off entity |
 
 **Import.** Use Settings → Automations → Blueprints → **Import blueprint** with these
 URLs:
 
-- `https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml`
-- `https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/presence_bridge.yaml`
+- `https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/homeward/vtherm_zone_preheat.yaml`
+- `https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/homeward/presence_bridge.yaml`
 
-[![Import VTherm zone preheat](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml)
+[![Import VTherm zone preheat](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://github.com/giogandola98/ha-homeward/blob/main/blueprints/automation/homeward/vtherm_zone_preheat.yaml)
 
-Alternatively copy the YAML files to `<config>/blueprints/automation/home_return_predictor/`.
+Alternatively copy the YAML files to `<config>/blueprints/automation/homeward/`.
 Then create one automation per zone.
 
 ### VTherm blueprint inputs
@@ -594,7 +633,7 @@ thermostat is left untouched.
 
 The blueprint runs every 2 minutes, at HA startup and on every change of its input
 entities. Its Jinja logic is identical to
-`custom_components/home_return_predictor/hrp_core/preset_logic.py`, which is covered
+`custom_components/homeward/hrp_core/preset_logic.py`, which is covered
 by tests.
 
 ---
@@ -749,7 +788,7 @@ the new inputs. Existing automations keep working unchanged.
 alias: Notify predicted return
 triggers:
   - trigger: event
-    event_type: home_return_predictor_return_detected
+    event_type: homeward_return_detected
 conditions:
   - condition: template
     value_template: "{{ not trigger.event.data.advisory }}"
@@ -814,14 +853,14 @@ them (each absence predicted every 10 minutes from the absences that ended befor
 and prints the scores of Homeward's habit model next to simple baselines. It needs no
 Home Assistant and no token, and your data stays on your machine.
 
-1. Copy the store file `<config>/.storage/home_return_predictor.<entry id>` (the entry
+1. Copy the store file `<config>/.storage/homeward.<entry id>` (the entry
    id is in the URL of the integration's page) to a computer with Python 3.13.
 2. Download this repository (no installation needed; standard library only).
 3. Run, with your time zone:
 
 ```bash
-python scripts/evaluate.py --storage home_return_predictor.<entry id> --tz Europe/Rome
-python scripts/evaluate.py --storage home_return_predictor.<entry id> --tz Europe/Rome --reliability
+python scripts/evaluate.py --storage homeward.<entry id> --tz Europe/Rome
+python scripts/evaluate.py --storage homeward.<entry id> --tz Europe/Rome --reliability
 ```
 
 Options: `--horizon` and `--threshold` (your option values, default 90 and 0.6),
@@ -835,7 +874,7 @@ shared; do not attach the store file itself.
 
 ## For developers: simulation and tests
 
-The model core (`custom_components/home_return_predictor/hrp_core/`) is pure Python,
+The model core (`custom_components/homeward/hrp_core/`) is pure Python,
 with no Home Assistant imports.
 
 ```bash
@@ -924,6 +963,8 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
 
 ## Release notes
 
+- [1.0.0](docs/release-1.0.0.md): the new name and domain, `homeward`; the import of a
+  Home Return Predictor setup
 - [0.10.0](docs/release-0.10.0.md): the announced return acts while learning and
   beyond the horizon, `sensor.<p>_arrival`, a repair issue for unreadable stored data,
   diagnostics (reliability table, migration log), documentation

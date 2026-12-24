@@ -17,9 +17,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 # append, never insert first: its datetime.py and select.py would shadow the stdlib
-sys.path.append(
-    str(Path(__file__).resolve().parents[1] / "custom_components" / "home_return_predictor")
-)
+sys.path.append(str(Path(__file__).resolve().parents[1] / "custom_components" / "homeward"))
 
 from hrp_core import ModelConfig, PersonModel  # noqa: E402
 from hrp_core.episodes import MIN_HOME_STAY_MINUTES  # noqa: E402

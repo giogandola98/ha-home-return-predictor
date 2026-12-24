@@ -23,9 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # append, never insert first: its datetime.py and select.py would shadow the stdlib
-sys.path.append(
-    str(Path(__file__).resolve().parents[2] / "custom_components" / "home_return_predictor")
-)
+sys.path.append(str(Path(__file__).resolve().parents[2] / "custom_components" / "homeward"))
 
 from hrp_core.house_metric import (  # noqa: E402
     HouseScore,

@@ -75,6 +75,7 @@ from .const import (
     GPS_OFF,
     HISTORY_DAYS,
     HOUSE_ETA_MIN_PROBABILITY,
+    LEGACY_EVENT_RETURN_DETECTED,
     MATURITY_HYSTERESIS,
     MODE_AUTO,
     MODE_LEARNING,
@@ -1397,17 +1398,16 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         if prediction is None:
             return
         eta = prediction.eta
-        self.hass.bus.async_fire(
-            EVENT_RETURN_DETECTED,
-            {
-                "person": result.entity_id,
-                "name": result.name,
-                "probability": round(prediction.probability, 3),
-                "eta": eta.isoformat() if eta else None,
-                "mode": result.effective_mode,
-                "advisory": result.advisory,
-            },
-        )
+        data = {
+            "person": result.entity_id,
+            "name": result.name,
+            "probability": round(prediction.probability, 3),
+            "eta": eta.isoformat() if eta else None,
+            "mode": result.effective_mode,
+            "advisory": result.advisory,
+        }
+        self.hass.bus.async_fire(EVENT_RETURN_DETECTED, data)
+        self.hass.bus.async_fire(LEGACY_EVENT_RETURN_DETECTED, data)
 
     @staticmethod
     def _aggregate(

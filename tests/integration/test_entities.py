@@ -11,7 +11,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
 
-from custom_components.home_return_predictor.const import (
+from custom_components.homeward.const import (
     CONF_DAY_TYPE_CALENDARS,
     CONF_DAY_TYPE_INVERT,
     CONF_DAY_TYPE_SENSORS,
@@ -21,6 +21,7 @@ from custom_components.home_return_predictor.const import (
     CONF_RETURN_THRESHOLD,
     DOMAIN,
     EVENT_RETURN_DETECTED,
+    LEGACY_EVENT_RETURN_DETECTED,
 )
 
 from .conftest import ALICE, BOB, HOME_LAT, HOME_LON, person_attrs
@@ -191,6 +192,7 @@ async def test_return_event_rising_edge(
     await hass.async_block_till_done()
     coordinator = loaded_entry.runtime_data
     events = async_capture_events(hass, EVENT_RETURN_DETECTED)
+    legacy = async_capture_events(hass, LEGACY_EVENT_RETURN_DETECTED)
 
     freezer.tick(timedelta(minutes=1))
     hass.states.async_set(BOB, "not_home", person_attrs("Bob", _offset(5_000), HOME_LON))
@@ -201,6 +203,9 @@ async def test_return_event_rising_edge(
 
     assert len(events) == 1
     data = events[0].data
+    # the old name's event too, same data, for automations written before 1.0
+    assert [e.data for e in legacy] == [data]
+    assert LEGACY_EVENT_RETURN_DETECTED == "home_return_predictor_return_detected"
     assert data["person"] == BOB
     assert data["name"] == "Bob"
     assert data["mode"] == "learning"

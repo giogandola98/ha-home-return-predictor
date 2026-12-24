@@ -22,13 +22,23 @@
         "data_description": {
           "home_zone": "Zone qui compte comme maison. La changer recharge l'intégration : les habitudes apprises sont conservées, et dès lors la présence et la distance GPS sont mesurées par rapport à la nouvelle zone (les cellules GPS apprises appartiennent à l'ancienne et s'adaptent avec le temps)."
         }
+      },
+      "legacy": {
+        "title": "Importer depuis Home Return Predictor",
+        "description": "Homeward est le nouveau nom de Home Return Predictor. Trouvé : {homes}.\n\nL'import transfère vers Homeward les réglages, les personnes, les entités (mêmes identifiants d'entité, historique conservé) et tout ce qui a été appris. Les anciens fichiers de stockage restent en place pour un retour en arrière.",
+        "menu_options": {
+          "import_legacy": "Importer ma configuration Home Return Predictor",
+          "new_home": "Configurer plutôt un nouveau domicile"
+        }
       }
     },
     "error": {
       "no_persons": "Sélectionnez au moins une personne."
     },
     "abort": {
-      "already_configured": "Cette zone est déjà configurée dans Homeward."
+      "already_configured": "Cette zone est déjà configurée dans Homeward.",
+      "legacy_imported": "Importé : {homes}. Réglages, entités et données apprises sont maintenant dans Homeward. Supprimez Home Return Predictor de HACS et redémarrez Home Assistant.",
+      "legacy_import_failed": "L'import n'a pas abouti : consultez le journal (Paramètres → Système → Journaux) et réessayez après un redémarrage. Rien n'a été supprimé de Home Return Predictor sans avoir été transféré."
     }
   },
   "config_subentries": {
@@ -287,6 +297,14 @@
     "stored_person_unreadable": {
       "title": "Impossible de lire les données enregistrées de {person}",
       "description": "Homeward n'a pas pu lire les données apprises enregistrées de {person} (`{entity_id}`). Les données illisibles sont conservées à part dans le fichier de stockage, sans modification, et {person} repart de l'historique du recorder : les prévisions et la maturité sont reconstruites à partir des absences qui s'y trouvent.\n\nAucune autre action n'est nécessaire. Si vous avez une sauvegarde antérieure au problème, la restaurer ramène les anciennes données. Vous pouvez ignorer cet avertissement."
+    },
+    "legacy_entries": {
+      "title": "Configuration Home Return Predictor à importer",
+      "description": "Certains domiciles sont encore configurés sous Home Return Predictor, l'ancien nom de Homeward. Allez dans Paramètres → Appareils et services → Ajouter une intégration → Homeward et choisissez Importer : réglages, entités et données apprises sont transférés."
+    },
+    "legacy_installed": {
+      "title": "Home Return Predictor est encore installé",
+      "description": "Tout a été importé dans Homeward. Supprimez Home Return Predictor de HACS (ou effacez custom_components/home_return_predictor) et redémarrez Home Assistant."
     }
   }
 }

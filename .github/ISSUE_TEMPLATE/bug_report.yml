@@ -68,7 +68,7 @@ body:
         logger:
           default: warning
           logs:
-            custom_components.home_return_predictor: debug
+            custom_components.homeward: debug
         ```
       render: text
   - type: checkboxes

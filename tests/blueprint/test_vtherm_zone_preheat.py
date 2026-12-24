@@ -19,8 +19,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_mock_service
 
 BLUEPRINT = (
-    Path(__file__).resolve().parents[2]
-    / "blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml"
+    Path(__file__).resolve().parents[2] / "blueprints/automation/homeward/vtherm_zone_preheat.yaml"
 )
 CLIMATE = "climate.bedroom"
 

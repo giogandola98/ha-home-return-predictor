@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 LANGUAGES = ("en", "it", "fr", "de")
-DEFAULT_FOLDER = Path(__file__).resolve().parents[1] / "custom_components" / "home_return_predictor"
+DEFAULT_FOLDER = Path(__file__).resolve().parents[1] / "custom_components" / "homeward"
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 SERVICE = re.compile(r"^([a-z_][a-z0-9_]*):", re.MULTILINE)  # top-level keys only
 

@@ -14,19 +14,19 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.const import (
+from custom_components.homeward.const import (
     CONF_HOME_ZONE,
     CONF_PERSONS,
     DOMAIN,
     STORAGE_VERSION,
 )
-from custom_components.home_return_predictor.hrp_core import model as model_module
-from custom_components.home_return_predictor.hrp_core.base import (
+from custom_components.homeward.hrp_core import model as model_module
+from custom_components.homeward.hrp_core.base import (
     ModelConfig,
     PresenceTransition,
 )
-from custom_components.home_return_predictor.hrp_core.model import PersonModel
-from custom_components.home_return_predictor.hrp_core.synthetic import (
+from custom_components.homeward.hrp_core.model import PersonModel
+from custom_components.homeward.hrp_core.synthetic import (
     DEFAULT_TZ,
     fixed_schedule_person,
     replay_online,
@@ -93,7 +93,7 @@ async def test_a_slow_replay_does_not_hold_up_the_others(hass: HomeAssistant, st
         return real(job)
 
     # plain functions: a Mock would run inline (the test harness's executor shortcut)
-    with patch("custom_components.home_return_predictor.coordinator.run_rescore", new=slow):
+    with patch("custom_components.homeward.coordinator.run_rescore", new=slow):
         entry = await _setup(hass, {ALICE: _stale_block(1)})
         coordinator = entry.runtime_data
         for _ in range(200):
@@ -138,7 +138,7 @@ async def test_replay_skips_while_unloading_and_survives_a_failure(
 
     with (
         patch(
-            "custom_components.home_return_predictor.coordinator.run_rescore",
+            "custom_components.homeward.coordinator.run_rescore",
             new=failing_for_alice,
         ),
         caplog.at_level(logging.WARNING),
@@ -152,7 +152,7 @@ async def test_replay_skips_while_unloading_and_survives_a_failure(
     with (
         patch.object(coordinator, "_schedule_save") as save,
         patch.object(coordinator, "async_request_refresh") as refresh,
-        patch("custom_components.home_return_predictor.coordinator.run_rescore") as run,
+        patch("custom_components.homeward.coordinator.run_rescore") as run,
     ):
         await coordinator._async_rescore_stored([ALICE])  # noqa: SLF001
     run.assert_not_called()
@@ -176,7 +176,7 @@ async def test_an_upgrade_unloaded_during_the_replay_warms_up_after_the_reload(
         release.wait(timeout=30)
         return real(job)
 
-    with patch("custom_components.home_return_predictor.coordinator.run_rescore", new=held):
+    with patch("custom_components.homeward.coordinator.run_rescore", new=held):
         entry = await _setup(hass, {ALICE: block})
         for _ in range(500):
             if started.is_set():
@@ -217,7 +217,7 @@ async def test_a_second_replay_request_waits_and_is_not_run_twice(
         release.wait(timeout=30)
         return real(job)
 
-    with patch("custom_components.home_return_predictor.coordinator.run_rescore", new=held):
+    with patch("custom_components.homeward.coordinator.run_rescore", new=held):
         entry = await _setup(hass, {ALICE: _stale_block(1)})
         coordinator = entry.runtime_data
         for _ in range(500):

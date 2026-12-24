@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from homeassistant.core import HomeAssistant, State
 from homeassistant.util import dt as dt_util
 
-from custom_components.home_return_predictor.history import (
+from custom_components.homeward.history import (
     HomeZone,
     async_load_person_history,
     async_load_rest_days,
@@ -102,6 +102,6 @@ async def test_rest_days_are_the_union_of_the_calendars(hass: HomeAssistant) -> 
             [at(day)] if cal == "calendar.a" else [at(day), at(day + timedelta(days=1))]
         )
     )
-    with patch("custom_components.home_return_predictor.history.async_load_holidays", loader):
+    with patch("custom_components.homeward.history.async_load_holidays", loader):
         rest = await async_load_rest_days(hass, ["calendar.a", "calendar.b"], [], False, 30)
     assert rest == [at(day), at(day + timedelta(days=1))]

@@ -19,7 +19,7 @@ from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.setup import async_setup_component  # noqa: E402
 from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
 
-from custom_components.home_return_predictor.const import (  # noqa: E402
+from custom_components.homeward.const import (  # noqa: E402
     CONF_HOME_ZONE,
     CONF_PERSONS,
     DOMAIN,
@@ -40,7 +40,7 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 def no_history() -> Generator[None]:
     """Never hit the recorder during tests."""
     with patch(
-        "custom_components.home_return_predictor.coordinator.async_load_person_history",
+        "custom_components.homeward.coordinator.async_load_person_history",
         return_value=([], []),
     ):
         yield
