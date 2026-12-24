@@ -16,8 +16,8 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
-sys.path.insert(
-    0, str(Path(__file__).resolve().parents[2] / "custom_components" / "home_return_predictor")
+sys.path.append(
+    str(Path(__file__).resolve().parents[2] / "custom_components" / "home_return_predictor")
 )
 
 from hrp_core import evidence  # noqa: E402

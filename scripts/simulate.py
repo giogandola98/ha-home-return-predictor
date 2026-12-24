@@ -16,8 +16,8 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-sys.path.insert(
-    0, str(Path(__file__).resolve().parents[1] / "custom_components" / "home_return_predictor")
+sys.path.append(
+    str(Path(__file__).resolve().parents[1] / "custom_components" / "home_return_predictor")
 )
 
 from hrp_core import ModelConfig, PersonModel  # noqa: E402

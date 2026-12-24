@@ -26,7 +26,7 @@ from datetime import tzinfo
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "custom_components" / "home_return_predictor"))
+sys.path.append(str(ROOT / "custom_components" / "home_return_predictor"))
 sys.path.insert(0, str(ROOT / "tests" / "model"))  # the frozen v0.4 prior lives there
 
 import legacy_prior  # noqa: E402
