@@ -128,6 +128,7 @@ async def test_v1_entry_migrates_to_subentries_with_identical_registries(
     expected = json.loads(FIXTURE.read_text())
     seeded = dump_registries(hass, entry.entry_id)
     assert seeded == expected, diff(seeded, expected)  # the seeding is faithful
+    ids_before = _registry_ids(hass, entry)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -153,7 +154,56 @@ async def test_v1_entry_migrates_to_subentries_with_identical_registries(
     assert sorted(e["entity_id"] for e in added) == ["sensor.alice_arrival", "sensor.bob_arrival"]
     after["entities"] = [e for e in after["entities"] if e not in added]
     assert after == expected, diff(after, expected)
+    # the registry IDs too: device triggers and automations reference them
+    ids_after = _registry_ids(hass, entry)
+    assert ids_after["devices"] == ids_before["devices"]
+    assert {
+        k: v for k, v in ids_after["entities"].items() if k not in [e["entity_id"] for e in added]
+    } == ids_before["entities"]
     assert hass.states.get("sensor.alice_return_probability") is not None
+
+
+def _registry_ids(hass: HomeAssistant, entry: MockConfigEntry) -> dict[str, dict[str, Any]]:
+    """Device ID per identifier set, and (registry ID, device ID) per entity ID."""
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    return {
+        "devices": {json.dumps(sorted(d.identifiers)): d.id for d in devices},
+        "entities": {e.entity_id: (e.id, e.device_id) for e in entities},
+    }
+
+
+@pytest.mark.parametrize(
+    "persons",
+    [
+        "person.alice",  # a string, not a list: no person kept
+        [ALICE, "person.", "sensor.alice", 7, None, "Person.Bob", BOB, ALICE],
+    ],
+)
+async def test_migration_skips_a_malformed_person_list(
+    hass: HomeAssistant, setup_home: None, persons: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Phase 5 review M6: the one-way migration keeps only a list of valid
+    ``person.*`` entity IDs, logs the items it skips, and the entry loads."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Homeward",
+        unique_id=DOMAIN,
+        version=1,
+        data={CONF_PERSONS: persons, CONF_HOME_ZONE: "zone.home"},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.version == 2
+    if isinstance(persons, list):
+        assert list(_persons(entry)) == [ALICE, BOB]
+        assert caplog.text.count("skipped") == 1
+        assert "5 invalid person entries skipped" in caplog.text
+    else:
+        assert _persons(entry) == {}
+        assert "not a list" in caplog.text
 
 
 async def test_migration_ignores_retired_options(hass: HomeAssistant, setup_home: None) -> None:

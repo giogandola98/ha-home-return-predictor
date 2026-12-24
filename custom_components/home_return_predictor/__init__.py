@@ -11,7 +11,13 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
 from homeassistant.const import ATTR_ENTITY_ID, Platform
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+    valid_entity_id,
+)
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import DeviceEntry
@@ -171,6 +177,21 @@ def _local(value: datetime) -> datetime:
     return value
 
 
+def _v1_persons(value: Any) -> list[str]:
+    """The v1 person list, kept only as a list of valid ``person.*`` entity IDs (in
+    order, once each); anything else is skipped and logged, so the one-way migration
+    never fails on a malformed value."""
+    if not isinstance(value, list):
+        _LOGGER.warning("Configuration migration: the person list is not a list, skipped")
+        return []
+    valid = [
+        p for p in value if isinstance(p, str) and p.startswith("person.") and valid_entity_id(p)
+    ]
+    if skipped := len(value) - len(valid):
+        _LOGGER.warning("Configuration migration: %d invalid person entries skipped", skipped)
+    return list(dict.fromkeys(valid))
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Config entry v1 -> v2 (spec §4.10).
 
@@ -185,9 +206,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
     if entry.version == 1:
         data, options = dict(entry.data), dict(entry.options)
-        persons = list(
-            dict.fromkeys(options.pop(CONF_PERSONS, None) or data.get(CONF_PERSONS) or [])
-        )
+        persons = _v1_persons(options.pop(CONF_PERSONS, None) or data.get(CONF_PERSONS) or [])
         zone = data.get(CONF_HOME_ZONE, DEFAULT_HOME_ZONE)
         options.pop(CONF_HALF_LIFE_DAYS, None)
         holiday = options.pop(CONF_HOLIDAY_CALENDAR, None)
