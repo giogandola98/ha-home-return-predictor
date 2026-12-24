@@ -265,7 +265,9 @@ def _arrival_at(house: HouseResult, q: float) -> datetime | None:
 def _in_minutes(now: datetime, minutes: float | None) -> datetime | None:
     if minutes is None:
         return None
-    return (now + timedelta(minutes=max(minutes, MIN_ARRIVAL_MINUTES))).replace(microsecond=0)
+    # to the nearest second: an announced time comes back as it was set
+    at = now + timedelta(minutes=max(minutes, MIN_ARRIVAL_MINUTES))
+    return (at + timedelta(microseconds=500_000)).replace(microsecond=0)
 
 
 MIN_ARRIVAL_MINUTES = 2.0

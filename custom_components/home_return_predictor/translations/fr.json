@@ -32,7 +32,9 @@
           "horizon_minutes": "Horizon de prédiction",
           "half_life_days": "Demi-vie de l'historique",
           "update_interval_minutes": "Intervalle de mise à jour",
-          "holiday_calendar": "Calendrier des jours fériés",
+          "day_type_calendars": "Calendriers des types de jour",
+          "day_type_sensors": "Capteurs de jour ouvré",
+          "day_type_sensors_inverted": "Inverser les capteurs de jour ouvré",
           "arrival_quantile": "Quantile d'arrivée"
         },
         "data_description": {
@@ -42,7 +44,9 @@
           "horizon_minutes": "Fenêtre, en minutes, dans laquelle un retour est prédit.",
           "half_life_days": "Les habitudes plus anciennes pèsent moitié moins après ce nombre de jours.",
           "update_interval_minutes": "Fréquence de recalcul des prédictions, en minutes.",
-          "holiday_calendar": "Calendrier facultatif dont les événements marquent les jours fériés.",
+          "day_type_calendars": "Calendriers dont les événements marquent les jours de repos (fériés, congés). Il suffit qu'un d'eux ait un événement au départ pour que ce jour soit de repos ; la modification vaut pour les nouvelles absences, et pour l'historique de l'enregistreur au prochain démarrage ou réentraînement.",
+          "day_type_sensors": "Capteurs binaires de type workday : éteint signifie jour de repos. Combinés avec les calendriers (toute source qui indique repos l'emporte) ; les week-ends restent des jours de repos.",
+          "day_type_sensors_inverted": "Lire les capteurs à l'envers : allumé signifie jour de repos.",
           "arrival_quantile": "Quantile (0-1) de la première arrivée publié par le capteur de prochaine arrivée. Préchauffer L minutes avant revient à chauffer quand P(arrivée dans L) atteint cette valeur : plus bas = plus de confort, plus haut = plus d'économies."
         }
       }
@@ -63,6 +67,9 @@
       },
       "house_someone_returning": {
         "name": "Quelqu'un rentre"
+      },
+      "on_trip": {
+        "name": "En voyage"
       }
     },
     "select": {
@@ -100,6 +107,11 @@
       "house_expected_absence": {
         "name": "Absence prévue"
       }
+    },
+    "datetime": {
+      "house_expected_return": {
+        "name": "Retour prévu"
+      }
     }
   },
   "services": {
@@ -126,6 +138,42 @@
     "export_diagnostics": {
       "name": "Exporter les diagnostics",
       "description": "Écrit un fichier JSON de diagnostics dans le dossier de configuration."
+    },
+    "exclude_absences": {
+      "name": "Exclure des absences",
+      "description": "Retire de l'apprentissage les absences commencées pendant une période (une hospitalisation, des invités utilisant un traceur). Elles restent enregistrées et peuvent être réintégrées.",
+      "fields": {
+        "person": {
+          "name": "Personne",
+          "description": "Personnes dont exclure les absences."
+        },
+        "start": {
+          "name": "Début",
+          "description": "Absences commencées à partir de ce moment."
+        },
+        "end": {
+          "name": "Fin",
+          "description": "Absences commencées avant ce moment."
+        }
+      }
+    },
+    "include_absences": {
+      "name": "Inclure des absences",
+      "description": "Annule une exclusion : les absences commencées pendant la période comptent de nouveau, avec leurs scores d'avant.",
+      "fields": {
+        "person": {
+          "name": "Personne",
+          "description": "Personnes dont réintégrer les absences."
+        },
+        "start": {
+          "name": "Début",
+          "description": "Absences commencées à partir de ce moment."
+        },
+        "end": {
+          "name": "Fin",
+          "description": "Absences commencées avant ce moment."
+        }
+      }
     }
   },
   "exceptions": {
@@ -137,6 +185,9 @@
     },
     "update_failed": {
       "message": "La prédiction a échoué pour {person} : {error}"
+    },
+    "bad_range": {
+      "message": "Le début doit précéder la fin."
     }
   },
   "issues": {

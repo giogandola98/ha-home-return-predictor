@@ -15,3 +15,35 @@ reset:
           domain: person
           multiple: true
 export_diagnostics:
+exclude_absences:
+  fields:
+    person:
+      required: true
+      selector:
+        entity:
+          domain: person
+          multiple: true
+    start:
+      required: true
+      selector:
+        datetime:
+    end:
+      required: true
+      selector:
+        datetime:
+include_absences:
+  fields:
+    person:
+      required: true
+      selector:
+        entity:
+          domain: person
+          multiple: true
+    start:
+      required: true
+      selector:
+        datetime:
+    end:
+      required: true
+      selector:
+        datetime:

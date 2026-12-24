@@ -8,6 +8,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
     NumberSelector,
@@ -17,6 +18,9 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     CONF_ARRIVAL_QUANTILE,
+    CONF_DAY_TYPE_CALENDARS,
+    CONF_DAY_TYPE_INVERT,
+    CONF_DAY_TYPE_SENSORS,
     CONF_ENABLE_CHALLENGER,
     CONF_HALF_LIFE_DAYS,
     CONF_HOLIDAY_CALENDAR,
@@ -97,6 +101,9 @@ class HomeReturnPredictorOptionsFlow(OptionsFlowWithReload):
                 # Retired option: no longer shown, its stored value is kept untouched.
                 if CONF_ENABLE_CHALLENGER in self.config_entry.options:
                     data[CONF_ENABLE_CHALLENGER] = self.config_entry.options[CONF_ENABLE_CHALLENGER]
+                # 0.7.0 and older read one holiday calendar: the first one (rollback).
+                if calendars := data.get(CONF_DAY_TYPE_CALENDARS):
+                    data[CONF_HOLIDAY_CALENDAR] = calendars[0]
                 return self.async_create_entry(data=data)
         entry = self.config_entry
         current = {
@@ -112,9 +119,13 @@ class HomeReturnPredictorOptionsFlow(OptionsFlowWithReload):
             {
                 k: v
                 for k, v in entry.options.items()
-                if k not in (CONF_PERSONS, CONF_ENABLE_CHALLENGER)
+                if k not in (CONF_PERSONS, CONF_ENABLE_CHALLENGER, CONF_HOLIDAY_CALENDAR)
             }
         )
+        if CONF_DAY_TYPE_CALENDARS not in entry.options and entry.options.get(
+            CONF_HOLIDAY_CALENDAR
+        ):  # a 0.7.0 holiday calendar is the first day-type calendar
+            current[CONF_DAY_TYPE_CALENDARS] = [entry.options[CONF_HOLIDAY_CALENDAR]]
         if user_input is not None:
             current.update(user_input)
         schema = vol.Schema(
@@ -125,9 +136,13 @@ class HomeReturnPredictorOptionsFlow(OptionsFlowWithReload):
                 vol.Required(CONF_HORIZON_MINUTES): _number(15, 360, 5, "min"),
                 vol.Required(CONF_HALF_LIFE_DAYS): _number(3, 180, 1, "d"),
                 vol.Required(CONF_UPDATE_INTERVAL_MINUTES): _number(1, 30, 1, "min"),
-                vol.Optional(CONF_HOLIDAY_CALENDAR): EntitySelector(
-                    EntitySelectorConfig(domain="calendar")
+                vol.Optional(CONF_DAY_TYPE_CALENDARS): EntitySelector(
+                    EntitySelectorConfig(domain="calendar", multiple=True)
                 ),
+                vol.Optional(CONF_DAY_TYPE_SENSORS): EntitySelector(
+                    EntitySelectorConfig(domain="binary_sensor", multiple=True)
+                ),
+                vol.Optional(CONF_DAY_TYPE_INVERT): BooleanSelector(),
                 vol.Optional(CONF_ARRIVAL_QUANTILE): _number(0.05, 0.95, 0.05),
             }
         )

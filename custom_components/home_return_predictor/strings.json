@@ -32,7 +32,9 @@
           "horizon_minutes": "Prediction horizon",
           "half_life_days": "History half-life",
           "update_interval_minutes": "Update interval",
-          "holiday_calendar": "Holiday calendar",
+          "day_type_calendars": "Day-type calendars",
+          "day_type_sensors": "Workday sensors",
+          "day_type_sensors_inverted": "Invert workday sensors",
           "arrival_quantile": "Arrival quantile"
         },
         "data_description": {
@@ -42,7 +44,9 @@
           "horizon_minutes": "Window, in minutes, within which a return is predicted.",
           "half_life_days": "Older habits weigh half after this many days.",
           "update_interval_minutes": "How often predictions are recomputed, in minutes.",
-          "holiday_calendar": "Optional calendar whose events mark holidays.",
+          "day_type_calendars": "Calendars whose events mark rest days (holidays, leave). Any one of them with an event at the departure makes that day rest; changing them affects new absences, and the recorder history at the next start or retrain.",
+          "day_type_sensors": "Workday-style binary sensors: off means a rest day. Combined with the calendars (any source that says rest wins); weekends stay rest days.",
+          "day_type_sensors_inverted": "Read the workday sensors the other way round: on means a rest day.",
           "arrival_quantile": "Quantile (0-1) of the first arrival home published by the next-arrival sensor. Preheating a room L minutes before it means heating when P(arrival within L) reaches this value: lower = warm more often, higher = save more."
         }
       }
@@ -63,6 +67,9 @@
       },
       "house_someone_returning": {
         "name": "Someone returning"
+      },
+      "on_trip": {
+        "name": "On trip"
       }
     },
     "select": {
@@ -100,6 +107,11 @@
       "house_expected_absence": {
         "name": "Expected absence"
       }
+    },
+    "datetime": {
+      "house_expected_return": {
+        "name": "Expected return"
+      }
     }
   },
   "services": {
@@ -126,6 +138,42 @@
     "export_diagnostics": {
       "name": "Export diagnostics",
       "description": "Write a diagnostics JSON file to the configuration folder."
+    },
+    "exclude_absences": {
+      "name": "Exclude absences",
+      "description": "Leave the absences that started in a period out of the learning (a hospital stay, guests using a tracker). They stay stored and can be included again.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "People whose absences to exclude."
+        },
+        "start": {
+          "name": "Start",
+          "description": "Absences that started at or after this time."
+        },
+        "end": {
+          "name": "End",
+          "description": "Absences that started before this time."
+        }
+      }
+    },
+    "include_absences": {
+      "name": "Include absences",
+      "description": "Undo an exclusion: the absences that started in the period count again, with their scores as before.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "People whose absences to include again."
+        },
+        "start": {
+          "name": "Start",
+          "description": "Absences that started at or after this time."
+        },
+        "end": {
+          "name": "End",
+          "description": "Absences that started before this time."
+        }
+      }
     }
   },
   "exceptions": {
@@ -137,6 +185,9 @@
     },
     "update_failed": {
       "message": "Prediction failed for {person}: {error}"
+    },
+    "bad_range": {
+      "message": "The start must be before the end."
     }
   },
   "issues": {

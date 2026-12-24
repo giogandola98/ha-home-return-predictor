@@ -18,7 +18,13 @@ CONF_MATURITY_THRESHOLD: Final = "maturity_threshold"
 CONF_HORIZON_MINUTES: Final = "horizon_minutes"
 CONF_HALF_LIFE_DAYS: Final = "half_life_days"
 CONF_UPDATE_INTERVAL_MINUTES: Final = "update_interval_minutes"
-CONF_HOLIDAY_CALENDAR: Final = "holiday_calendar"  # optional calendar.* entity
+CONF_HOLIDAY_CALENDAR: Final = "holiday_calendar"  # 0.7.0 and older: one calendar.*
+# Day-type sources of the house (spec §4.5), OR-ed: a calendar.* with an event now, or a
+# workday-style binary_sensor.* that is off (on, when inverted), makes the day rest.
+# A stored holiday_calendar counts as one of the calendars until the options are saved.
+CONF_DAY_TYPE_CALENDARS: Final = "day_type_calendars"
+CONF_DAY_TYPE_SENSORS: Final = "day_type_sensors"
+CONF_DAY_TYPE_INVERT: Final = "day_type_sensors_inverted"
 # Retired challenger option: no longer shown; a stored value is read and kept.
 CONF_ENABLE_CHALLENGER: Final = "enable_sklearn_challenger"
 # Quantile of the first arrival published by sensor.house_next_arrival: preheating
@@ -55,6 +61,8 @@ EVENT_REARM_MINUTES: Final = 30  # below the threshold this long -> the event fi
 SERVICE_RETRAIN: Final = "retrain"
 SERVICE_RESET: Final = "reset"
 SERVICE_EXPORT_DIAGNOSTICS: Final = "export_diagnostics"
+SERVICE_EXCLUDE_ABSENCES: Final = "exclude_absences"
+SERVICE_INCLUDE_ABSENCES: Final = "include_absences"
 
 # Storage
 STORAGE_VERSION: Final = 2  # major; 2 = document schema v3 (spec §4.3)
@@ -67,11 +75,13 @@ KEY_RETURN_ETA: Final = "return_eta"
 KEY_MODEL_MATURITY: Final = "model_maturity"
 KEY_RETURN_REASON: Final = "return_reason"
 KEY_MODE: Final = "mode"
+KEY_ON_TRIP: Final = "on_trip"
 KEY_HOUSE_RETURN_PROBABILITY: Final = "house_return_probability"
 KEY_HOUSE_NEXT_RETURN_ETA: Final = "house_next_return_eta"
 KEY_HOUSE_SOMEONE_RETURNING: Final = "house_someone_returning"
 KEY_HOUSE_NEXT_ARRIVAL: Final = "house_next_arrival"
 KEY_HOUSE_EXPECTED_ABSENCE: Final = "house_expected_absence"
+KEY_HOUSE_EXPECTED_RETURN: Final = "house_expected_return"  # datetime, set by the user
 HOUSE_DEVICE_SLUG: Final = "house"
 
 # Recorder bootstrap
@@ -87,3 +97,5 @@ DIAGNOSTICS_SCORE_RECORDS: Final = 60  # the maturity window
 
 # Service fields
 ATTR_PERSON: Final = "person"
+ATTR_START: Final = "start"
+ATTR_END: Final = "end"

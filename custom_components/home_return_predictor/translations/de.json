@@ -32,7 +32,9 @@
           "horizon_minutes": "Vorhersagehorizont",
           "half_life_days": "Halbwertszeit des Verlaufs",
           "update_interval_minutes": "Aktualisierungsintervall",
-          "holiday_calendar": "Feiertagskalender",
+          "day_type_calendars": "Kalender für Tagesarten",
+          "day_type_sensors": "Arbeitstag-Sensoren",
+          "day_type_sensors_inverted": "Arbeitstag-Sensoren umkehren",
           "arrival_quantile": "Ankunftsquantil"
         },
         "data_description": {
@@ -42,7 +44,9 @@
           "horizon_minutes": "Zeitfenster in Minuten, in dem eine Rückkehr vorhergesagt wird.",
           "half_life_days": "Ältere Gewohnheiten zählen nach so vielen Tagen nur noch halb.",
           "update_interval_minutes": "Wie oft die Vorhersagen neu berechnet werden, in Minuten.",
-          "holiday_calendar": "Optionaler Kalender, dessen Termine Feiertage markieren.",
+          "day_type_calendars": "Kalender, deren Termine Ruhetage markieren (Feiertage, Urlaub). Hat einer davon beim Weggehen einen Termin, ist der Tag ein Ruhetag; die Änderung gilt für neue Abwesenheiten und für den Recorder-Verlauf beim nächsten Start oder Neutraining.",
+          "day_type_sensors": "Binärsensoren nach Art von Workday: aus bedeutet Ruhetag. Mit den Kalendern kombiniert (jede Quelle, die Ruhetag meldet, gewinnt); Wochenenden bleiben Ruhetage.",
+          "day_type_sensors_inverted": "Die Sensoren umgekehrt lesen: an bedeutet Ruhetag.",
           "arrival_quantile": "Quantil (0-1) der ersten Ankunft, das der Sensor für die nächste Ankunft veröffentlicht. L Minuten davor vorzuheizen heißt heizen, sobald P(Ankunft innerhalb L) diesen Wert erreicht: niedriger = öfter warm, höher = mehr Ersparnis."
         }
       }
@@ -63,6 +67,9 @@
       },
       "house_someone_returning": {
         "name": "Jemand kommt heim"
+      },
+      "on_trip": {
+        "name": "Auf Reise"
       }
     },
     "select": {
@@ -100,6 +107,11 @@
       "house_expected_absence": {
         "name": "Erwartete Abwesenheit"
       }
+    },
+    "datetime": {
+      "house_expected_return": {
+        "name": "Erwartete Rückkehr"
+      }
     }
   },
   "services": {
@@ -126,6 +138,42 @@
     "export_diagnostics": {
       "name": "Diagnose exportieren",
       "description": "Schreibt eine JSON-Diagnosedatei in den Konfigurationsordner."
+    },
+    "exclude_absences": {
+      "name": "Abwesenheiten ausschließen",
+      "description": "Nimmt die in einem Zeitraum begonnenen Abwesenheiten aus dem Lernen heraus (ein Krankenhausaufenthalt, Gäste mit einem Tracker). Sie bleiben gespeichert und können wieder einbezogen werden.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "Personen, deren Abwesenheiten ausgeschlossen werden."
+        },
+        "start": {
+          "name": "Beginn",
+          "description": "Abwesenheiten, die ab diesem Zeitpunkt begonnen haben."
+        },
+        "end": {
+          "name": "Ende",
+          "description": "Abwesenheiten, die vor diesem Zeitpunkt begonnen haben."
+        }
+      }
+    },
+    "include_absences": {
+      "name": "Abwesenheiten einbeziehen",
+      "description": "Macht einen Ausschluss rückgängig: Die im Zeitraum begonnenen Abwesenheiten zählen wieder, mit ihren bisherigen Bewertungen.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "Personen, deren Abwesenheiten wieder einbezogen werden."
+        },
+        "start": {
+          "name": "Beginn",
+          "description": "Abwesenheiten, die ab diesem Zeitpunkt begonnen haben."
+        },
+        "end": {
+          "name": "Ende",
+          "description": "Abwesenheiten, die vor diesem Zeitpunkt begonnen haben."
+        }
+      }
     }
   },
   "exceptions": {
@@ -137,6 +185,9 @@
     },
     "update_failed": {
       "message": "Vorhersage für {person} fehlgeschlagen: {error}"
+    },
+    "bad_range": {
+      "message": "Der Beginn muss vor dem Ende liegen."
     }
   },
   "issues": {

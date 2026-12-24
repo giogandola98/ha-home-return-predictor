@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import voluptuous as vol
@@ -16,10 +17,14 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ATTR_END,
     ATTR_PERSON,
+    ATTR_START,
     DOMAIN,
     HOUSE_DEVICE_SLUG,
+    SERVICE_EXCLUDE_ABSENCES,
     SERVICE_EXPORT_DIAGNOSTICS,
+    SERVICE_INCLUDE_ABSENCES,
     SERVICE_RESET,
     SERVICE_RETRAIN,
 )
@@ -27,12 +32,24 @@ from .coordinator import HRPConfigEntry, HRPCoordinator
 from .diagnostics import async_get_config_entry_diagnostics
 from .repairs import async_delete_entry_issues
 
-PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SELECT, Platform.SENSOR]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.DATETIME,
+    Platform.SELECT,
+    Platform.SENSOR,
+]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 RETRAIN_SCHEMA = vol.Schema({vol.Optional(ATTR_PERSON): cv.entity_ids})
 RESET_SCHEMA = vol.Schema({vol.Required(ATTR_PERSON): cv.entity_ids})
+RANGE_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_PERSON): cv.entity_ids,
+        vol.Required(ATTR_START): cv.datetime,
+        vol.Required(ATTR_END): cv.datetime,
+    }
+)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -64,6 +81,21 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         for person_id in _persons(coordinator, call):
             await coordinator.async_reset(person_id)
 
+    async def _range(call: ServiceCall, include: bool) -> ServiceResponse:
+        coordinator = _entry().runtime_data
+        persons = _persons(coordinator, call)
+        start, end = (dt_util.as_utc(_local(call.data[k])) for k in (ATTR_START, ATTR_END))
+        if not start < end:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="bad_range")
+        changed = await coordinator.async_exclude(persons, start, end, include=include)
+        return {"changed": changed}
+
+    async def _exclude(call: ServiceCall) -> ServiceResponse:
+        return await _range(call, include=False)
+
+    async def _include(call: ServiceCall) -> ServiceResponse:
+        return await _range(call, include=True)
+
     async def _export(call: ServiceCall) -> ServiceResponse:
         entry = _entry()
         data = await async_get_config_entry_diagnostics(hass, entry)
@@ -80,6 +112,17 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     hass.services.async_register(DOMAIN, SERVICE_RETRAIN, _retrain, schema=RETRAIN_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_RESET, _reset, schema=RESET_SCHEMA)
+    for name, handler in (
+        (SERVICE_EXCLUDE_ABSENCES, _exclude),
+        (SERVICE_INCLUDE_ABSENCES, _include),
+    ):
+        hass.services.async_register(
+            DOMAIN,
+            name,
+            handler,
+            schema=RANGE_SCHEMA,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
     hass.services.async_register(
         DOMAIN,
         SERVICE_EXPORT_DIAGNOSTICS,
@@ -87,6 +130,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         supports_response=SupportsResponse.OPTIONAL,
     )
     return True
+
+
+def _local(value: datetime) -> datetime:
+    """A service datetime without a time zone is local time."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=dt_util.get_default_time_zone())
+    return value
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: HRPConfigEntry) -> bool:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, datetime, timedelta
+from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 from homeassistant.core import HomeAssistant, State
 from homeassistant.util import dt as dt_util
@@ -10,6 +12,8 @@ from homeassistant.util import dt as dt_util
 from custom_components.home_return_predictor.history import (
     HomeZone,
     async_load_person_history,
+    async_load_rest_days,
+    sensor_rest_dates,
     state_is_home,
     states_to_history,
 )
@@ -65,3 +69,39 @@ async def test_history_without_recorder(hass: HomeAssistant) -> None:
         [],
         [],
     )
+
+
+ROME = ZoneInfo("Europe/Rome")
+
+
+def test_a_workday_sensor_makes_the_days_it_is_off_at_noon_rest() -> None:
+    """Task 16: the state in force at local noon is the day's (midnight flips)."""
+    changes = [
+        (datetime(2026, 12, 4, 0, 0, 5, tzinfo=ROME), "off"),  # Friday off (a holiday)
+        (datetime(2026, 12, 5, 0, 0, 3, tzinfo=ROME), "off"),
+        (datetime(2026, 12, 7, 0, 0, 2, tzinfo=ROME), "on"),
+        (datetime(2026, 12, 8, 13, 0, tzinfo=ROME), "unavailable"),  # after noon
+        (datetime(2026, 12, 9, 0, 0, 1, tzinfo=ROME), "off"),
+    ]
+    rest = sensor_rest_dates(changes, date(2026, 12, 3), date(2026, 12, 9), tz=ROME)
+    assert rest == {date(2026, 12, d) for d in (4, 5, 6, 9)}
+    inverted = sensor_rest_dates(changes, date(2026, 12, 3), date(2026, 12, 9), True, ROME)
+    assert inverted == {date(2026, 12, 7), date(2026, 12, 8)}
+
+
+async def test_rest_days_are_the_union_of_the_calendars(hass: HomeAssistant) -> None:
+    """Two calendars are OR-ed for the recorder history too."""
+    tz = dt_util.get_default_time_zone()
+    day = dt_util.now().date() - timedelta(days=3)
+
+    def at(d: date) -> datetime:
+        return datetime.combine(d, datetime.min.time(), tzinfo=tz)
+
+    loader = AsyncMock(
+        side_effect=lambda _h, cal, _d: (
+            [at(day)] if cal == "calendar.a" else [at(day), at(day + timedelta(days=1))]
+        )
+    )
+    with patch("custom_components.home_return_predictor.history.async_load_holidays", loader):
+        rest = await async_load_rest_days(hass, ["calendar.a", "calendar.b"], [], False, 30)
+    assert rest == [at(day), at(day + timedelta(days=1))]

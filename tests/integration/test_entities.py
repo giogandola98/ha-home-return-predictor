@@ -4,13 +4,22 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
 
 from custom_components.home_return_predictor.const import (
+    CONF_DAY_TYPE_CALENDARS,
+    CONF_DAY_TYPE_INVERT,
+    CONF_DAY_TYPE_SENSORS,
+    CONF_HOLIDAY_CALENDAR,
+    CONF_HOME_ZONE,
+    CONF_PERSONS,
     CONF_RETURN_THRESHOLD,
+    DOMAIN,
     EVENT_RETURN_DETECTED,
 )
 
@@ -23,6 +32,7 @@ PERSON_ENTITIES = {
     "sensor.{slug}_model_maturity": "model_maturity",
     "sensor.{slug}_return_reason": "return_reason",
     "select.{slug}_mode": "mode",
+    "binary_sensor.{slug}_on_trip": "on_trip",
 }
 HOUSE_ENTITIES = {
     "sensor.house_return_probability": "house_return_probability",
@@ -30,6 +40,7 @@ HOUSE_ENTITIES = {
     "binary_sensor.house_someone_returning": "house_someone_returning",
     "sensor.house_next_arrival": "house_next_arrival",
     "sensor.house_expected_absence": "house_expected_absence",
+    "datetime.house_expected_return": "house_expected_return",
 }
 
 
@@ -202,3 +213,216 @@ async def test_return_event_rising_edge(
     # advisory is informative only: learning still turns the sensors on (see README).
     assert house.attributes["advisory"] is True
     assert hass.states.get("binary_sensor.bob_returning").attributes["advisory"] is True
+
+
+# ------------------------------------------------------------------ Task 16
+async def _setup_with(hass: HomeAssistant, options: dict) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Home Return Predictor",
+        unique_id=DOMAIN,
+        data={CONF_PERSONS: [ALICE, BOB], CONF_HOME_ZONE: "zone.home"},
+        options=options,
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _absence(
+    hass: HomeAssistant, coordinator, freezer: FrozenDateTimeFactory, hours: float = 2
+) -> None:
+    """Alice leaves now, comes back after ``hours``, the stay is confirmed."""
+    hass.states.async_set(ALICE, "not_home", person_attrs("Alice", _offset(5_000), HOME_LON))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(hours=hours))
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=10))
+    await coordinator.async_refresh()
+
+
+@pytest.mark.parametrize(("workday", "expected"), [("off", "r"), ("on", "w")])
+async def test_a_workday_sensor_off_stamps_the_departure_rest(
+    hass: HomeAssistant,
+    setup_home: None,
+    freezer: FrozenDateTimeFactory,
+    workday: str,
+    expected: str,
+) -> None:
+    freezer.move_to("2026-12-02 17:00:00+00:00")  # a Wednesday, everywhere
+    hass.states.async_set("binary_sensor.workday", workday)
+    entry = await _setup_with(hass, {CONF_DAY_TYPE_SENSORS: ["binary_sensor.workday"]})
+    coordinator = entry.runtime_data
+    await _absence(hass, coordinator, freezer)
+    episodes = coordinator.persons[ALICE].model.store.all()
+    assert len(episodes) == 1 and episodes[0].day_type == expected
+
+
+async def test_an_inverted_workday_sensor_on_is_rest(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    freezer.move_to("2026-12-02 17:00:00+00:00")
+    hass.states.async_set("binary_sensor.holiday_today", "on")
+    entry = await _setup_with(
+        hass,
+        {CONF_DAY_TYPE_SENSORS: ["binary_sensor.holiday_today"], CONF_DAY_TYPE_INVERT: True},
+    )
+    await _absence(hass, entry.runtime_data, freezer)
+    assert entry.runtime_data.persons[ALICE].model.store.all()[0].day_type == "r"
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"), [("off", "on", "r"), ("on", "off", "r"), ("off", "off", "w")]
+)
+async def test_two_calendars_are_ored(
+    hass: HomeAssistant,
+    setup_home: None,
+    freezer: FrozenDateTimeFactory,
+    first: str,
+    second: str,
+    expected: str,
+) -> None:
+    freezer.move_to("2026-12-02 17:00:00+00:00")
+    hass.states.async_set("calendar.holidays", first)
+    hass.states.async_set("calendar.leave", second)
+    entry = await _setup_with(
+        hass, {CONF_DAY_TYPE_CALENDARS: ["calendar.holidays", "calendar.leave"]}
+    )
+    await _absence(hass, entry.runtime_data, freezer)
+    assert entry.runtime_data.persons[ALICE].model.store.all()[0].day_type == expected
+
+
+async def test_a_0_7_0_holiday_calendar_is_still_a_day_type_source(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    freezer.move_to("2026-12-02 17:00:00+00:00")
+    hass.states.async_set("calendar.holidays", "on")
+    entry = await _setup_with(hass, {CONF_HOLIDAY_CALENDAR: "calendar.holidays"})
+    await _absence(hass, entry.runtime_data, freezer)
+    assert entry.runtime_data.persons[ALICE].model.store.all()[0].day_type == "r"
+
+
+async def test_on_trip_turns_on_after_the_trip_hours(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    coordinator = loaded_entry.runtime_data
+    assert hass.states.get("binary_sensor.alice_on_trip").state == "off"
+    hass.states.async_set(ALICE, "not_home", {"friendly_name": "Alice"})  # no GPS
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(hours=35))
+    await coordinator.async_refresh()
+    assert hass.states.get("binary_sensor.alice_on_trip").state == "off"
+    buffered = len(coordinator.persons[ALICE].model.open_buffer())
+    assert buffered > 0
+    freezer.tick(timedelta(hours=1, minutes=10))
+    await coordinator.async_refresh()
+    assert hass.states.get("binary_sensor.alice_on_trip").state == "on"
+    # no landmarks are recorded on a trip
+    assert len(coordinator.persons[ALICE].model.open_buffer()) == buffered
+
+
+async def test_on_trip_turns_on_when_home_is_more_than_six_hours_away(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    coordinator = loaded_entry.runtime_data
+    freezer.tick(timedelta(minutes=1))
+    hass.states.async_set(BOB, "not_home", person_attrs("Bob", _offset(500_000), HOME_LON))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert hass.states.get("binary_sensor.bob_on_trip").state == "off"  # 5.6 h at 90 km/h
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set(BOB, "not_home", person_attrs("Bob", _offset(600_000), HOME_LON))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    state = hass.states.get("binary_sensor.bob_on_trip")
+    assert state.state == "on"
+    assert state.attributes["min_travel_minutes"] > 360
+    # back home: off
+    hass.states.async_set(BOB, "home", person_attrs("Bob"))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert hass.states.get("binary_sensor.bob_on_trip").state == "off"
+
+
+ANNOUNCED = "datetime.house_expected_return"
+
+
+async def _announce(hass: HomeAssistant, when) -> None:
+    await hass.services.async_call(
+        "datetime", "set_value", {"entity_id": ANNOUNCED, "datetime": when}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+
+async def test_the_announced_return_is_the_house_distribution(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    coordinator = loaded_entry.runtime_data
+    assert hass.states.get(ANNOUNCED).state == "unknown"
+    for person, name in ((ALICE, "Alice"), (BOB, "Bob")):
+        hass.states.async_set(person, "not_home", person_attrs(name, _offset(5_000), HOME_LON))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert hass.states.get("sensor.house_next_arrival").attributes["source"] != "announced"
+
+    when = (dt_util.utcnow() + timedelta(days=3, hours=4)).replace(microsecond=0)
+    await _announce(hass, when)
+    assert dt_util.parse_datetime(hass.states.get(ANNOUNCED).state) == when
+    nxt = hass.states.get("sensor.house_next_arrival")
+    assert dt_util.parse_datetime(nxt.state) == when
+    assert nxt.attributes["source"] == "announced"
+    assert set(nxt.attributes["quantiles"].values()) == {when.isoformat()}
+    # every house number comes from the same distribution (A16)
+    house = coordinator.data.house
+    assert house.announced == when
+    assert house.probability == house.arrival.cdf(coordinator.model_config.horizon_minutes) == 0
+    assert float(hass.states.get("sensor.house_return_probability").state) == 0
+    absence = float(hass.states.get("sensor.house_expected_absence").state)
+    assert absence == round((when - house.arrival_now).total_seconds() / 3600, 2)
+    # within the horizon: probability 1 and the ETA is the announced time
+    freezer.move_to(when - timedelta(minutes=30))
+    await coordinator.async_refresh()
+    assert float(hass.states.get("sensor.house_return_probability").state) == 100
+    assert dt_util.parse_datetime(hass.states.get("sensor.house_next_return_eta").state) == when
+
+    # an arrival clears it
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert hass.states.get(ANNOUNCED).state == "unknown"
+    assert coordinator.announced_return is None
+    hass.states.async_set(ALICE, "not_home", person_attrs("Alice", _offset(5_000), HOME_LON))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert hass.states.get("sensor.house_next_arrival").attributes["source"] != "announced"
+
+
+async def test_an_announced_return_set_while_home_waits_for_the_empty_house(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    coordinator = loaded_entry.runtime_data
+    when = (dt_util.utcnow() + timedelta(days=2)).replace(microsecond=0)
+    await _announce(hass, when)
+    await coordinator.async_refresh()
+    assert coordinator.announced_return == when  # someone home: kept, not used
+    for person, name in ((ALICE, "Alice"), (BOB, "Bob")):
+        hass.states.async_set(person, "not_home", person_attrs(name, _offset(5_000), HOME_LON))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert dt_util.parse_datetime(hass.states.get("sensor.house_next_arrival").state) == when
+
+
+async def test_a_past_announced_return_is_ignored(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    coordinator = loaded_entry.runtime_data
+    for person, name in ((ALICE, "Alice"), (BOB, "Bob")):
+        hass.states.async_set(person, "not_home", person_attrs(name, _offset(5_000), HOME_LON))
+    await hass.async_block_till_done()
+    await _announce(hass, dt_util.utcnow() + timedelta(hours=1))
+    freezer.tick(timedelta(hours=2))
+    await coordinator.async_refresh()
+    assert coordinator.data.house.announced is None
+    assert hass.states.get("sensor.house_next_arrival").attributes["source"] != "announced"

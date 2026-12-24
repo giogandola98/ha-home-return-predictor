@@ -8,7 +8,7 @@ from homeassistant.components.binary_sensor import ENTITY_ID_FORMAT, BinarySenso
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import KEY_HOUSE_SOMEONE_RETURNING, KEY_RETURNING
+from .const import KEY_HOUSE_SOMEONE_RETURNING, KEY_ON_TRIP, KEY_RETURNING
 from .coordinator import HRPConfigEntry, HRPCoordinator
 from .entity import HRPHouseEntity, HRPPersonEntity
 
@@ -22,9 +22,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up binary sensors."""
     coordinator = entry.runtime_data
-    entities: list[BinarySensorEntity] = [
-        ReturningBinarySensor(coordinator, person_id) for person_id in coordinator.person_ids
-    ]
+    entities: list[BinarySensorEntity] = []
+    for person_id in coordinator.person_ids:
+        entities += [
+            ReturningBinarySensor(coordinator, person_id),
+            OnTripBinarySensor(coordinator, person_id),
+        ]
     entities.append(HouseSomeoneReturningBinarySensor(coordinator))
     async_add_entities(entities)
 
@@ -79,6 +82,36 @@ class ReturningBinarySensor(HRPPersonEntity, BinarySensorEntity):
             "reason": result.reason,
             "active_model": result.active_model,
             "state_unknown": False,
+        }
+
+
+class OnTripBinarySensor(HRPPersonEntity, BinarySensorEntity):
+    """On while the absence in progress is a trip (spec §4.5): it lasts the trip hours,
+    or home is more than 6 h away at the top speed. No landmarks are recorded then."""
+
+    def __init__(self, coordinator: HRPCoordinator, person_id: str) -> None:
+        """Initialize the binary sensor."""
+        super().__init__(coordinator, person_id, KEY_ON_TRIP, ENTITY_ID_FORMAT)
+
+    @property
+    def is_on(self) -> bool | None:
+        """True on a trip; unknown while the presence is unknown."""
+        result = self.result
+        if result is None or result.state_unknown or result.prediction is None:
+            return None
+        return bool(result.prediction.reason.get("on_trip", False))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Since when, and why."""
+        result = self.result
+        if result is None or result.prediction is None or result.is_home is not False:
+            return {}
+        reason = result.prediction.reason
+        return {
+            "left_at": result.left_at.isoformat() if result.left_at else None,
+            "minutes_away": reason.get("minutes_away"),
+            "min_travel_minutes": reason.get("min_travel_minutes"),
         }
 
 
