@@ -39,7 +39,8 @@ Persisted block (:meth:`to_dict`, merged into the schema-v3 person block)::
 ``scores`` holds the last ``window`` scorable records only (habit replay bytes ``hp``
 and served bytes ``p``, same encoding; ``qh``/``qn`` the q25 coverage counts, missing
 in a 0.5.0 store; ``u`` the PIT bytes of the arrival, 0.8.0, missing before: those
-records are replayed, served bytes kept); ``h`` is the horizon they were scored for,
+records are replayed for the PIT only, which then comes from the current weights,
+and keep everything else); ``h`` is the horizon they were scored for,
 ``hv``/``th`` the habit model version and trip clock of the habit replay. A different
 horizon at load drops them (served bytes included) and the habit replay rebuilds
 them; a different ``hv``/``th`` (a 0.5.0 store has ``hl`` and no ``hv``) rebuilds
@@ -58,10 +59,11 @@ import base64
 import binascii
 import logging
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
+from . import calibration as timing
 from .alarms import DEFAULT_STEP_MIN
 from .base import ModelConfig, ModelInput, PositionFix, Prediction, PresenceTransition
 from .baseline import Predictor
@@ -189,6 +191,9 @@ class RescoreJob:
     # PIT bytes of the kept records: with the rebuilt ones, the timing calibration the
     # GPS warm-up offsets are taken on (as live, ``predict``)
     kept_pits: tuple[bytes | None, ...] = ()
+    # Records replayed only for their missing PIT (an older store, habit side current):
+    # everything but the PIT is kept from them (the PIT comes at the current weights)
+    pit_only: dict[int, ScoreRecord] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -239,6 +244,10 @@ def run_rescore(job: RescoreJob) -> RescoreResult:
     out = []
     for index in sorted(records):
         rec = records[index]
+        stale = job.pit_only.get(index)
+        if stale is not None and stale.habit is not None and len(stale.habit) == rec.n:
+            out.append(replace(stale, pit=rec.pit))
+            continue
         old = job.served.get(index)
         if old is not None and old.served is not None and len(old.served) == rec.n:
             rec = replace(rec, served=old.served, q25_hits=old.q25_hits, q25_n=old.q25_n)
@@ -758,8 +767,9 @@ class PersonModel:
             "feasible": travel_min is None or travel_min <= self.horizon,
             "min_travel_minutes": round(travel_min, 1) if travel_min is not None else None,
             "on_trip": on_trip,
-            "calibration_weight": round(calibration.weight, 3),
         }
+        if timing.ENABLED:  # only while the map is served
+            reason["calibration_weight"] = round(calibration.weight, 3)
         return Prediction(
             probability=probability,
             prior_probability=p_habit,
@@ -928,6 +938,11 @@ class PersonModel:
             trip_hours=self.config.trip_absence_hours,
             gps_samples=self._gps_samples,
             kept_pits=tuple(self._records[i].pit for i in sorted(kept) if i in self._records),
+            pit_only=(
+                {}
+                if full or self._needs_warmup
+                else {i: r for i, r in self._records.items() if i in targets and r.pit is None}
+            ),
         )
 
     def apply_rescore(self, job: RescoreJob, result: RescoreResult) -> bool:

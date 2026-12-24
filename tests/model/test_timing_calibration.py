@@ -60,7 +60,7 @@ def test_every_record_carries_the_pit_of_its_arrival() -> None:
     s = Situation(ep.left_at, t, ep.day_type)
     remaining = (ep.returned_at - t).total_seconds() / 60
     expected = Habit(history, model.tz).probability(s, model.weights, remaining)
-    assert decode_pit(rec.pit)[0] == pytest.approx(expected, abs=0.5 / 200 + 0.02)
+    assert rec.pit[0] == round(expected * 200)  # exact: the same mixture, one byte
     # a late person: arrivals sit high in the habit distribution
     assert sum(decode_pit(rec.pit)) / rec.n > 0.5
 
@@ -196,3 +196,67 @@ def test_diagnostics_show_the_map_also_while_it_is_off(monkeypatch: pytest.Monke
     }
     assert off["weight"] == 1.0 and off["max_deviation"] > 0
     assert model.calibration().is_identity  # not served
+
+
+def _old_block_model() -> tuple[PersonModel, dict]:
+    """A 0.7.0-style block (no ``u``) of a person with live closes after the history:
+    the live records were scored at the weights in force then (not the current ones)."""
+    model = PersonModel(CONFIG, window=60)
+    model.load_history(_late_routine(30)[:-20])
+    for i in range(10, 0, -1):
+        left = NOW - timedelta(days=i)
+        back = left + timedelta(hours=5 + 0.7 * (i % 4))
+        model.observe_transition(PresenceTransition(left, False))
+        model.observe_transition(PresenceTransition(back, True))
+        model.resolve(back + timedelta(minutes=30), True)
+    data = model.to_dict()
+    return model, {**data, "scores": {k: v for k, v in data["scores"].items() if k != "u"}}
+
+
+def test_the_pit_replay_of_an_old_store_changes_nothing_else() -> None:
+    """Fix round 1 (I1): a record replayed only for its missing PIT keeps its habit
+    bytes and Brier sums; the maturity the user sees does not move."""
+    _model_, old = _old_block_model()
+    loaded = PersonModel.from_dict(old, CONFIG, window=60)
+    before, report = loaded.records(), loaded.maturity(0.6)
+    assert loaded.needs_rescore()
+    loaded.rescore()
+    after = loaded.records()
+    assert all(r.pit is not None for r in after)
+    assert [replace(r, pit=None) for r in after] == before
+    assert loaded.maturity(0.6) == report
+    assert not loaded.needs_rescore()
+
+
+def test_a_stale_habit_side_is_still_rebuilt() -> None:
+    """A changed habit version owes the full replay: then the habit bytes are new."""
+    _model_, old = _old_block_model()
+    stale = {**old, "scores": {**old["scores"], "hv": 0}}
+    loaded = PersonModel.from_dict(stale, CONFIG, window=60)
+    loaded.rescore()
+    fresh = PersonModel.from_dict(old, CONFIG, window=60)
+    fresh.rescore()
+    assert all(r.pit is not None for r in loaded.records())
+    assert [r.habit for r in loaded.records()] != [r.habit for r in fresh.records()]
+
+
+def test_calibration_weight_is_in_the_reason_only_while_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = _model()
+    assert model.predict(_away(model, 120)).reason["calibration_weight"] == 1.0
+    monkeypatch.setattr(calibration_module, "ENABLED", False)
+    off = _model()
+    assert "calibration_weight" not in off.predict(_away(off, 120)).reason
+
+
+def test_arrival_pits_are_the_scoring_pits() -> None:
+    from hrp_core.habit import EnsembleHabit, arrival_pits
+    from hrp_core.scoring import score_episode
+
+    model = _model()
+    ep = [e for e in model.store.routine()][-1]
+    history = [e for e in model.store.all() if e.returned_at <= ep.left_at]
+    scorer = EnsembleHabit(tz=model.tz, horizon_min=model.horizon, weights=model.weights)
+    rec = score_episode(history, ep, scorer, None, model.horizon, tz=model.tz)
+    assert arrival_pits(Habit(history, model.tz), ep, model.weights) == rec.pit
