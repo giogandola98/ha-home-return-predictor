@@ -138,5 +138,15 @@
     "update_failed": {
       "message": "Prediction failed for {person}: {error}"
     }
+  },
+  "issues": {
+    "no_gps_tracker": {
+      "title": "{person} has no GPS tracker",
+      "description": "None of the trackers of {person} (`{entity_id}`) reports coordinates. Homeward still predicts the returns from the habits alone (the reason shows `gps: none`), but it cannot see a return on its way: the probability rises only when the person usually comes back, and it may never reach live mode in `auto`.\n\nTo use GPS, add a tracker with coordinates to the person (for example the Home Assistant Companion app). If {person} has no such device, you can ignore this warning."
+    },
+    "home_zone_missing": {
+      "title": "Home zone {zone} not found",
+      "description": "The home zone `{zone}` configured in Homeward does not exist or has no coordinates. Without it, the distance from home cannot be measured, so no GPS evidence is used, and with a home zone other than `zone.home` nobody can be detected at home.\n\nCreate the zone again, or reconfigure Homeward with an existing zone. This warning disappears as soon as the zone has coordinates."
+    }
   }
 }

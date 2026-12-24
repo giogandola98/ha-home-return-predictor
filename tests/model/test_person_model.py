@@ -138,9 +138,9 @@ def test_gps_calibration_survives_a_restart() -> None:
     tl = fixed_schedule_person(days=20, seed=4)
     model = PersonModel(CONFIG)
     drive_person(model, tl)
-    assert model.gps.calibrator.has_observations()
+    assert model.gps.has_observations()
     restored = PersonModel.from_dict(json.loads(json.dumps(model.to_dict())), CONFIG)
-    assert restored.gps.calibrator.to_dict() == model.gps.calibrator.to_dict()
+    assert restored.gps.to_dict()["cells"] == model.gps.to_dict()["cells"]
     assert restored.gps.pending == model.gps.pending  # noqa: SLF001
 
 
@@ -172,7 +172,7 @@ def test_reset_forgets_everything_and_moves_the_version() -> None:
     version = model.version
     model.reset()
     assert len(model.store) == 0 and model.records() == [] and model.version > version
-    assert not model.gps.calibrator.has_observations()
+    assert not model.gps.has_observations()
 
 
 def test_corrupt_blocks_fall_back_to_defaults() -> None:
@@ -185,7 +185,7 @@ def test_corrupt_blocks_fall_back_to_defaults() -> None:
     state["open"] = {"t0": 1, "p": "AAAA"}  # another absence
     restored = PersonModel.from_dict(state, CONFIG)
     assert restored.records() == [] and restored.needs_rescore()
-    assert not restored.gps.calibrator.has_observations()
+    assert not restored.gps.has_observations()
     assert restored.rescore() == 3
 
 
@@ -272,7 +272,7 @@ def test_gps_pending_and_segments_are_dropped_on_a_horizon_change() -> None:
     assert same.gps.pending  # noqa: SLF001
     other = PersonModel.from_dict(state, replace(CONFIG, horizon_minutes=60.0))
     assert other.gps.pending == []  # noqa: SLF001
-    assert other.gps.calibrator.to_dict() == model.gps.calibrator.to_dict()
+    assert other.gps.to_dict()["cells"] == model.gps.to_dict()["cells"]
 
 
 def test_habit_bytes_are_rebuilt_when_the_habit_configuration_changes() -> None:
@@ -308,8 +308,8 @@ def test_migrated_person_without_gps_block_waits_for_the_recorder_warm() -> None
     model = PersonModel.from_dict(state, CONFIG)
     assert model.gps_warm_pending
     # a live observation first must not stop the warm from the recorder
-    model.gps.calibrator = donor.gps.calibrator
-    assert model.gps.calibrator.has_observations()
+    model.gps.cells = donor.gps.cells
+    assert model.gps.has_observations()
     assert model.to_dict()["gps"]["warm"] is True
     model.load_history(tl.transitions, tl.fixes)
     assert not model.gps_warm_pending and model.to_dict()["gps"]["warm"] is False
@@ -325,25 +325,20 @@ def test_reset_keeps_the_counters_moving() -> None:
     assert model.window == DEFAULT_WINDOW and model.config is CONFIG
 
 
-@pytest.mark.parametrize("bad", ["list", "text", "none"])
-def test_malformed_gps_counts_keep_the_episodes_and_wait_for_the_warm(bad: str) -> None:
-    from hrp_core.evidence import EVIDENCE_KEYS
-
+@pytest.mark.parametrize("bad", ["list", "text", "none", "lr"])
+def test_malformed_gps_cells_keep_the_episodes_and_wait_for_the_warm(bad: str) -> None:
     model = PersonModel(CONFIG)
     for d in range(4):
         _day(model, T0 + timedelta(days=d), 9)
     state = json.loads(json.dumps(model.to_dict()))
-    state["gps"]["lr"] = {
-        "returned": {
-            "list": list(EVIDENCE_KEYS),  # AttributeError
-            "text": dict.fromkeys(EVIDENCE_KEYS, "abc"),  # ValueError
-            "none": dict.fromkeys(EVIDENCE_KEYS),  # TypeError
-        }[bad]
-    }
+    if bad == "lr":  # a 0.6.0 block: LR counts, no cells
+        state["gps"]["lr"] = state["gps"].pop("cells")
+    else:
+        state["gps"]["cells"] = {"list": ["approach_near"], "text": "abc", "none": None}[bad]
     restored = PersonModel.from_dict(state, CONFIG)
     assert restored.store.all() == model.store.all()
     assert restored.gps_warm_pending
-    assert not restored.gps.calibrator.has_observations()
+    assert not restored.gps.has_observations()
 
 
 def test_live_record_equals_the_full_replay_with_a_trip_in_the_history() -> None:

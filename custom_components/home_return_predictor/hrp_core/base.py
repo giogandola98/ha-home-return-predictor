@@ -40,11 +40,18 @@ class PresenceTransition:
 
 @dataclass(frozen=True)
 class PositionFix:
-    """A GPS fix already converted to distance from the home zone."""
+    """A GPS fix already converted to distance from the home zone.
+
+    ``latitude``/``longitude`` exist at runtime only (the house co-location test,
+    ``house.colocated_pairs``): they are never stored, never part of a diagnostic and
+    kept out of ``repr`` (so out of any log line) and of equality.
+    """
 
     ts: datetime
     distance_m: float
     accuracy_m: float | None = None
+    latitude: float | None = field(default=None, repr=False, compare=False)
+    longitude: float | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

@@ -211,7 +211,7 @@ def test_migrated_person_loads_with_the_v1_episode_lists(v1_doc: dict) -> None:
     assert _store_list(model, "t") == _v1_list(v1["trips"])
     away_since = datetime.fromisoformat(v1["away_since"]).replace(microsecond=0)
     assert model.away_since == away_since  # absence in progress
-    assert not model.gps.calibrator.has_observations()  # D2: GPS calibration restarts
+    assert not model.gps.has_observations()  # D2: GPS calibration restarts
     assert model.records() == []  # rebuilt by the habit replay (rescore)
     assert model.rescore() > 0 and model.maturity(0.6).scored_absences > 0
 

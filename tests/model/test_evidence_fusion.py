@@ -1,4 +1,4 @@
-"""GPS evidence, calibrated LR, fusion and ETA."""
+"""GPS evidence, the calibrated cells in the model, fusion and ETA."""
 
 from __future__ import annotations
 
@@ -16,16 +16,18 @@ from hrp_core import (
     haversine_m,
 )
 from hrp_core.evidence import (
-    CALIBRATION_PRIOR_STRENGTH,
-    DEFAULT_LR,
-    EVIDENCE_KEYS,
-    LR_MAX,
-    LR_MIN,
-    LRCalibrator,
     classify_speed,
     compute_evidence,
-    fuse_probability,
+    is_approach,
     position_eta_minutes,
+)
+from hrp_core.gps_calibration import (
+    A10_CELLS,
+    CELL_DEFAULT_LR,
+    CELLS,
+    GpsCalibration,
+    habit_offset,
+    posterior,
 )
 from hrp_core.synthetic import DEFAULT_START, fixed_schedule_person, replay_online
 
@@ -64,26 +66,6 @@ def test_insufficient_or_inaccurate_fixes_are_neutral() -> None:
     model = PersonModel(CONFIG)
     pred = model.predict(ModelInput(now=now, is_home=False, left_at=local(DAY, 500), fixes=bad))
     assert pred.likelihood_ratio == 1.0 and pred.approach_class is None
-
-
-def test_calibrator_prior_encodes_default_lrs() -> None:
-    cal = LRCalibrator()
-    for name, lr in DEFAULT_LR.items():
-        assert cal.likelihood_ratio(name) == pytest.approx(lr, rel=1e-6)
-    side = CALIBRATION_PRIOR_STRENGTH * len(DEFAULT_LR)
-    assert sum(cal.returned.values()) == pytest.approx(side)
-    assert sum(cal.not_returned.values()) == pytest.approx(side)
-    assert cal.likelihood_ratio(None) == 1.0
-    cal.returned["approach_fast"] = 1e6  # a huge learned excess clamps
-    assert cal.likelihood_ratio("approach_fast") == LR_MAX == 50.0
-    cal.returned["approach_fast"] = 0.0
-    assert cal.likelihood_ratio("approach_fast") == LR_MIN
-
-
-def test_fusion_math() -> None:
-    assert fuse_probability(0.3, 1.0) == pytest.approx(0.3)
-    assert fuse_probability(0.5, 4.0) == pytest.approx(0.8)
-    assert fuse_probability(0.999, 20) == 0.99 and fuse_probability(0.0, 0.05) == 0.01
 
 
 def test_eta_combination() -> None:
@@ -139,8 +121,8 @@ def test_position_and_fused_eta(trained: PersonModel) -> None:
 def test_drive_bys_lower_approach_lr(trained: PersonModel) -> None:
     model = PersonModel.from_dict(trained.to_dict(), CONFIG)
     start = next_weekday(DEFAULT_START + timedelta(days=57), 0)
-    key = "approach_fast_near"  # drive-bys 400 m from home
-    lrs = [model.gps.calibrator.likelihood_ratio(key)]
+    key = "approach_near"  # drive-bys 400 m from home
+    lrs = [model.gps.likelihood_ratio(key)]
     for i in range(10):
         day = start + timedelta(days=i)
         model.observe_transition(PresenceTransition(local(day, 465), False))
@@ -153,9 +135,10 @@ def test_drive_bys_lower_approach_lr(trained: PersonModel) -> None:
         model.observe_gps(inp, pred)
         model.resolve(local(day, 13 * 60), False)  # horizon passed, still away
         model.observe_transition(PresenceTransition(local(day, 17 * 60 + 45), True))
-        lrs.append(model.gps.calibrator.likelihood_ratio(key))
+        model.resolve(local(day, 17 * 60 + 55), True)  # closed: the drive-by settles
+        lrs.append(model.gps.likelihood_ratio(key))
     assert all(b < a for a, b in zip(lrs, lrs[1:], strict=False))
-    assert lrs[-1] < 0.6 * lrs[0]
+    assert lrs[-1] < 0.8 * lrs[0]  # bounded steps (A10): slower than the 0.4.1 counts
 
 
 def test_drive_by_in_simulation_stays_below_threshold() -> None:
@@ -174,10 +157,6 @@ def test_drive_by_in_simulation_stays_below_threshold() -> None:
     assert worst < 0.6
 
 
-def test_logit_helpers() -> None:
-    assert math.isclose(fuse_probability(0.2, math.e), 1 / (1 + 4 / math.e))
-
-
 def _feed(model: PersonModel, day: date, left: float, minute: float, fixes) -> None:  # type: ignore[no-untyped-def]
     inp = away_input(day, left, minute, fixes)
     model.observe_gps(inp, model.predict(inp))
@@ -187,8 +166,6 @@ def _feed(model: PersonModel, day: date, left: float, minute: float, fixes) -> N
 def test_drive_by_then_real_return_counts_positive() -> None:
     """Calibration is per approach segment: the real return after a drive-by counts."""
     model = PersonModel(CONFIG)
-    base_r = model.gps.calibrator.returned["approach_fast_near"]
-    base_n = model.gps.calibrator.not_returned["approach_fast_near"]
     day = next_weekday(DEFAULT_START, 2)
     model.observe_transition(PresenceTransition(local(day, 465), False))
     for minute in range(10 * 60 + 50, 11 * 60 + 1, 2):  # drive-by: fast approach to 400 m
@@ -197,20 +174,15 @@ def test_drive_by_then_real_return_counts_positive() -> None:
     for minute in range(11 * 60 + 5, 11 * 60 + 40, 5):  # parked again, 10 km away
         _feed(model, day, 465, minute, approach_fixes(local(day, minute), 10_000, 0))
     _feed(model, day, 465, 13 * 60, approach_fixes(local(day, 13 * 60), 10_000, 0))
-    assert model.gps.calibrator.not_returned["approach_fast_near"] == pytest.approx(
-        base_n + 1, abs=0.05
-    )  # drive-by: negative
     for minute in range(17 * 60 + 30, 17 * 60 + 41, 2):  # real return
         dist = 300 + (17 * 60 + 41 - minute) * 50_000 / 60
         _feed(model, day, 465, minute, approach_fixes(local(day, minute), dist, 50))
+    assert [o.cls for o in model.gps.pending].count("approach_near") == 2
     model.observe_transition(PresenceTransition(local(day, 17 * 60 + 45), True))
     model.resolve(local(day, 17 * 60 + 50), True)  # scored once the stay is confirmed
-    assert model.gps.calibrator.returned["approach_fast_near"] == pytest.approx(
-        base_r + 1, abs=0.05
-    )  # real return: positive (decayed counts)
-    assert model.gps.calibrator.not_returned["approach_fast_near"] == pytest.approx(
-        base_n + 1, abs=0.05
-    )
+    # drive-by: negative; real return: positive
+    assert model.gps.cells["approach_near"].to_dict()["o"] == [0, 1]
+    assert model.gps.pending == []
 
 
 def test_calibration_segments_rules() -> None:
@@ -256,29 +228,18 @@ def test_odd_time_return_with_strong_approach(trained: PersonModel) -> None:
         assert pred.prior_probability is not None and pred.prior_probability < 0.03
     assert min(probs[1:]) >= 0.2
     assert max(probs) < 0.6
-    # the fix itself: a habit below the 0.02 floor is fused as 0.02, LR capped at 50
-    lr = trained.gps.calibrator.likelihood_ratio("approach_fast")
-    assert fuse_probability(0.005, lr) == pytest.approx(fuse_probability(0.02, lr))
-    old = 1 / (1 + (1 - 0.005) / (0.005 * min(lr, 20.0)))
-    assert fuse_probability(0.005, lr) > 3 * old
+    # the fix itself: a habit below the 0.02 floor is fused as 0.02
+    cal = trained.gps.cells["approach_near"]
+    assert posterior(0.005, cal) == pytest.approx(posterior(0.02, cal))
 
 
-def test_evidence_key_bands() -> None:
-    from hrp_core.evidence import EVIDENCE_KEYS, LRCalibrator, evidence_key, is_approach
-
-    assert evidence_key("approach", 20_000) == "approach"
-    assert evidence_key("approach", 3_000) == "approach_near"
-    assert evidence_key(None, 3_000) == "silent_near"
-    assert evidence_key(None, 40_000) == "silent"
-    assert evidence_key(None, None) is None
-    assert is_approach("approach_slow_near") and not is_approach("still_near")
-    assert set(EVIDENCE_KEYS) == set(LRCalibrator().returned)
-    cal = LRCalibrator()
-    assert cal.likelihood_ratio("approach_near") > cal.likelihood_ratio("approach")
-    assert cal.likelihood_ratio("silent_near") > cal.likelihood_ratio("silent")
-    # counts of the old key set (no distance bands) restart from the defaults
-    old = {"returned": {"approach": 30.0}, "not_returned": {"approach": 1.0}}
-    assert not LRCalibrator.from_dict(old).has_observations()
+def test_approach_cells_and_classes() -> None:
+    assert is_approach("approach_near") and is_approach("approach_far")
+    assert is_approach("approach_slow") and not is_approach("still_near")
+    gps = GpsCalibration()
+    assert gps.likelihood_ratio("approach_near") > gps.likelihood_ratio("approach_far")
+    assert gps.likelihood_ratio("silent_near") > gps.likelihood_ratio("silent_far")
+    assert gps.likelihood_ratio(None) == 1.0
 
 
 def test_near_home_raises_the_probability() -> None:
@@ -289,47 +250,22 @@ def test_near_home_raises_the_probability() -> None:
     now = local(day, 11 * 60)
     near = model.predict(away_input(day, 465, 11 * 60, approach_fixes(now, 3_000, 0)))
     far = model.predict(away_input(day, 465, 11 * 60, approach_fixes(now, 40_000, 0)))
-    assert near.evidence_key == "still_near" and far.evidence_key == "still"
+    assert near.evidence_key == "still_near" and far.evidence_key == "still_far"
     assert near.probability > far.probability
 
 
 def test_one_negative_does_not_collapse_lr() -> None:
-    for key in EVIDENCE_KEYS:
-        cal = LRCalibrator()
-        cal.update(key, False)
-        assert cal.likelihood_ratio(key) >= 0.6 * DEFAULT_LR[key], key
+    """A10 cells: within exp(-0.3) of the default; the silent cells (N(b0, 1), ruling
+    C1) within exp(-1)."""
+    for cell in CELLS:
+        gps = GpsCalibration()
+        gps.cells[cell].observe(habit_offset(0.98), False)
+        floor = 0.6 if cell in A10_CELLS else math.exp(-1.0)
+        assert gps.likelihood_ratio(cell) >= floor * CELL_DEFAULT_LR[cell], cell
 
 
 def test_calibration_still_learns() -> None:
-    cal = LRCalibrator()
+    gps = GpsCalibration()
     for _ in range(40):
-        cal.update("approach_near", False)
-    assert cal.likelihood_ratio("approach_near") < 0.5 * DEFAULT_LR["approach_near"]
-
-
-def test_legacy_state_is_rebased() -> None:
-    from hrp_core.evidence import _legacy_default_counts
-
-    old = _legacy_default_counts()
-    data = {
-        "returned": {k: old[k][0] for k in EVIDENCE_KEYS},
-        "not_returned": {k: old[k][1] for k in EVIDENCE_KEYS},
-    }
-    data["returned"]["approach"] += 3.0  # learned on top of the old prior
-    cal = LRCalibrator.from_dict(data)
-    fresh = LRCalibrator()
-    assert cal.returned["approach"] == pytest.approx(fresh.returned["approach"] + 3.0)
-    assert cal.not_returned["approach"] == pytest.approx(fresh.not_returned["approach"])
-    assert cal.has_observations()
-    untouched = {k: v for k, v in data.items()}
-    untouched["returned"] = {k: old[k][0] for k in EVIDENCE_KEYS}
-    assert not LRCalibrator.from_dict(untouched).has_observations()
-    for key in EVIDENCE_KEYS:
-        if key == "approach":
-            continue
-        loaded = LRCalibrator.from_dict(data)
-        loaded.update(key, False)
-        assert loaded.likelihood_ratio(key) >= 0.6 * DEFAULT_LR[key], key
-    # the new format round-trips unchanged
-    again = LRCalibrator.from_dict(cal.to_dict())
-    assert again.returned == pytest.approx(cal.returned)
+        gps.cells["approach_near"].observe(habit_offset(0.2), False)
+    assert gps.likelihood_ratio("approach_near") < 0.5 * CELL_DEFAULT_LR["approach_near"]

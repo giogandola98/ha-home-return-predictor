@@ -128,7 +128,14 @@ def state_to_fix(state: State, zone: HomeZone | None) -> PositionFix | None:
     lat, lon, acc = coords
     if acc is not None and acc > MAX_FIX_ACCURACY_M:
         return None
-    return PositionFix(ts=state.last_updated, distance_m=zone.distance_m(lat, lon), accuracy_m=acc)
+    # lat/lon ride along at runtime only (house co-location): never stored or logged
+    return PositionFix(
+        ts=state.last_updated,
+        distance_m=zone.distance_m(lat, lon),
+        accuracy_m=acc,
+        latitude=lat,
+        longitude=lon,
+    )
 
 
 class _HistoryReducer:

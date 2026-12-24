@@ -138,5 +138,15 @@
     "update_failed": {
       "message": "Vorhersage für {person} fehlgeschlagen: {error}"
     }
+  },
+  "issues": {
+    "no_gps_tracker": {
+      "title": "{person} hat keinen GPS-Tracker",
+      "description": "Keiner der Tracker von {person} (`{entity_id}`) meldet Koordinaten. Homeward sagt die Rückkehr weiterhin allein aus den Gewohnheiten voraus (der Grund zeigt `gps: none`), kann eine Rückkehr unterwegs aber nicht erkennen: Die Wahrscheinlichkeit steigt nur zur gewohnten Zeit, und in `auto` wird der Live-Modus womöglich nie erreicht.\n\nUm GPS zu nutzen, füge der Person einen Tracker mit Koordinaten hinzu (zum Beispiel die Home Assistant Companion App). Hat {person} kein solches Gerät, kannst du diese Warnung ignorieren."
+    },
+    "home_zone_missing": {
+      "title": "Heimzone {zone} nicht gefunden",
+      "description": "Die in Homeward konfigurierte Heimzone `{zone}` existiert nicht oder hat keine Koordinaten. Ohne sie lässt sich die Entfernung nach Hause nicht messen, daher wird keine GPS-Information genutzt, und mit einer anderen Zone als `zone.home` kann niemand als zu Hause erkannt werden.\n\nLege die Zone neu an oder konfiguriere Homeward mit einer vorhandenen Zone. Die Warnung verschwindet, sobald die Zone Koordinaten hat."
+    }
   }
 }

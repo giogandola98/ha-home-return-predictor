@@ -17,7 +17,7 @@ version 2, document schema v3, spec §4.3)::
           "scores": {"h": 90, "hv": 2, "th": 36, "i": [...], "n": [...], "hb": [...],
                      "bb": [...], "hp": [...], "p": [...], "qh": [...], "qn": [...]},
           "ensemble": {"w": [0.11, ...]},
-          "gps": {"lr": {...}, "pending": [...], "segments": {...}, "h": 90,
+          "gps": {"cells": {...}, "pending": [...], "segments": {...}, "h": 90,
                   "warm": false},
           "open": {"t0": 1798000000, "p": "base64", "q": [...]}
         }
@@ -32,11 +32,11 @@ version ``hv`` and trip clock ``th`` they were scored with (0.5.0 wrote ``hl``, 
 half-life, instead of ``hv``: its habit bytes are rebuilt), plus the q25 coverage
 counts ``qh``/``qn`` (0.6.0); ``ensemble`` holds the learnt weights of the nine habit
 experts (0.6.0; missing or invalid: learnt again from the stored absences); ``gps``
-holds the 0.4.1 LR calibrator until Phase 4 replaces it with ``cells`` (a person
-without it, as migrated from v0.4, is bootstrapped from the recorder at setup to warm
-the counts). An interim ``legacy`` block written by development builds is dropped on load. A
-person whose episode columns cannot be read is kept verbatim under ``quarantine``
-(preserved on every save) and starts over from the recorder.
+holds the per-cell GPS calibration ``cells`` (Phase 4; a 0.6.0 block of LR counts,
+or a person without the block, as migrated from v0.4, is bootstrapped from the
+recorder at setup to warm the cells). An interim ``legacy`` block written by
+development builds is dropped on load. A person whose episode columns cannot be read
+is kept verbatim under ``quarantine`` (preserved on every save) and starts over from the recorder.
 
 Schema 3 is shared by 0.5.0 and 0.6.0: the blocks 0.6.0 adds are ignored by 0.5.0,
 which rebuilds its own habit bytes (no ``hl`` key), so going back is a reinstall.

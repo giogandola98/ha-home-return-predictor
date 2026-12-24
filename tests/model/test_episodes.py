@@ -108,14 +108,14 @@ def test_live_short_home_stay_continues_absence() -> None:
     model.observe_transition(PresenceTransition(blip + timedelta(minutes=3), False))
     assert model.store.all() == [] and model.away_since == left
     assert model.gps.pending == pending  # nothing settled against the blip
-    before = model.gps.calibrator.to_dict()
+    before = model.gps.to_dict()["cells"]
     # The real return settles everything against the real arrival.
     back = left + timedelta(minutes=540)
     model.observe_transition(PresenceTransition(back, True))
     ep = model.resolve(back + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)
     assert ep is not None and ep.duration == timedelta(minutes=540)
     assert model.gps.pending == []
-    assert model.gps.calibrator.to_dict() != before  # horizons elapsed: "not returned" counted
+    assert model.gps.to_dict()["cells"] != before  # horizons elapsed: "not returned" counted
     assert model.episode_counts()["e"] == 1
 
 

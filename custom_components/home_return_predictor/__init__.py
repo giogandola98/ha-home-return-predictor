@@ -25,6 +25,7 @@ from .const import (
 )
 from .coordinator import HRPConfigEntry, HRPCoordinator
 from .diagnostics import async_get_config_entry_diagnostics
+from .repairs import async_delete_entry_issues
 
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SELECT, Platform.SENSOR]
 
@@ -103,7 +104,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: HRPConfigEntry) -> bool
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         await entry.runtime_data.async_unload()
+        if entry.disabled_by is not None:  # disabled: nobody checks its inputs any more
+            async_delete_entry_issues(hass, entry.entry_id)
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: HRPConfigEntry) -> None:
+    """The entry is deleted: its repair issues go with it."""
+    async_delete_entry_issues(hass, entry.entry_id)
 
 
 async def async_remove_config_entry_device(

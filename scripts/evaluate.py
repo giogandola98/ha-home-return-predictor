@@ -40,21 +40,25 @@ from hrp_core.evaluation import (  # noqa: E402
     DEFAULT_WARMUP,
     Check,
     EpisodeResult,
+    HouseReplay,
     Metrics,
     Upgraded,
+    a12_literal,
     acceptance,
     baseline_predictors,
     brier_skill,
+    house_checks,
     load_storage,
     observed_absences,
     replay,
+    replay_house,
     resolve_timezone,
     storage_checks,
     summarize,
     upgrade_cutoff,
 )
 from hrp_core.model import WARMUP_ABSENCES  # noqa: E402
-from hrp_core.synthetic import SCENARIOS  # noqa: E402
+from hrp_core.synthetic import SCENARIOS, couple_scenario_pair  # noqa: E402
 
 NAMES = ("climatology", "duration", "preheat_knn", "v0.4", "homeward")
 
@@ -202,6 +206,42 @@ def run_scenarios(args: argparse.Namespace) -> dict[str, list[EpisodeResult]]:
     return per_scenario
 
 
+def _house_job(seed: int) -> HouseReplay:
+    timelines = couple_scenario_pair(seed)
+    return replay_house(timelines, ModelConfig(timezone=timelines[0].tz))
+
+
+def run_house(args: argparse.Namespace) -> list[tuple[int, HouseReplay]]:
+    """A12: both partners of the couple scenario replayed as one house, per seed."""
+    if args.jobs > 1 and len(args.seeds) > 1:
+        with ProcessPoolExecutor(min(args.jobs, len(args.seeds))) as pool:
+            done = list(pool.map(_house_job, args.seeds))
+    else:
+        done = [_house_job(seed) for seed in args.seeds]
+    total = HouseReplay()
+    print("\n== house (couple, both partners): co-arrival share and Brier of F(H)")
+    print(
+        f"{'seed':<6} {'rho':>6} {'true':>6} {'n':>5} {'Brier':>7} {'rho=0':>7} {'rho=1':>7}"
+        f" | q25 cov: {'house':>6} {'indep':>6} {'persons':>7}"
+    )
+    for seed, r in zip(args.seeds, done, strict=True):
+        total = total + r
+        print(
+            f"{seed:<6} {_fmt(r.rho, 3):>6} {_fmt(r.true_rho, 3):>6} {r.co_total:>5} "
+            f"{_fmt(r.brier, 4):>7} {_fmt(r.brier_zero, 4):>7} {_fmt(r.brier_one, 4):>7}"
+            f" | {_fmt(r.coverage, 3):>16} {_fmt(r.coverage_independent, 3):>6} "
+            f"{_fmt(r.coverage_persons, 3):>7}"
+        )
+    print(
+        f"pooled Brier F(H): learnt {_fmt(total.brier, 4)}, rho 0 {_fmt(total.brier_zero, 4)}, "
+        f"rho 1 {_fmt(total.brier_one, 4)} ({total.brier_n} steps)"
+    )
+    cov, ok = a12_literal(total)
+    verdict = "ok" if ok else "outside"
+    print(f"A12 q25 coverage (0.25 +- 0.08): {_fmt(cov, 3)} {verdict} (informative)")
+    return list(zip(args.seeds, done, strict=True))
+
+
 def run_storage(args: argparse.Namespace) -> list[EpisodeResult]:
     tz = args.tzinfo
     trip_hours = DEFAULT_TRIP_HOURS if args.trip_hours is None else args.trip_hours
@@ -256,7 +296,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         choices=["baseline", "thresholds"],
         help="one or both: baseline: exit non-zero unless v0.4 beats climatology on the "
         "pooled Brier; "
-        "thresholds: unless homeward meets A1, A2, A3 and A5 of the spec (--scenario), "
+        "thresholds: unless homeward meets A1, A2, A3, A5 and A12 of the spec (--scenario), "
         "or A5 on the Murphy reliability (--storage, always printed)",
     )
     args = parser.parse_args(argv)
@@ -309,7 +349,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         a5 = report_thresholds(storage_checks(pooled))
         return max(code, a5 if "thresholds" in args.check else 0)
     if "thresholds" in args.check:
-        code = max(code, report_thresholds(acceptance(per_scenario)))
+        checks = acceptance(per_scenario)
+        if args.scenario in ("all", "couple"):
+            checks += house_checks(run_house(args))
+        code = max(code, report_thresholds(checks))
     return code
 
 

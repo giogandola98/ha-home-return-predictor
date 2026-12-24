@@ -12,7 +12,7 @@ It owns everything learnt about one person:
   maturity computed from them (``maturity``);
 - the habit ensemble (``habit.Habit`` over the store, ``ensemble.Ensemble`` weights
   updated when a routine absence closes) and the GPS calibration
-  (``gps_calibration.GpsCalibration``, the 0.4.1 LR counts until Phase 4).
+  (``gps_calibration.GpsCalibration``: per-cell offset-logistic intercepts).
 
 ``predict`` serves one distribution (spec §4.1): the habit distribution with the GPS
 evidence applied on it (``survival.apply_evidence``). The probability is its value at
@@ -32,7 +32,7 @@ Persisted block (:meth:`to_dict`, merged into the schema-v3 person block)::
                "bb": [...], "hp": ["base64", ...], "p": ["base64" | null, ...],
                "qh": [...], "qn": [...]},
     "ensemble": {"w": [9 floats]},
-    "gps": {"lr": {...}, "pending": [...], "segments": {...}, "h": 90, "warm": false},
+    "gps": {"cells": {...}, "pending": [...], "segments": {...}, "h": 90, "warm": false},
     "open": {"t0": 1798000000, "p": "base64", "q": [25, -1, ...]} | null
 
 ``scores`` holds the last ``window`` scorable records only (habit replay bytes ``hp``
@@ -44,9 +44,10 @@ them; a different ``hv``/``th`` (a 0.5.0 store has ``hl`` and no ``hv``) rebuild
 only the habit side. ``ensemble`` is missing in a 0.5.0 store, and an invalid block
 is ignored: the weights are then learnt again at the next rescore, from equal shares
 over the last ``WARMUP_ABSENCES`` stored routine absences. ``gps.h`` is the horizon of the
-pending observations and segments (dropped on a change; the LR counts are kept);
-``gps.warm`` is true while the counts still wait for the recorder history (a person
-migrated from v0.4 has no ``gps`` block at all: same meaning). Standard library only.
+pending observations and segments (dropped on a change; the cells are kept);
+``gps.warm`` is true while the cells still wait for the recorder history (a person
+migrated from v0.4 has no ``gps`` block at all, and a 0.6.0 block has LR counts and
+no ``cells``: same meaning). Standard library only.
 """
 
 from __future__ import annotations
@@ -73,14 +74,21 @@ from .episodes import (
     to_utc,
 )
 from .evidence import (
+    P_MAX,
+    P_MIN,
     compute_evidence,
-    evidence_key,
-    fuse_probability,
     min_travel_minutes,
     position_eta_minutes,
 )
 from .experts import EXPERTS, Situation
-from .gps_calibration import GpsCalibration
+from .gps_calibration import (
+    GpsCalibration,
+    WarmSample,
+    cell_of,
+    cells_readable,
+    habit_offset,
+    posterior,
+)
 from .habit import EnsembleHabit, Habit, expert_losses
 from .maturity import DEFAULT_WINDOW, MaturityReport, maturity
 from .scoring import (
@@ -109,6 +117,7 @@ ACTIVE_MODEL = "ensemble"
 # equal shares: ~0.5 s CPU each at 2000 stored episodes.
 WARMUP_ABSENCES = 60
 FUSION = "bayes"  # the GPS likelihood ratio on the habit odds, applied as pi
+GPS_NONE = "none"  # reason["gps"] without any fix: habits only (router-based presence)
 
 
 def shift_label(local_hour: int) -> str:
@@ -167,12 +176,16 @@ class RescoreJob:
     tz: tzinfo
     horizon: float
     trip_hours: float
+    # GPS warm-up: recorded observations waiting for their habit offset, with the day
+    # type of their absence (None: no GPS warm-up owed)
+    gps_samples: tuple[tuple[WarmSample, str], ...] | None = None
 
 
 @dataclass(frozen=True)
 class RescoreResult:
     records: tuple[ScoreRecord, ...]
     weights: tuple[float, ...] | None  # learnt by the warm-up, else None
+    gps: tuple[tuple[str, float, bool], ...] | None = None  # (cell, z, returned)
 
 
 def _habit_scorer(job: RescoreJob, weights: Sequence[float]) -> EnsembleHabit:
@@ -220,7 +233,30 @@ def run_rescore(job: RescoreJob) -> RescoreResult:
         if old is not None and old.served is not None and len(old.served) == rec.n:
             rec = replace(rec, served=old.served, q25_hits=old.q25_hits, q25_n=old.q25_n)
         out.append(rec)
-    return RescoreResult(tuple(out), weights)
+    gps = _gps_offsets(job, usable, weights or job.weights)
+    return RescoreResult(tuple(out), weights, gps)
+
+
+def _gps_offsets(
+    job: RescoreJob, usable: Sequence[Episode], weights: Sequence[float]
+) -> tuple[tuple[str, float, bool], ...] | None:
+    """The habit offset of each recorded GPS observation of ``job`` (GPS warm-up).
+
+    As live: the habits of the absences that returned before the observed one, at
+    the job's weights, at the observation time.
+    """
+    if job.gps_samples is None:
+        return None
+    out: list[tuple[str, float, bool]] = []
+    habits: dict[datetime, Habit] = {}
+    for (cell, left_at, ts, returned), kind_of_day in job.gps_samples:
+        habit = habits.get(left_at)
+        if habit is None:
+            habit = Habit([e for e in usable if e.returned_at <= left_at], job.tz)
+            habits[left_at] = habit
+        s = Situation(left_at, ts, kind_of_day)
+        out.append((cell, habit_offset(habit.distribution(s, weights).cdf(job.horizon)), returned))
+    return tuple(out)
 
 
 class PersonModel:
@@ -254,6 +290,8 @@ class PersonModel:
         # must be learnt from the recorder history even if live observations come
         # first. (A model with no observation at all is warmed anyway.)
         self._gps_warm_pending = False
+        # GPS warm-up sampled from the recorder, waiting for its offsets (``rescore``).
+        self._gps_samples: tuple[tuple[WarmSample, str], ...] | None = None
         # Stored habit bytes were replayed with another habit configuration.
         self._habit_stale = False
         # Stored without learnt weights (0.5.0, v0.4): warm them up at the next rescore.
@@ -310,6 +348,14 @@ class PersonModel:
     def away_since(self) -> datetime | None:
         """Start of the current absence (UTC); a brief home blip does not restart it."""
         return self._away_since if self._is_home is False else None
+
+    @property
+    def unclosed_since(self) -> datetime | None:
+        """Start of the absence not closed yet (UTC): away, or home but within
+        ``MIN_HOME_STAY_MINUTES`` of the return (a quick departure would continue it)."""
+        if self._is_home is False:
+            return self._away_since
+        return self._arrival[1] if self._arrival is not None else None
 
     @property
     def store(self) -> EpisodeStore:
@@ -387,7 +433,8 @@ class PersonModel:
         self._away_since = None
         if not was_away or left is None:
             if self._arrival is None:
-                self._gps.settle(arrival=ts)
+                # no known departure: no absence to judge them by (nor to tell a trip)
+                self._gps.pending = []
             self._changed()
             return None
         closed = self._close_arrival()
@@ -406,8 +453,8 @@ class PersonModel:
                 closed = self._close_arrival()
             self._gps.drop_stale(now)
             return closed
-        if self._gps.settle(now=now):
-            self.buffer_version += 1
+        # Pending GPS observations are settled when the absence closes, not here: an
+        # absence that turns out to be a trip must not have taught the cells (A11).
         return None
 
     def _close_arrival(self) -> Episode | None:
@@ -415,7 +462,10 @@ class PersonModel:
             return None
         arrived, left, holiday = self._arrival
         self._arrival = None
-        self._gps.settle(arrival=arrived)
+        if minutes_between(left, arrived) > self.config.trip_absence_hours * 60.0:
+            self._gps.pending = []  # a trip: its observations are not routine (A11)
+        else:
+            self._gps.settle(arrival=arrived)
         episode = self._close(left, arrived, holiday)
         self._open, self._open_q = bytearray(), []
         self._changed()
@@ -429,8 +479,10 @@ class PersonModel:
         kind = "t" if minutes > self.config.trip_absence_hours * 60.0 else "e"
         episode = Episode(left, returned, kind, day_type(left, self.config.timezone, holiday), "l")
         history = self._usable_before(episode.left_at)
-        self._store.merge([episode])
-        self._store_changed()
+        if self._store.merge([episode]):
+            self._store_changed()
+        else:
+            self._changed()
         self._drop_orphan_records()
         if self._scorable(episode):
             # scored with the weights in force during the absence, then learnt from
@@ -544,7 +596,8 @@ class PersonModel:
         """The served distribution and what is read from it (pure).
 
         Habits: the ensemble of the experts over the store. GPS: ``pi`` from the
-        calibrated likelihood ratio on the habit odds, with the kinematic ETA when
+        intercept of the evidence's cell on the habit log-odds (offset-logistic,
+        ``gps_calibration.posterior``), with the kinematic ETA when
         approaching; the straight-line distance at the top speed bounds the arrival.
         ``probability`` is ``distribution.cdf(horizon)``; ``eta`` the median.
         """
@@ -581,9 +634,11 @@ class PersonModel:
         if feas_distance is None and model_input.last_fix is not None:
             feas_distance = model_input.last_fix.distance_m
             feas_age = max(minutes_between(to_utc(model_input.last_fix.ts), now), 0.0)
-        key = evidence_key(ev.approach_class, feas_distance)
+        key = cell_of(ev.approach_class, feas_distance)
         lr = self._gps.likelihood_ratio(key)
-        pi = fuse_probability(p_habit, lr) if key is not None else None
+        pi = None
+        if key is not None:
+            pi = min(max(posterior(p_habit, self._gps.cells[key]), P_MIN), P_MAX)
         travel_min = min_travel_minutes(feas_distance)
         if travel_min is not None:
             travel_min = max(travel_min - feas_age, 0.0)
@@ -609,6 +664,8 @@ class PersonModel:
             "prior": round(p_habit, 4),
             "approach_class": ev.approach_class,
             "evidence": key,
+            # spec §4.6: "none" without any fix (habits only), else the cell's motion
+            "gps": key.split("_", 1)[0] if key is not None else GPS_NONE,
             "approach_speed_kmh": round(ev.speed_kmh, 1) if ev.speed_kmh is not None else None,
             "distance_km": round(ev.distance_m / 1000.0, 2) if ev.distance_m is not None else None,
             "lr": round(lr, 3),
@@ -640,11 +697,17 @@ class PersonModel:
         """Queue a GPS calibration observation (``GpsCalibration.observe``); True if queued."""
         if model_input.is_home or prediction.is_home:
             return False
+        if prediction.evidence_key is None or prediction.prior_probability is None:
+            return False
+        if prediction.reason.get("feasible") is False:
+            return False  # too far to be home within the horizon: nothing to learn (A11)
         left_at = to_utc(model_input.left_at) if model_input.left_at else self.away_since
         queued = self._gps.observe(
             now=model_input.now,
             left_at=left_at,
             key=prediction.evidence_key,
+            # the offset in force now, not at the settlement
+            z=habit_offset(prediction.prior_probability),
             horizon_minutes=self.horizon,
             trip_hours=self.config.trip_absence_hours,
         )
@@ -691,21 +754,31 @@ class PersonModel:
                     self._away_holiday = False
                     if built.away_since is not None:
                         self._open, self._open_q = bytearray(), []
+                    self._gps.pending = []  # observed in another absence than the new one
                     self._away_since = built.away_since
                 self._is_home = built.is_home
-        self._store_changed()
+        if changed or replace:  # the same rows again (an upgrade's bootstrap) change nothing
+            self._store_changed()
+        else:
+            self._changed()
         fix_list = sorted(fixes, key=lambda f: to_utc(f.ts))
         warm = replace or self._gps_warm_pending or not self._gps.has_observations()
         if fix_list and warm:
-            self._gps.warm(
+            # Sampled here (cheap); the habit offsets and the fit come with the replay
+            # (``rescore``/``run_rescore``, outside the integration's locks). The warm
+            # stays owed (``gps.warm``) until then.
+            stored = [e for e in self._store.all() if e.kind == "e"]  # trips: as live
+            day_types = {e.left_at: e.day_type for e in stored}
+            samples = self._gps.warm_samples(
                 fix_list,
-                [(e.left_at, e.returned_at) for e in self._store.all() if e.kind != "x"],
+                [(e.left_at, e.returned_at) for e in stored],
                 horizon_minutes=self.horizon,
                 regression_window_minutes=self.config.regression_window_minutes,
                 max_fix_accuracy_m=self.config.max_fix_accuracy_m,
+                trip_hours=self.config.trip_absence_hours,
             )
-            self.buffer_version += 1
-        if self._gps_warm_pending:  # learnt (or nothing in the recorder to learn from)
+            self._gps_samples = tuple((x, day_types[x[1]]) for x in samples)
+        elif self._gps_warm_pending:  # nothing in the recorder to learn from
             self._gps_warm_pending = False
             self._changed()
         self._drop_orphan_records()
@@ -742,7 +815,7 @@ class PersonModel:
         full = full or self._habit_stale
         targets = self._window_indices()
         kept = frozenset() if full else frozenset(i for i in self._records if i in targets)
-        if not self._needs_warmup and targets <= kept:
+        if not self._needs_warmup and targets <= kept and self._gps_samples is None:
             if set(self._records) != targets:  # records left the window: drop them
                 self._records = {i: r for i, r in self._records.items() if i in targets}
                 self._records_version += 1
@@ -763,6 +836,7 @@ class PersonModel:
             tz=self.tz,
             horizon=self.horizon,
             trip_hours=self.config.trip_absence_hours,
+            gps_samples=self._gps_samples,
         )
 
     def apply_rescore(self, job: RescoreJob, result: RescoreResult) -> bool:
@@ -779,6 +853,11 @@ class PersonModel:
             self._ensemble = Ensemble(result.weights)
             self._habit = None
             self._needs_warmup = False
+        if result.gps is not None and job.gps_samples is self._gps_samples:
+            self._gps.relearn(result.gps)
+            self._gps_samples = None
+            self._gps_warm_pending = False
+            self.buffer_version += 1
         self._changed()
         return True
 
@@ -791,6 +870,7 @@ class PersonModel:
         return (
             self._habit_stale
             or self._needs_warmup
+            or self._gps_samples is not None
             or not self._window_indices() <= set(self._records)
         )
 
@@ -850,7 +930,8 @@ class PersonModel:
             "gps": {
                 **self._gps.to_dict(),
                 "h": self.horizon,
-                "warm": self._gps_warm_pending,
+                # a warm-up sampled but not applied yet stays owed across a restart
+                "warm": self._gps_warm_pending or self._gps_samples is not None,
             },
             "open": (
                 {"t0": _epoch(open_t0), "p": _b64(bytes(self._open)), "q": list(self._open_q)}
@@ -916,28 +997,25 @@ class PersonModel:
 
     def _load_gps(self, block: Any) -> None:
         if not isinstance(block, dict):
-            return  # no counts stored (v0.4 migration, D2): warm from the recorder
+            return  # no cells stored (v0.4 migration, D2): warm from the recorder
+        if not cells_readable(block):
+            # 0.6.0 LR counts (not convertible) or an unreadable block: default cells,
+            # learnt again from the recorder (its pending rows are 0.6.0's, dropped).
+            _LOGGER.info("No GPS cell calibration stored: learning it from the recorder")
+            return
         if block.get("h") != self.horizon:
             # pending observations and segments wait for "a return within h"
-            block = {"lr": block.get("lr"), "warm": block.get("warm")}
-        try:
-            self._gps = GpsCalibration.from_dict(block)
-        except (TypeError, ValueError, AttributeError) as err:
-            # Counts only: worth less than the episodes. Start from the defaults and
-            # learn them again from the recorder.
-            _LOGGER.warning("Unreadable GPS calibration (%s): re-learning it", err)
-            self._gps = GpsCalibration()
-            self._gps_warm_pending = True
-            return
+            block = {"cells": block.get("cells"), "warm": block.get("warm")}
+        self._gps = GpsCalibration.from_dict(block)  # validated: never raises
         self._gps_warm_pending = block.get("warm") is True
 
     @property
     def gps_warm_pending(self) -> bool:
-        """The GPS counts have not been learnt from the recorder history yet."""
-        return self._gps_warm_pending
+        """The GPS cells have not been learnt from the recorder history yet."""
+        return self._gps_warm_pending or self._gps_samples is not None
 
     def gps_warm_done(self) -> None:
-        """The recorder had no history to warm the GPS counts from: stop waiting."""
+        """The recorder had no history to warm the GPS cells from: stop waiting."""
         if self._gps_warm_pending:
             self._gps_warm_pending = False
             self._changed()

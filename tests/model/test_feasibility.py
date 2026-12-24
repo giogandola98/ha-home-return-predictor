@@ -14,7 +14,8 @@ import pytest
 from model_helpers import CONFIG, away_input, local, next_weekday
 
 from hrp_core import PersonModel, PositionFix
-from hrp_core.evidence import MAX_TRAVEL_SPEED_KMH, fuse_probability, min_travel_minutes
+from hrp_core.evidence import MAX_TRAVEL_SPEED_KMH, P_MAX, P_MIN, min_travel_minutes
+from hrp_core.gps_calibration import posterior
 from hrp_core.survival import apply_evidence
 from hrp_core.synthetic import DEFAULT_START, fixed_schedule_person, replay_online
 
@@ -75,8 +76,8 @@ def test_elapsed_time_since_fix_is_credited(trained: PersonModel) -> None:
     # truncated at 30 min
     h = CONFIG.horizon_minutes
     habit = trained.predict(base).distribution
-    assert pred.evidence_key == "silent"
-    pi = fuse_probability(habit.cdf(h), trained.gps.likelihood_ratio("silent"))
+    assert pred.evidence_key == "silent_far"
+    pi = min(max(posterior(habit.cdf(h), trained.gps.cells["silent_far"]), P_MIN), P_MAX)
     expected = apply_evidence(habit, horizon_minutes=h, pi=pi).truncate(30.0)
     assert pred.distribution.values == pytest.approx(expected.values, abs=1e-9)
     assert pred.probability == pytest.approx(expected.cdf(h), abs=1e-9)

@@ -51,8 +51,9 @@ through the included blueprint, but the sensors can be used in any automation.
   horizon and their ETA, combining **habits** with **GPS position** (when available).
 - Measures its own reliability (Brier score against a baseline) and switches from
   *learning* to *live* once it has earned it.
-- Aggregates at house level: probability that someone returns, earliest ETA,
-  "someone is returning".
+- Aggregates at house level: probability that someone returns, when the first person
+  is home, "someone is returning". It learns how often the household comes back
+  together, and two people driving in the same car count as one.
 - Provides a blueprint that chooses the **preset** of each VTherm zone.
 
 **Does not**
@@ -76,8 +77,10 @@ other:
 
 - the **return probability** is its value at the horizon (default 90 minutes);
 - the **ETA** is its median (50 % chance of being home by then);
-- `sensor.house_next_arrival` is the configured quantile (default q25) of the
-  house's first arrival, built from the persons' distributions.
+- the house has one distribution too, the **first arrival** of the persons away
+  (step 4): the house probability, the house ETA, `sensor.house_next_arrival` (its
+  configured quantile, default q25) and `sensor.house_expected_absence` are all read
+  from it.
 
 It is built in three steps.
 
@@ -121,6 +124,25 @@ It is built in three steps.
    90 km/h, so the distribution is zero before that time. 60 km away means at least
    40 minutes, whatever the habits say (the last known fix is used when the phone is
    quiet, minus the time since it).
+
+4. **The house (0.7.0).** People who come back independently make the first arrival
+   earlier than any one of them (`1 − Π(1 − F_i)`); a couple who always comes back
+   together does not (`max F_i`). Homeward learns which by counting, every time
+   someone comes home to an empty house, whether a second person arrived within 5
+   minutes, and mixes the two by that share `ρ = (joint + 1) / (total + 3)` (a third
+   at the start; counted from the stored absences on the first start of 0.7.0). Two
+   people whose latest positions are within 300 m of each other while both are moving
+   are in the same car right now: they count as one. An arrival of two people who
+   left within 5 minutes of each other, or were in the same car in the 10 minutes
+   before, is not counted for `ρ` (`ρ` is about people coming back on their own at
+   the same time). The count from the stored absences applies the departure rule
+   only (they keep no positions): a starting point that the live counting refines.
+   Only confirmed absences count (a zone-edge flap or a drive-by is no absence), so
+   an arrival is counted once everybody's absences around it have ended. With three
+   or more people one `ρ` for the whole household is an
+   approximation (it mixes "all independent" and "all together"); removing a person
+   keeps the counts. The coordinates are used in memory only, never stored, logged
+   or shown in diagnostics.
 
 A person **at home** has probability 100% and `returning` off.
 
@@ -229,6 +251,13 @@ Copy `custom_components/home_return_predictor/` to
 Requirements: Home Assistant 2026.1 or later, `recorder` enabled, `person` entities
 with trackers (ideally the Companion app with GPS).
 
+**Upgrading to 0.7.0**: nothing to do, see the
+[0.7.0 release notes](docs/release-0.7.0.md) (GPS calibration per cell, the house
+distribution, repair issues). From 0.5.0 (0.6.0 was not published on its own) start
+with [Coming from 0.5.0](docs/release-0.7.0.md#coming-from-050), which lists the
+background jobs of the first start; to go back, see
+[Going back to 0.6.0 or 0.5.0](docs/release-0.7.0.md#going-back-to-060-or-050).
+
 **Upgrading to 0.6.0**: nothing to do, see the
 [0.6.0 release notes](docs/release-0.6.0.md) (what changes, and how to go back to 0.5.0).
 
@@ -278,15 +307,17 @@ House:
 
 | Entity | Content |
 |---|---|
-| `sensor.house_return_probability` | % that at least one away person returns within the horizon; **100 when someone is home** |
-| `sensor.house_next_return_eta` | Earliest ETA among away people with probability ≥ 25% (attribute `eta_person`), so the blueprint can also use the "medium probability" band |
+| `sensor.house_return_probability` | % that at least one away person is home within the horizon, read from the house distribution; **100 when someone is home** |
+| `sensor.house_next_return_eta` | Median of the house distribution (the time by which the first person away is home with 50 %), shown when its probability within the horizon is ≥ 25% (attribute `eta_person`: the person most likely home by then), so the blueprint can also use the "medium probability" band |
 | `binary_sensor.house_someone_returning` | On when at least one person is returning |
 | `sensor.house_next_arrival` | Timestamp of the first arrival home at the configured quantile (default q25), recomputed at every update and always in the future while the house is empty; `unknown` with someone home or without habits. No probability gate and no 90-min horizon: built for preheating (e.g. as `arrival_sensor` of Heatcast) |
 | `sensor.house_expected_absence` | Median remaining time with the house empty (hours); `unknown` with someone home |
 
 All house entities have the attributes `occupied`, `persons_home`,
-`returning_persons`, `mode`, `advisory`, `away_probability` and `candidates` (the
-binary sensor also `returning_names`). `candidates` is the list of away people with
+`returning_persons`, `mode`, `advisory`, `away_probability` (the house distribution
+of the persons away at the horizon, also with someone home), `co_arrival` (the learnt
+share `ρ` of joint returns; only with two or more persons), `together` (lists of persons in the same car now) and
+`candidates` (the binary sensor also `returning_names`). `candidates` is the list of away people with
 probability ≥ 25%, sorted by ETA: `[{person, probability, eta, advisory}]` with
 `probability` in **%** (like the sensors), `eta` in ISO 8601 (or `null`) and
 `advisory` of that person's prediction.
@@ -299,8 +330,8 @@ and `q50`), `mode`, `advisory`. `sensor.house_expected_absence` has `q25` and `q
 (hours), `absence_class` (`short` < 4 h, `day` 4–14 h, `long` > 14 h, judged on `q25`)
 and `empty_since`.
 
-How the distribution is built (per person, then the first of the persons away,
-assumed independent): up to 12 h away, the residual durations of past absences longer
+How the distribution is built (per person, then the first of the persons away, see
+step 4 of [How it works](#how-it-works)): up to 12 h away, the residual durations of past absences longer
 than the current one, weighted like the habit prior; beyond 12 h, a daily return hazard
 spread over the habitual arrival times of day (a trip keeps a far arrival instead of
 dropping to nothing); a GPS approach moves the mass the evidence adds onto the
@@ -680,13 +711,16 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
 ## Known limitations
 
 - A reliable tracker is needed for each person; without GPS the model uses habits
-  only.
+  only (the reason shows `gps: none`) and a repair issue says so (dismissible). A home
+  zone without coordinates raises a repair issue too.
 - The first returns after a radical change of habits (new job, new hours) are poorly
   predicted: the short-memory experts take over within a few weeks, and the ensemble
   lags them a little (in the synthetic "return time moves 2.5 h" scenario, weeks 7–12
   after the change are 4 % worse than 0.5.0).
 - The house probability means "someone returns"; with several people away the ETA is
-  that of the first predicted return.
+  the median of the first arrival, which mixes independent and joint returns by the
+  learnt share. A household that changes from separate to joint returns needs a few
+  dozen arrivals to move the share.
 - Zone schedules are read with the approximation described above (a block starting
   before the ETA is assumed to still be active at arrival).
 - Conditions on optional entities (schedule, bed, occupancy) are picked up

@@ -21,14 +21,14 @@ import json
 import math
 import os
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 from .alarms import alarm_runs
-from .base import AbsenceEpisode, ModelConfig
+from .base import AbsenceEpisode, ModelConfig, ModelInput, PresenceTransition
 from .baseline import (
     DEFAULT_HORIZON_MIN,
     DEFAULT_TRIP_HOURS,
@@ -42,7 +42,7 @@ from .baseline import (
 )
 from .daytype import day_type
 from .ensemble import Ensemble
-from .episodes import EpisodeStore, build_episodes, minutes_between
+from .episodes import MIN_HOME_STAY_MINUTES, EpisodeStore, build_episodes, minutes_between
 from .experts import EXPERTS, Situation
 from .habit import Habit, expert_losses, to_episodes
 from .types import Episode as StoredEpisode
@@ -732,6 +732,269 @@ def replay_full(
             until=until,
         )
     )
+
+
+# ------------------------------------------------------------ house replay (A12)
+A12_TARGET, A12_TOLERANCE = 0.25, 0.08  # house q25 coverage 0.25 +- 0.08 (informative)
+A12_RHO_TOLERANCE = 0.05  # (a) per seed: |learnt rho - true co-arrival rate|
+A12_BRIER_MARGIN = 0.0  # (b) pooled: Brier(learnt rho) <= min(Brier(0), Brier(1)), no margin
+A12_COLOCATION_LOOKBACK_MIN, A12_COLOCATION_PROBE_MIN = 10, 2
+
+
+def _rate(joint: int, total: int) -> float:
+    from .house import CoArrival
+
+    return CoArrival(joint, total).rho()
+
+
+@dataclass
+class HouseReplay:
+    """What a joint replay (``replay_house``) measured on the house."""
+
+    # co-arrival: the learner's counts (first arrivals into the empty house, the pair
+    # not co-located in the 10 min before) and the ground truth with the same definition
+    # (the pair not on a shared trajectory) from the timelines
+    co_joint: int = 0
+    co_total: int = 0
+    true_joint: int = 0
+    true_total: int = 0
+    # Brier of the house F(H) against "first arrival within H", on the same steps, for
+    # the learnt rho, rho 0 and rho 1 (the co-located pairs the same for all three)
+    brier_n: int = 0
+    brier_sum: float = 0.0
+    brier_zero_sum: float = 0.0
+    brier_one_sum: float = 0.0
+    # q25 coverage (informative): landmarks of empty periods with a q25 inside the grid
+    landmarks: int = 0
+    hits: int = 0  # ... whose first arrival came no later than the q25
+    landmarks_independent: int = 0
+    hits_independent: int = 0  # the same for rho 0 without co-location
+    colocated_steps: int = 0  # steps with at least one co-located pair
+    landmarks_persons: int = 0  # each person's own q25 against its own arrival
+    hits_persons: int = 0
+
+    @property
+    def rho(self) -> float:
+        """The learnt co-arrival share (the counts pooled when results are added)."""
+        return _rate(self.co_joint, self.co_total)
+
+    @property
+    def true_rho(self) -> float:
+        """The observed co-arrival rate of the timelines (no prior)."""
+        return self.true_joint / self.true_total if self.true_total else math.nan
+
+    @property
+    def brier(self) -> float:
+        return self.brier_sum / self.brier_n if self.brier_n else math.nan
+
+    @property
+    def brier_zero(self) -> float:
+        return self.brier_zero_sum / self.brier_n if self.brier_n else math.nan
+
+    @property
+    def brier_one(self) -> float:
+        return self.brier_one_sum / self.brier_n if self.brier_n else math.nan
+
+    @property
+    def coverage(self) -> float | None:
+        return self.hits / self.landmarks if self.landmarks else None
+
+    @property
+    def coverage_independent(self) -> float | None:
+        n = self.landmarks_independent
+        return self.hits_independent / n if n else None
+
+    @property
+    def coverage_persons(self) -> float | None:
+        n = self.landmarks_persons
+        return self.hits_persons / n if n else None
+
+    def __add__(self, other: HouseReplay) -> HouseReplay:
+        return HouseReplay(
+            **{f.name: getattr(self, f.name) + getattr(other, f.name) for f in fields(self)}
+        )
+
+
+def replay_house(
+    timelines: Sequence[Any],
+    config: ModelConfig,
+    *,
+    step_minutes: float = DEFAULT_STEP_MIN,
+    until_days: float | None = None,
+    fix_lookback_minutes: float = 30.0,
+) -> HouseReplay:
+    """Several production ``PersonModel`` driven together; the house scored (A12).
+
+    The transitions of all the persons are fed in time order. While the house is
+    empty, every ``step_minutes`` from the moment it emptied (its landmarks, up to
+    the trip clock), each person predicts (and queues GPS observations) as in
+    ``synthetic.replay_online``; the house distribution is built from those with the
+    co-arrival share learnt so far and the co-located pairs of the recent fixes, and
+    scored (Brier of F(H) for the learnt rho, 0 and 1; q25 coverage, informative).
+    At each first arrival into the empty house the learner observes as the
+    integration does (skipped when the arriving person was co-located with another
+    in the 10 min before, or left within 5 min of another), and the ground truth
+    counts the same with the timelines' shared trajectories in place of the GPS.
+    Persons are not stepped while someone is home (not needed for the house).
+    """
+    from .house import (
+        CO_ARRIVAL_WINDOW_MINUTES,
+        CoArrivalLearner,
+        colocated_pairs,
+        house_distribution,
+        settled_until,
+    )
+    from .model import PersonModel
+    from .synthetic import DEFAULT_START
+
+    until = None
+    if until_days is not None:
+        tz = timelines[0].tz
+        until = datetime.combine(DEFAULT_START, datetime.min.time(), tz) + timedelta(
+            days=until_days
+        )
+    models = [PersonModel(config) for _ in timelines]
+    events = sorted(
+        (ts, leaving, i, ab)
+        for i, tl in enumerate(timelines)
+        for ab in tl.absences
+        if until is None or ab.left_at < until
+        for ts, leaving in ((ab.left_at, 1), (ab.returned_at, 0))
+    )
+    out = HouseReplay()
+    learner = CoArrivalLearner()  # the integration's rule, on the models' closed absences
+
+    def learn(now: datetime) -> None:
+        since = learner.until
+        rows = {
+            str(j): [
+                (e.left_at.timestamp(), e.returned_at.timestamp(), e.kind)
+                for e in m.store.all()
+                if since is None or e.returned_at.timestamp() > since
+            ]
+            for j, m in enumerate(models)
+        }
+        unclosed = (m.unclosed_since for m in models)
+        learner.advance(
+            rows, settled_until(now.timestamp(), (u.timestamp() if u else None for u in unclosed))
+        )
+
+    step = timedelta(minutes=step_minutes)
+    lookback = timedelta(minutes=fix_lookback_minutes)
+    window = timedelta(minutes=CO_ARRIVAL_WINDOW_MINUTES)
+    horizon = config.horizon_minutes
+    last_landmark = int(config.trip_absence_hours * 60.0 // step_minutes)
+    n = len(timelines)
+    away: dict[int, Any] = {}
+    empty_since: datetime | None = None
+    k = 0
+
+    def pairs_at(t: datetime) -> set[frozenset[str]]:
+        tracks = {
+            str(j): timelines[j].recent_fixes(t, lookback, a.left_at) for j, a in away.items()
+        }
+        return colocated_pairs(tracks, t, max_accuracy_m=config.max_fix_accuracy_m)
+
+    for ts, leaving, i, ab in events:
+        while empty_since is not None and k < last_landmark:
+            t = empty_since + (k + 1) * step
+            if t >= ts:
+                break
+            k += 1
+            dists = {}
+            for j, a in away.items():
+                fixes = timelines[j].recent_fixes(t, lookback, a.left_at)
+                inp = ModelInput(now=t, is_home=False, left_at=a.left_at, fixes=fixes)
+                pred = models[j].predict(inp)
+                models[j].observe_gps(inp, pred)
+                models[j].resolve(t, False)
+                dists[str(j)] = pred.distribution
+                own = pred.distribution.quantile(0.25)
+                if own is not None:
+                    out.landmarks_persons += 1
+                    out.hits_persons += a.returned_at <= t + timedelta(minutes=own)
+            pairs = pairs_at(t)
+            learner.seen_together(pairs, t.timestamp())
+            out.colocated_steps += bool(pairs)
+            first = min(a.returned_at for a in away.values())
+            outcome = float(first <= t + timedelta(minutes=horizon))
+            learnt = house_distribution(dists, learner.co.rho(), pairs)
+            out.brier_n += 1
+            out.brier_sum += (learnt.cdf(horizon) - outcome) ** 2
+            zero, one = (house_distribution(dists, r, pairs).cdf(horizon) for r in (0.0, 1.0))
+            out.brier_zero_sum += (zero - outcome) ** 2
+            out.brier_one_sum += (one - outcome) ** 2
+            for dist, independent in ((learnt, False), (house_distribution(dists, 0.0), True)):
+                q25 = dist.quantile(0.25)
+                if q25 is None:
+                    continue
+                hit = first <= t + timedelta(minutes=q25)
+                if independent:
+                    out.landmarks_independent += 1
+                    out.hits_independent += hit
+                else:
+                    out.landmarks += 1
+                    out.hits += hit
+        if leaving:
+            models[i].observe_transition(PresenceTransition(ts, False))
+            away[i] = ab
+            if len(away) == n:
+                empty_since, k = ts, 0
+            learn(ts)
+            continue
+        if len(away) == n and n > 1:  # the first arrival into the empty house
+            others = {j: a for j, a in away.items() if j != i}
+            for m in range(0, A12_COLOCATION_LOOKBACK_MIN + 1, A12_COLOCATION_PROBE_MIN):
+                at = ts - timedelta(minutes=m)  # the GPS the integration saw meanwhile
+                learner.seen_together(pairs_at(at), at.timestamp())
+            shared = ab.seed is not None and any(a.seed == ab.seed for a in others.values())
+            if not shared:  # the truth: the same definition on the timelines
+                out.true_total += 1
+                out.true_joint += any(abs(a.returned_at - ts) <= window for a in others.values())
+        models[i].observe_transition(PresenceTransition(ts, True))
+        models[i].resolve(ts + timedelta(minutes=MIN_HOME_STAY_MINUTES), True)
+        away.pop(i, None)
+        empty_since = None
+        learn(ts)
+    if events:
+        learn(events[-1][0] + timedelta(days=1))
+    out.co_joint, out.co_total = learner.co.joint, learner.co.total
+    return out
+
+
+def house_checks(results: Sequence[tuple[int, HouseReplay]], scope: str = "couple") -> list[Check]:
+    """A12 as ruled (fix rounds 1-2), on the synthetic couple: (a) per seed, the learnt rho
+    within ``A12_RHO_TOLERANCE`` of the true co-arrival rate of the timelines; (b)
+    pooled, the Brier of the house F(H) with the learnt rho no worse than the better of
+    rho 0 and rho 1 (``A12_BRIER_MARGIN`` = 0, fix round 2). The q25 coverage and the literal band
+    (``a12_literal``) are informative."""
+    checks = []
+    total = HouseReplay()
+    for seed, r in results:
+        total = total + r
+        ok = r.co_total > 0 and r.true_total > 0
+        gap = abs(r.rho - r.true_rho) if ok else math.nan
+        checks.append(
+            Check(
+                "A12",
+                f"{scope} seed {seed} rho",
+                r.rho,
+                r.true_rho,
+                A12_RHO_TOLERANCE,
+                ok and gap <= A12_RHO_TOLERANCE,
+            )
+        )
+    best = min(total.brier_zero, total.brier_one)
+    ok = total.brier_n > 0 and total.brier <= best + A12_BRIER_MARGIN
+    limit = best + A12_BRIER_MARGIN
+    checks.append(Check("A12", f"{scope} Brier F(H)", total.brier, best, limit, ok))
+    return checks
+
+
+def a12_literal(result: HouseReplay) -> tuple[float | None, bool]:
+    """The house q25 coverage and whether it is within ``A12_TARGET +- A12_TOLERANCE``."""
+    cov = result.coverage
+    return cov, cov is not None and abs(cov - A12_TARGET) <= A12_TOLERANCE
 
 
 # ------------------------------------------------------------ acceptance (§5.4)

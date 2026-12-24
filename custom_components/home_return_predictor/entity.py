@@ -96,7 +96,7 @@ class HRPHouseEntity(HRPEntity):
         house = self.house
         if house is None:
             return {}
-        return {
+        attributes = {
             "occupied": house.occupied,
             "persons_home": house.persons_home,
             "returning_persons": house.returning_persons,
@@ -104,6 +104,9 @@ class HRPHouseEntity(HRPEntity):
             "advisory": house.advisory,
             "away_probability": round(house.away_probability * 100, 1),
             "persons_unknown": house.persons_unknown,
+            # spec §4.8: the co-arrival share (2+ persons) and who is in the same car now
+            "co_arrival": round(house.rho, 3),
+            "together": house.together,
             # Per-person returns (probability in %, like the sensors): the blueprint
             # judges each one on its own instead of pairing the combined house
             # probability with the earliest ETA.
@@ -117,3 +120,6 @@ class HRPHouseEntity(HRPEntity):
                 for pid, probability, eta in house.candidates
             ],
         }
+        if len(self.coordinator.person_ids) < 2:  # no co-arrival to learn alone
+            del attributes["co_arrival"]
+        return attributes
