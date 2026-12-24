@@ -357,3 +357,19 @@ def test_live_record_equals_the_full_replay_with_a_trip_in_the_history() -> None
     after_trip = [i for i in live if i > int((T0 + timedelta(days=13)).timestamp())]
     assert after_trip
     assert all(replayed[i] == live[i] for i in live), [i for i in live if replayed[i] != live[i]]
+
+
+def test_short_memory_half_life_rebuilds_the_habit_side_only() -> None:
+    """A changed short-memory half-life replays the habit bytes; a store written
+    before the option existed (no ``sm``) counts as the default 30 days."""
+    model = PersonModel(CONFIG, window=5)
+    for d in range(8):
+        _day(model, T0 + timedelta(days=d), 9)
+    state = json.loads(json.dumps(model.to_dict()))
+    assert state["scores"]["sm"] == 30.0
+    older = json.loads(json.dumps(state))
+    del older["scores"]["sm"]  # 0.8.0 and older
+    assert not PersonModel.from_dict(older, CONFIG, window=5).needs_rescore()
+    changed = replace(CONFIG, short_memory_half_life_days=10.0)
+    assert PersonModel.from_dict(state, changed, window=5).needs_rescore()
+    assert PersonModel.from_dict(older, changed, window=5).needs_rescore()

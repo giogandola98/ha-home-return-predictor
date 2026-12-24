@@ -29,7 +29,7 @@ Persisted block (:meth:`to_dict`, merged into the schema-v3 person block)::
     "episodes": {...},                      # EpisodeStore columns
     "absence": {"is_home": false, "since": 1798000000, "holiday": false,
                 "arrival": [arrived, left, holiday] | null},
-    "scores": {"h": 90, "hv": 2, "th": 36, "i": [...], "n": [...], "hb": [...],
+    "scores": {"h": 90, "hv": 2, "th": 36, "sm": 30, "i": [...], "n": [...], "hb": [...],
                "bb": [...], "hp": ["base64", ...], "p": ["base64" | null, ...],
                "qh": [...], "qn": [...], "u": ["base64" | null, ...]},
     "ensemble": {"w": [9 floats]},
@@ -41,9 +41,10 @@ and served bytes ``p``, same encoding; ``qh``/``qn`` the q25 coverage counts, mi
 in a 0.5.0 store; ``u`` the PIT bytes of the arrival, 0.8.0, missing before: those
 records are replayed for the PIT only, which then comes from the current weights,
 and keep everything else); ``h`` is the horizon they were scored for,
-``hv``/``th`` the habit model version and trip clock of the habit replay. A different
-horizon at load drops them (served bytes included) and the habit replay rebuilds
-them; a different ``hv``/``th`` (a 0.5.0 store has ``hl`` and no ``hv``) rebuilds
+``hv``/``th``/``sm`` the habit model version, trip clock and short-memory half-life
+of the habit replay (``sm`` is missing before 0.9.0: the default 30 days). A
+different horizon at load drops them (served bytes included) and the habit replay
+rebuilds them; a different ``hv``/``th``/``sm`` (a 0.5.0 store has ``hl`` and no ``hv``) rebuilds
 only the habit side. ``ensemble`` is missing in a 0.5.0 store, and an invalid block
 is ignored: the weights are then learnt again at the next rescore, from equal shares
 over the last ``WARMUP_ABSENCES`` stored routine absences. ``gps.h`` is the horizon of the
@@ -85,7 +86,7 @@ from .evidence import (
     min_travel_minutes,
     position_eta_minutes,
 )
-from .experts import EXPERTS, Situation
+from .experts import EXPERTS, SHORT_MEMORY_HALF_LIFE_DAYS, Situation
 from .gps_calibration import (
     GpsCalibration,
     WarmSample,
@@ -116,6 +117,8 @@ OFF_HYSTERESIS = 0.05
 # Version of the habit model behind the stored habit bytes (``scores.hv``): 2 = the
 # expert ensemble (0.6.0); 0.5.0 stored v0.4-prior bytes without the key.
 HABIT_VERSION = 2
+# Habit-key entries written by a later release than the bytes: the value they had
+HABIT_KEY_DEFAULTS: dict[str, float] = {"sm": SHORT_MEMORY_HALF_LIFE_DAYS}
 ACTIVE_MODEL = "ensemble"
 # A store without learnt weights (0.5.0, v0.4) replays the weight updates over its last
 # WARMUP_ABSENCES routine absences (equal start, oldest first) instead of starting at
@@ -185,6 +188,7 @@ class RescoreJob:
     tz: tzinfo
     horizon: float
     trip_hours: float
+    short_memory: float = SHORT_MEMORY_HALF_LIFE_DAYS  # half-life of the short-memory experts
     # GPS warm-up: recorded observations waiting for their habit offset, with the day
     # type of their absence (None: no GPS warm-up owed)
     gps_samples: tuple[tuple[WarmSample, str], ...] | None = None
@@ -205,7 +209,11 @@ class RescoreResult:
 
 def _habit_scorer(job: RescoreJob, weights: Sequence[float]) -> EnsembleHabit:
     return EnsembleHabit(
-        tz=job.tz, horizon_min=job.horizon, weights=weights, trip_hours=job.trip_hours
+        tz=job.tz,
+        horizon_min=job.horizon,
+        weights=weights,
+        trip_hours=job.trip_hours,
+        short_memory_half_life_days=job.short_memory,
     )
 
 
@@ -232,7 +240,9 @@ def run_rescore(job: RescoreJob) -> RescoreResult:
             if index in job.targets and index not in records:
                 scorer = _habit_scorer(job, ensemble.weights)
                 records[index] = score_episode(history, ep, scorer, None, job.horizon, tz=job.tz)
-            losses, n = expert_losses(Habit(history, job.tz), ep, job.horizon, STEP_MIN)
+            losses, n = expert_losses(
+                Habit(history, job.tz, job.short_memory), ep, job.horizon, STEP_MIN
+            )
             if n:
                 ensemble.update(losses, n)
         weights = tuple(ensemble.weights)
@@ -276,7 +286,7 @@ def _gps_offsets(
     for (cell, left_at, ts, returned), kind_of_day in job.gps_samples:
         habit = habits.get(left_at)
         if habit is None:
-            habit = Habit([e for e in usable if e.returned_at <= left_at], job.tz)
+            habit = Habit([e for e in usable if e.returned_at <= left_at], job.tz, job.short_memory)
             habits[left_at] = habit
         s = Situation(left_at, ts, kind_of_day)
         dist = calibration.apply(habit.distribution(s, weights))
@@ -346,13 +356,17 @@ class PersonModel:
                 horizon_min=self.horizon,
                 weights=self._ensemble.weights,
                 trip_hours=self.config.trip_absence_hours,
+                short_memory_half_life_days=self.config.short_memory_half_life_days,
             )
         return self._habit
 
     def _habit_of_store(self) -> Habit:
         """The habit model of the whole store (every closed absence but excluded ones)."""
         if self._habit_model is None or self._habit_model[0] != self._store_version:
-            self._habit_model = (self._store_version, Habit(self._store.all(), self.tz))
+            self._habit_model = (
+                self._store_version,
+                Habit(self._store.all(), self.tz, self.config.short_memory_half_life_days),
+            )
         return self._habit_model[1]
 
     def _usable_before(self, when: datetime) -> list[Episode]:
@@ -539,7 +553,8 @@ class PersonModel:
 
     def _learn(self, history: Sequence[Episode], episode: Episode) -> None:
         """Fixed-share update of the ensemble weights from a closed routine absence."""
-        losses, n = expert_losses(Habit(history, self.tz), episode, self.horizon, STEP_MIN)
+        habit = Habit(history, self.tz, self.config.short_memory_half_life_days)
+        losses, n = expert_losses(habit, episode, self.horizon, STEP_MIN)
         if n:
             self._ensemble.update(losses, n)
             self._habit = None  # the replay predictor holds the old weights
@@ -936,6 +951,7 @@ class PersonModel:
             tz=self.tz,
             horizon=self.horizon,
             trip_hours=self.config.trip_absence_hours,
+            short_memory=self.config.short_memory_half_life_days,
             gps_samples=self._gps_samples,
             kept_pits=tuple(self._records[i].pit for i in sorted(kept) if i in self._records),
             pit_only=(
@@ -1096,7 +1112,12 @@ class PersonModel:
 
     def _habit_key(self) -> dict[str, float]:
         """What the persisted habit bytes depend on (horizon, habit model, trip clock)."""
-        return {"h": self.horizon, "hv": HABIT_VERSION, "th": self.config.trip_absence_hours}
+        return {
+            "h": self.horizon,
+            "hv": HABIT_VERSION,
+            "th": self.config.trip_absence_hours,
+            "sm": self.config.short_memory_half_life_days,
+        }
 
     def _load_ensemble(self, block: Any) -> None:
         if block is None:  # a 0.5.0 store: learnt from the stored past at the rescore
@@ -1140,7 +1161,10 @@ class PersonModel:
         if not isinstance(block, dict) or block.get("h") != self.horizon:
             return  # another horizon: served bytes describe another target, replay
         key = self._habit_key()
-        self._habit_stale = any(block.get(k) != v for k, v in key.items())
+        # ``sm`` is missing before 0.9.0: those bytes were replayed at the default
+        self._habit_stale = any(
+            block.get(k, HABIT_KEY_DEFAULTS.get(k)) != v for k, v in key.items()
+        )
         records = _records_of_block(block)
         if records is None:
             return

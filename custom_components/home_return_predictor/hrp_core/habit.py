@@ -26,7 +26,14 @@ from typing import Any
 
 from .base import AbsenceEpisode
 from .daytype import day_type
-from .experts import EXPERTS, PreparedHistory, Situation, prepare, residuals
+from .experts import (
+    EXPERTS,
+    SHORT_MEMORY_HALF_LIFE_DAYS,
+    PreparedHistory,
+    Situation,
+    prepare,
+    residuals,
+)
 from .scoring import encode_served, landmarks
 from .survival import (
     GRID,
@@ -78,9 +85,14 @@ class Habit:
     and the tail's arrival-time density are cached for it.
     """
 
-    def __init__(self, episodes: Sequence[Episode], tz: tzinfo) -> None:
+    def __init__(
+        self,
+        episodes: Sequence[Episode],
+        tz: tzinfo,
+        short_memory_half_life_days: float = SHORT_MEMORY_HALF_LIFE_DAYS,
+    ) -> None:
         self.tz = tz
-        self.history: PreparedHistory = prepare(episodes, None, tz)
+        self.history: PreparedHistory = prepare(episodes, None, tz, short_memory_half_life_days)
         self._density: dict[tuple[Any, ...], list[float]] = {}
 
     def __len__(self) -> int:
@@ -348,15 +360,21 @@ class EnsembleHabit:
         horizon_min: float,
         weights: Sequence[float] = EQUAL_WEIGHTS,
         trip_hours: float = 36.0,
+        short_memory_half_life_days: float = SHORT_MEMORY_HALF_LIFE_DAYS,
     ) -> None:
         self.tz, self.horizon_min, self.trip_hours = tz, horizon_min, trip_hours
+        self.short_memory_half_life_days = short_memory_half_life_days
         self.weights = tuple(weights)
         self._key: Any = None
         self._habit: Habit | None = None
 
     def habit(self, history: Sequence[AbsenceEpisode]) -> Habit:
         if self._habit is None or history is not self._key:
-            self._habit = Habit(to_episodes(history, self.tz, trip_hours=self.trip_hours), self.tz)
+            self._habit = Habit(
+                to_episodes(history, self.tz, trip_hours=self.trip_hours),
+                self.tz,
+                self.short_memory_half_life_days,
+            )
             self._key = history
         return self._habit
 

@@ -117,6 +117,7 @@ class PreparedHistory:
         "days",
         "dtype",
         "dur",
+        "half_life",
         "rank",
         "ret",
         "tod",
@@ -124,8 +125,15 @@ class PreparedHistory:
         "weekday",
     )
 
-    def __init__(self, episodes: Sequence[Episode], days: Sequence[date], tz: tzinfo) -> None:
+    def __init__(
+        self,
+        episodes: Sequence[Episode],
+        days: Sequence[date],
+        tz: tzinfo,
+        short_memory_half_life_days: float = SHORT_MEMORY_HALF_LIFE_DAYS,
+    ) -> None:
         self.tz = tz
+        self.half_life = max(float(short_memory_half_life_days), 1e-6)
         self.days: tuple[date, ...] = tuple(sorted(days))
         self.ret: list[float] = []
         self.dur: list[float] = []
@@ -169,7 +177,7 @@ class PreparedHistory:
                 day_weight(w, k, wd, s.day_type)
                 for w, k in zip(self.weekday, self.dtype, strict=True)
             ]
-            mem = [0.5 ** ((now_rank - r) / SHORT_MEMORY_HALF_LIFE_DAYS) for r in self.rank]
+            mem = [0.5 ** ((now_rank - r) / self.half_life) for r in self.rank]
             self._abs_key, self._abs_cache = key, (dep, day, mem)
         return self._abs_cache
 
@@ -198,17 +206,22 @@ class PreparedHistory:
 
 
 def prepare(
-    episodes: Sequence[Episode], clock: EvidenceClock | None, tz: tzinfo
+    episodes: Sequence[Episode],
+    clock: EvidenceClock | None,
+    tz: tzinfo,
+    short_memory_half_life_days: float = SHORT_MEMORY_HALF_LIFE_DAYS,
 ) -> PreparedHistory:
     """Arrays of the usable history (kinds ``e`` and ``t``, sorted by departure).
 
     ``clock`` gives the observed days for the short-memory experts; without one it
     is built from these episodes (routine departures only, trips do not age).
+    ``short_memory_half_life_days`` is the half-life of the short-memory weights, in
+    observed days (the advanced option, default 30).
     """
     usable = sorted((e for e in episodes if e.kind != "x"), key=lambda e: e.left_at)
     if clock is None:
         clock = EvidenceClock(usable, tz, trips=[e for e in usable if e.kind == "t"])
-    return PreparedHistory(usable, clock.days, tz)
+    return PreparedHistory(usable, clock.days, tz, short_memory_half_life_days)
 
 
 def residuals(expert: Expert, history: PreparedHistory, s: Situation) -> list[tuple[float, float]]:

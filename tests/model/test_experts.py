@@ -301,3 +301,22 @@ def test_clock_view_dst_behaviour_is_pinned() -> None:
     assert round(r) == 60  # wall clock says 120 (it returned at 10:00): off by the shift
     at_9 = Situation(_at(week, 1, tz=ROME), _at(week, 9, tz=ROME), "r")
     assert residuals(clock, history, at_9) == []  # "already over" although it ran to 10:00
+
+
+def test_short_memory_half_life_is_configurable() -> None:
+    """The short-memory half-life (observed days, spec §4.10 Advanced) shapes the
+    short-memory weights only; 30 observed days is the default."""
+    days = _workdays(41)
+    eps = _office(days[:-1])
+    s = Situation(_at(days[-1], 8), _at(days[-1], 9), "w")
+    default = prepare(eps, None, UTC)
+    same = prepare(eps, None, UTC, short_memory_half_life_days=30.0)
+    quick = prepare(eps, None, UTC, short_memory_half_life_days=5.0)
+    assert default.absence_weights(s)[2] == same.absence_weights(s)[2]
+    mem_default, mem_quick = default.absence_weights(s)[2], quick.absence_weights(s)[2]
+    # the latest absence is one observed day back, the first one 40
+    assert mem_default[-1] == pytest.approx(0.5 ** (1 / 30))
+    assert mem_quick[-1] == pytest.approx(0.5 ** (1 / 5))
+    assert mem_quick[0] == pytest.approx(0.5 ** (40 / 5))
+    # the long-memory and departure weights do not move
+    assert default.absence_weights(s)[:2] == quick.absence_weights(s)[:2]
