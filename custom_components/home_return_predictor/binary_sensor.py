@@ -86,8 +86,9 @@ class ReturningBinarySensor(HRPPersonEntity, BinarySensorEntity):
 
 
 class OnTripBinarySensor(HRPPersonEntity, BinarySensorEntity):
-    """On while the absence in progress is a trip (spec §4.5): it lasts the trip hours,
-    or home is more than 6 h away at the top speed. No landmarks are recorded then."""
+    """On while the absence in progress is a trip (spec §4.5): it lasts the trip hours
+    (no landmarks are recorded then), or the last fix put home more than 6 h away at
+    the top speed (until a new fix brings it closer)."""
 
     def __init__(self, coordinator: HRPCoordinator, person_id: str) -> None:
         """Initialize the binary sensor."""

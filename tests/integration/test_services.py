@@ -174,3 +174,46 @@ async def test_bad_ranges_and_unknown_persons_are_refused(
             start=(now - timedelta(days=1)).isoformat(),
             end=now.isoformat(),
         )
+
+
+async def test_an_include_without_the_set_aside_records_replays_them(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """I1: after a 0.7.0 round trip the stash is gone; include refills the window by
+    replay, without waiting for a restart."""
+    entry, now = await _setup(hass)
+    coordinator = entry.runtime_data
+    start, end = now - timedelta(days=12, hours=1), now - timedelta(days=2, hours=1)
+    await _call(
+        hass, "exclude_absences", person=[ALICE], start=start.isoformat(), end=end.isoformat()
+    )
+    model = coordinator.persons[ALICE].model
+    model._stash.clear()  # what a save by 0.7.0 leaves
+    await _call(
+        hass, "include_absences", person=[ALICE], start=start.isoformat(), end=end.isoformat()
+    )
+    model = coordinator.persons[ALICE].model
+    assert not model.needs_rescore()
+    included = {int(e.left_at.timestamp()) for e in model.store.all() if start <= e.left_at < end}
+    assert len(included) == 10 and included <= {r.index for r in model.records()}
+
+
+async def test_reset_drops_the_co_arrival_shift_of_that_person(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """Minor 2: the exclusions' shift is kept per person; a reset forgets its own."""
+    entry, now = await _setup(hass)
+    coordinator = entry.runtime_data
+    raw = (coordinator._co.co.joint, coordinator._co.co.total)
+    for person, days in ((ALICE, 12), (BOB, 30)):
+        start, end = now - timedelta(days=days, hours=1), now - timedelta(days=days - 5, hours=1)
+        await _call(
+            hass, "exclude_absences", person=[person], start=start.isoformat(), end=end.isoformat()
+        )
+    both = (coordinator.co_arrival.joint, coordinator.co_arrival.total)
+    assert both[1] < raw[1] - 5
+    await hass.services.async_call(DOMAIN, "reset", {"person": [ALICE]}, blocking=True)
+    after = (coordinator.co_arrival.joint, coordinator.co_arrival.total)
+    assert raw[1] > after[1] > both[1]  # Bob's shift stays
+    await hass.services.async_call(DOMAIN, "reset", {"person": [BOB]}, blocking=True)
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == raw

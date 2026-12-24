@@ -426,3 +426,74 @@ async def test_a_past_announced_return_is_ignored(
     await coordinator.async_refresh()
     assert coordinator.data.house.announced is None
     assert hass.states.get("sensor.house_next_arrival").attributes["source"] != "announced"
+
+
+# ------------------------------------------------------------ fix round 1
+async def test_landmarks_of_a_trip_by_the_bound_score_what_was_served(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """I2: 7 h away (on trip by the bound only), back after 20 h: a routine absence
+    whose record keeps the served values (near zero), not the habit replay."""
+    coordinator = loaded_entry.runtime_data
+    freezer.tick(timedelta(minutes=1))
+    for i in range(20 * 6):
+        north = 630_000 + (i % 2)  # a fresh fix every 10 min, 7 h at 90 km/h
+        hass.states.async_set(ALICE, "not_home", person_attrs("Alice", _offset(north), HOME_LON))
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        if i == 0:
+            assert hass.states.get("binary_sensor.alice_on_trip").state == "on"
+        freezer.tick(timedelta(minutes=10))
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=10))
+    await coordinator.async_refresh()
+    model = coordinator.persons[ALICE].model
+    assert [e.kind for e in model.store.all()] == ["e"]
+    (record,) = model.records()
+    assert record.served is not None and len(record.served) == record.n
+    assert max(record.served) <= 2  # what was published: home out of reach
+    assert record.served != record.habit
+
+
+async def test_a_restored_announced_return_is_cleared_when_someone_arrived_since(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """Minor 3: set while Bob is home, Alice comes back (no empty house, kept live);
+    after a restart the restored value is stale and is cleared."""
+    coordinator = loaded_entry.runtime_data
+    when = (dt_util.utcnow() + timedelta(days=2)).replace(microsecond=0)
+    await _announce(hass, when)
+    freezer.tick(timedelta(minutes=5))
+    await _absence(hass, coordinator, freezer, hours=2)
+    assert coordinator.announced_return == when  # the house never emptied
+    assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert loaded_entry.runtime_data.announced_return is None
+    assert hass.states.get(ANNOUNCED).state == "unknown"
+
+
+async def test_a_restored_announced_return_in_the_past_is_cleared(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    coordinator = loaded_entry.runtime_data
+    for person, name in ((ALICE, "Alice"), (BOB, "Bob")):
+        hass.states.async_set(person, "not_home", person_attrs(name, _offset(5_000), HOME_LON))
+    await hass.async_block_till_done()
+    await _announce(hass, (dt_util.utcnow() + timedelta(hours=1)).replace(microsecond=0))
+    freezer.tick(timedelta(hours=2))
+    await coordinator.async_refresh()
+    assert coordinator.announced_return is not None  # past, ignored, kept (house empty)
+    assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert loaded_entry.runtime_data.announced_return is None
+
+
+async def test_a_restored_announced_return_still_ahead_is_kept(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    when = (dt_util.utcnow() + timedelta(days=2)).replace(microsecond=0)
+    await _announce(hass, when)
+    assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert loaded_entry.runtime_data.announced_return == when
