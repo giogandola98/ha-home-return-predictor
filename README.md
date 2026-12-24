@@ -251,6 +251,13 @@ Copy `custom_components/home_return_predictor/` to
 Requirements: Home Assistant 2026.1 or later, `recorder` enabled, `person` entities
 with trackers (ideally the Companion app with GPS).
 
+**Upgrading to 0.8.0**: nothing to do, see the
+[0.8.0 release notes](docs/release-0.8.0.md) (day-type calendars and workday sensors,
+the on-trip sensor, the announced return `datetime.house_expected_return`, the
+`exclude_absences` / `include_absences` services). From 0.5.0, 0.6.0 or 0.7.0 the notes
+link the earlier ones; to go back, see
+[Going back to 0.7.0 or 0.5.0](docs/release-0.8.0.md#going-back-to-070-or-050).
+
 **Upgrading to 0.7.0**: nothing to do, see the
 [0.7.0 release notes](docs/release-0.7.0.md) (GPS calibration per cell, the house
 distribution, repair issues). From 0.5.0 (0.6.0 was not published on its own) start
@@ -284,7 +291,9 @@ Options (Configure):
 | Horizon | 90 min | Window of the question "will they be back within…?" Changing it re-scores the stored absences by replay (maturity is recomputed, not reset); the learnt habits are kept |
 | Half-life | 28 days | Kept for compatibility; since 0.6.0 the habits use their own two memories (everything, and a half-life of 30 observed days) and learn which one to trust |
 | Update interval | 2 min | Periodic recalculation (in addition to event-driven updates) |
-| Holiday calendar | — | Optional `calendar.*`: days with events are treated as holidays |
+| Day-type calendars | — | Any number of `calendar.*`: a day with an event at the departure is a rest day (0.7.0's *Holiday calendar* is the first of them) |
+| Workday sensors | — | Any number of workday-style `binary_sensor.*`: off = rest day (OR-ed with the calendars; weekends stay rest days) |
+| Invert workday sensors | off | Read the workday sensors as on = rest day |
 | Challenger model | — | Retired: no longer shown, a stored value is ignored (see [below](#challenger-model-retired)) |
 | Arrival quantile | 0.25 | Quantile of the first arrival published by `sensor.house_next_arrival`. Preheating `L` minutes before it = heating as soon as P(arrival within `L`) reaches this value: lower = warm more often, higher = save more |
 
@@ -302,6 +311,7 @@ For each person `<p>`:
 | `sensor.<p>_model_maturity` | % | Maturity (see [Probability and maturity](#probability-and-maturity)). Attributes: `coverage`, `hits`, `false_alarms`, `scored_absences`, `observed_days`, `median_lead_minutes`, `brier_skill`, `episodes`, `active_model`, `selected_mode`, `effective_mode` and the v0.4 names `return_recall`, `false_alarms_per_return`, `effective_episodes`, `resolved_predictions`, `brier_score`, `baseline_brier_score`, `brier_skill_score` |
 | `sensor.<p>_return_reason` | text | Human-readable explanation of the current estimate |
 | `select.<p>_mode` | select | `auto` / `learning` / `live` |
+| `binary_sensor.<p>_on_trip` | binary | On while the absence lasts more than 36 h or home is more than 6 h away at 90 km/h (0.8.0); no maturity landmarks are recorded then |
 
 House:
 
@@ -312,6 +322,7 @@ House:
 | `binary_sensor.house_someone_returning` | On when at least one person is returning |
 | `sensor.house_next_arrival` | Timestamp of the first arrival home at the configured quantile (default q25), recomputed at every update and always in the future while the house is empty; `unknown` with someone home or without habits. No probability gate and no 90-min horizon: built for preheating (e.g. as `arrival_sensor` of Heatcast) |
 | `sensor.house_expected_absence` | Median remaining time with the house empty (hours); `unknown` with someone home |
+| `datetime.house_expected_return` | Set by you (0.8.0): when the house will be occupied again. While the house is empty and the time lies ahead, the house distribution is all at that time, so every house sensor follows it (`source: announced`); it clears itself when someone arrives |
 
 All house entities have the attributes `occupied`, `persons_home`,
 `returning_persons`, `mode`, `advisory`, `away_probability` (the house distribution
@@ -367,6 +378,8 @@ event per absence may now see two (or more) on such days.
 | `home_return_predictor.retrain` | Rebuilds the model from history (people optional) |
 | `home_return_predictor.reset` | Clears the learnt model for the given people |
 | `home_return_predictor.export_diagnostics` | Exports the model state (coordinates redacted) |
+| `home_return_predictor.exclude_absences` | Leaves the absences of `person` that started in `[start, end)` out of the learning (hospital stay, guests using a tracker); they stay stored |
+| `home_return_predictor.include_absences` | Undoes an exclusion over the same range: scores, maturity and co-arrival share come back exactly as before |
 
 ---
 
