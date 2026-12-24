@@ -94,7 +94,9 @@ def test_approach_moves_flat_prior_more_than_sharp(trained: PersonModel) -> None
     sharp1 = trained.predict(away_input(day, 465, 17 * 60 + 15, fixes)).probability
     assert sharp0 > 0.85
     assert flat1 - flat0 > 0.3
-    assert 0 <= sharp1 - sharp0 < 0.1
+    # a sharp prior hardly moves; above P_MAX (the calibrated habits can be) the GPS
+    # posterior is clamped to it, a step down of < 0.01
+    assert -0.01 < sharp1 - sharp0 < 0.1
     assert flat1 - flat0 > 3 * (sharp1 - sharp0)
 
 

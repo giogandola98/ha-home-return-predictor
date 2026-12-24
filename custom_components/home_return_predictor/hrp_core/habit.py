@@ -27,7 +27,7 @@ from typing import Any
 from .base import AbsenceEpisode
 from .daytype import day_type
 from .experts import EXPERTS, PreparedHistory, Situation, prepare, residuals
-from .scoring import landmarks
+from .scoring import encode_served, landmarks
 from .survival import (
     GRID,
     PSEUDO_WEIGHT,
@@ -163,10 +163,17 @@ class Habit:
 
     def probability(self, s: Situation, weights: Sequence[float], minutes: float) -> float:
         """``distribution(s, weights).cdf(minutes)`` computed at two grid points only."""
+        return self.probabilities(s, weights, (minutes,))[0]
+
+    def probabilities(
+        self, s: Situation, weights: Sequence[float], minutes: Sequence[float]
+    ) -> list[float]:
+        """``distribution(s, weights).cdf(m)`` for each ``m`` of ``minutes``, from one
+        mixture (two grid points per value): the horizon and the PIT of an arrival."""
         binned, beta = self._mixture(s, weights)
         mass = sum(w for _, w in binned)
-        i, _ = _grid_index(min(max(minutes, GRID[1]), GRID[-1] - 1e-9))
-        tail = self._tail(s, upto=i)
+        top = max(_grid_index(min(max(m, GRID[1]), GRID[-1] - 1e-9))[0] for m in minutes)
+        tail = self._tail(s, upto=top)
 
         def value(j: int) -> float:
             if mass <= 0.0:
@@ -174,8 +181,11 @@ class Habit:
             v = mass * _residual_cdf_at(binned, j) + beta * tail[j]
             return min(max(v, 0.0), 1.0)
 
-        last = value(len(GRID) - 1) if minutes >= GRID[-1] else 0.0
-        return _at(value, minutes, last)
+        out = []
+        for m in minutes:
+            last = value(len(GRID) - 1) if m >= GRID[-1] else 0.0
+            out.append(_at(value, m, last))
+        return out
 
     def expert_probabilities(self, s: Situation, minutes: float) -> list[float]:
         """``F_k(minutes)`` of every expert (unbinned ``from_residuals``), in EXPERTS order."""
@@ -293,6 +303,18 @@ def expert_losses(
     return [x / len(marks) for x in sums], len(marks)
 
 
+def arrival_pits(
+    habit: Habit, episode: Episode, weights: Sequence[float], step_min: int = 10
+) -> bytes:
+    """The PIT of ``episode``'s arrival at each of its landmarks (``scoring`` bytes):
+    ``F_t(arrival - t)`` under ``habit`` (the history before the departure)."""
+    out = []
+    for t in landmarks(episode.left_at, episode.returned_at, step_min):
+        s = Situation(episode.left_at, t, episode.day_type)
+        out.append(habit.probability(s, weights, (episode.returned_at - t).total_seconds() / 60))
+    return encode_served(out)
+
+
 # --------------------------------------------------------- evaluation adapter
 def to_episodes(
     absences: Iterable[AbsenceEpisode], tz: tzinfo, *, trip_hours: float
@@ -343,3 +365,15 @@ class EnsembleHabit:
     ) -> float:
         s = Situation(left_at, now, day_type(left_at, self.tz))
         return self.habit(history).probability(s, self.weights, self.horizon_min)
+
+    def probabilities(
+        self,
+        history: Sequence[AbsenceEpisode],
+        left_at: datetime,
+        now: datetime,
+        minutes: Sequence[float],
+    ) -> list[float]:
+        """``F(m)`` for each ``m`` of ``minutes`` at ``now`` (the scoring's horizon and
+        PIT, ``scoring._score``)."""
+        s = Situation(left_at, now, day_type(left_at, self.tz))
+        return self.habit(history).probabilities(s, self.weights, minutes)

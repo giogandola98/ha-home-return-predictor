@@ -14,9 +14,10 @@ It owns everything learnt about one person:
   updated when a routine absence closes) and the GPS calibration
   (``gps_calibration.GpsCalibration``: per-cell offset-logistic intercepts).
 
-``predict`` serves one distribution (spec §4.1): the habit distribution with the GPS
-evidence applied on it (``survival.apply_evidence``). The probability is its value at
-the horizon, the ETA its median.
+``predict`` serves one distribution (spec §4.1): the habit distribution, mapped by the
+person's timing calibration (``calibration``, learnt from the PITs of the window's
+records), with the GPS evidence applied on it (``survival.apply_evidence``). The
+probability is its value at the horizon, the ETA its median.
 
 Two change counters tell the caller what to persist: ``version`` moves on durable
 changes (transitions, closed absences, merged history, rescoring, reset) and
@@ -30,14 +31,15 @@ Persisted block (:meth:`to_dict`, merged into the schema-v3 person block)::
                 "arrival": [arrived, left, holiday] | null},
     "scores": {"h": 90, "hv": 2, "th": 36, "i": [...], "n": [...], "hb": [...],
                "bb": [...], "hp": ["base64", ...], "p": ["base64" | null, ...],
-               "qh": [...], "qn": [...]},
+               "qh": [...], "qn": [...], "u": ["base64" | null, ...]},
     "ensemble": {"w": [9 floats]},
     "gps": {"cells": {...}, "pending": [...], "segments": {...}, "h": 90, "warm": false},
     "open": {"t0": 1798000000, "p": "base64", "q": [25, -1, ...]} | null
 
 ``scores`` holds the last ``window`` scorable records only (habit replay bytes ``hp``
 and served bytes ``p``, same encoding; ``qh``/``qn`` the q25 coverage counts, missing
-in a 0.5.0 store); ``h`` is the horizon they were scored for,
+in a 0.5.0 store; ``u`` the PIT bytes of the arrival, 0.8.0, missing before: those
+records are replayed, served bytes kept); ``h`` is the horizon they were scored for,
 ``hv``/``th`` the habit model version and trip clock of the habit replay. A different
 horizon at load drops them (served bytes included) and the habit replay rebuilds
 them; a different ``hv``/``th`` (a 0.5.0 store has ``hl`` and no ``hv``) rebuilds
@@ -63,6 +65,7 @@ from typing import Any
 from .alarms import DEFAULT_STEP_MIN
 from .base import ModelConfig, ModelInput, PositionFix, Prediction, PresenceTransition
 from .baseline import Predictor
+from .calibration import Calibration, fit_calibration
 from .daytype import day_type
 from .ensemble import Ensemble
 from .episodes import (
@@ -183,6 +186,9 @@ class RescoreJob:
     # GPS warm-up: recorded observations waiting for their habit offset, with the day
     # type of their absence (None: no GPS warm-up owed)
     gps_samples: tuple[tuple[WarmSample, str], ...] | None = None
+    # PIT bytes of the kept records: with the rebuilt ones, the timing calibration the
+    # GPS warm-up offsets are taken on (as live, ``predict``)
+    kept_pits: tuple[bytes | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -237,20 +243,25 @@ def run_rescore(job: RescoreJob) -> RescoreResult:
         if old is not None and old.served is not None and len(old.served) == rec.n:
             rec = replace(rec, served=old.served, q25_hits=old.q25_hits, q25_n=old.q25_n)
         out.append(rec)
-    gps = _gps_offsets(job, usable, weights or job.weights)
+    gps = None
+    if job.gps_samples is not None:
+        calibration = fit_calibration([*job.kept_pits, *(r.pit for r in out)])
+        gps = _gps_offsets(job, usable, weights or job.weights, calibration)
     return RescoreResult(tuple(out), weights, gps)
 
 
 def _gps_offsets(
-    job: RescoreJob, usable: Sequence[Episode], weights: Sequence[float]
-) -> tuple[tuple[str, float, bool], ...] | None:
+    job: RescoreJob,
+    usable: Sequence[Episode],
+    weights: Sequence[float],
+    calibration: Calibration,
+) -> tuple[tuple[str, float, bool], ...]:
     """The habit offset of each recorded GPS observation of ``job`` (GPS warm-up).
 
-    As live: the habits of the absences that returned before the observed one, at
-    the job's weights, at the observation time.
+    As live: the calibrated habits of the absences that returned before the observed
+    one, at the job's weights, at the observation time.
     """
-    if job.gps_samples is None:
-        return None
+    assert job.gps_samples is not None
     out: list[tuple[str, float, bool]] = []
     habits: dict[datetime, Habit] = {}
     for (cell, left_at, ts, returned), kind_of_day in job.gps_samples:
@@ -259,7 +270,8 @@ def _gps_offsets(
             habit = Habit([e for e in usable if e.returned_at <= left_at], job.tz)
             habits[left_at] = habit
         s = Situation(left_at, ts, kind_of_day)
-        out.append((cell, habit_offset(habit.distribution(s, weights).cdf(job.horizon)), returned))
+        dist = calibration.apply(habit.distribution(s, weights))
+        out.append((cell, habit_offset(dist.cdf(job.horizon)), returned))
     return tuple(out)
 
 
@@ -306,6 +318,7 @@ class PersonModel:
         self._records_version = 0
         self._columns: tuple[int, dict[str, Any]] | None = None
         self._maturity: tuple[tuple[Any, ...], MaturityReport] | None = None
+        self._calibration: tuple[int, Calibration] | None = None
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -682,7 +695,8 @@ class PersonModel:
         left_at = min(left_at, now) if left_at is not None else now
         s = Situation(left_at, now, self._departure_day_type(model_input, left_at))
         weights = self._ensemble.weights
-        habit = self._habit_of_store().distribution(s, weights)
+        calibration = self.calibration()
+        habit = calibration.apply(self._habit_of_store().distribution(s, weights))
         p_habit = habit.cdf(self.horizon)
 
         ev = compute_evidence(
@@ -744,6 +758,7 @@ class PersonModel:
             "feasible": travel_min is None or travel_min <= self.horizon,
             "min_travel_minutes": round(travel_min, 1) if travel_min is not None else None,
             "on_trip": on_trip,
+            "calibration_weight": round(calibration.weight, 3),
         }
         return Prediction(
             probability=probability,
@@ -882,7 +897,14 @@ class PersonModel:
         """A snapshot for ``run_rescore``; None when the window is complete and current."""
         full = full or self._habit_stale
         targets = self._window_indices()
-        kept = frozenset() if full else frozenset(i for i in self._records if i in targets)
+        # a record without the PIT of its arrival (an older store) is replayed
+        kept = (
+            frozenset()
+            if full
+            else frozenset(
+                i for i, r in self._records.items() if i in targets and r.pit is not None
+            )
+        )
         if not self._needs_warmup and targets <= kept and self._gps_samples is None:
             if set(self._records) != targets:  # records left the window: drop them
                 self._records = {i: r for i, r in self._records.items() if i in targets}
@@ -905,6 +927,7 @@ class PersonModel:
             horizon=self.horizon,
             trip_hours=self.config.trip_absence_hours,
             gps_samples=self._gps_samples,
+            kept_pits=tuple(self._records[i].pit for i in sorted(kept) if i in self._records),
         )
 
     def apply_rescore(self, job: RescoreJob, result: RescoreResult) -> bool:
@@ -940,6 +963,7 @@ class PersonModel:
             or self._needs_warmup
             or self._gps_samples is not None
             or not self._window_indices() <= set(self._records)
+            or any(r.pit is None for r in self._records.values())
         )
 
     def maturity(self, threshold: float) -> MaturityReport:
@@ -958,6 +982,17 @@ class PersonModel:
             )
             self._maturity = (key, report)
         return self._maturity[1]
+
+    def calibration(self) -> Calibration:
+        """The timing calibration learnt from the PITs of the window's records (cached;
+        ``calibration.fit_calibration``): applied to the habit distribution in
+        ``predict``, before the GPS evidence and the house aggregation."""
+        if self._calibration is None or self._calibration[0] != self._records_version:
+            self._calibration = (
+                self._records_version,
+                fit_calibration(r.pit for r in self.records()),
+            )
+        return self._calibration[1]
 
     # ------------------------------------------------------------- persistence
     def to_dict(self) -> dict[str, Any]:
@@ -1127,6 +1162,13 @@ def _records_block(records: Sequence[ScoreRecord]) -> dict[str, list[Any]]:
         "p": [_b64(r.served) if r.served is not None else None for r in records],
         "qh": [r.q25_hits for r in records],
         "qn": [r.q25_n for r in records],
+        # 0.8.0 (timing calibration); older cores ignore it. Left out without any PIT,
+        # so a block loaded from an older core saves back as it was.
+        **(
+            {"u": [_b64(r.pit) if r.pit is not None else None for r in records]}
+            if any(r.pit is not None for r in records)
+            else {}
+        ),
     }
 
 
@@ -1151,7 +1193,27 @@ def _records_of_block(block: dict[str, Any]) -> dict[int, ScoreRecord] | None:
         for (index, rec), hits, n in zip(list(records.items()), qh, qn, strict=True):
             if 0 <= hits <= n <= rec.n:
                 records[index] = replace(rec, q25_hits=hits, q25_n=n)
+    pits = _pits_of_column(block.get("u"), list(records.values()))
+    if pits is not None:
+        for (index, rec), pit in zip(list(records.items()), pits, strict=True):
+            records[index] = replace(rec, pit=pit)
     return records
+
+
+def _pits_of_column(value: Any, records: Sequence[ScoreRecord]) -> list[bytes | None] | None:
+    """The ``u`` column (PIT bytes per record); None when missing or unreadable."""
+    if not isinstance(value, list) or len(value) != len(records):
+        return None
+    out: list[bytes | None] = []
+    try:
+        for item, rec in zip(value, records, strict=True):
+            pit = _unb64(item) if item is not None else None
+            if pit is not None and (len(pit) != rec.n or any(b > SERVED_SCALE for b in pit)):
+                return None
+            out.append(pit)
+    except ValueError:
+        return None
+    return out
 
 
 def _int_list(value: Any, length: int | None) -> bool:
