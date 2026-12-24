@@ -9,4 +9,5 @@ _INTEGRATION_DIR = (
     Path(__file__).resolve().parents[2] / "custom_components" / "home_return_predictor"
 )
 if str(_INTEGRATION_DIR) not in sys.path:
-    sys.path.insert(0, str(_INTEGRATION_DIR))
+    # append, never insert first: its datetime.py and select.py would shadow the stdlib
+    sys.path.append(str(_INTEGRATION_DIR))

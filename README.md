@@ -22,22 +22,31 @@ through the included blueprint, but the sensors can be used in any automation.
 
 1. [What it does / does not do](#what-it-does--does-not-do)
 2. [How it works](#how-it-works)
-3. [Probability and maturity](#probability-and-maturity)
-4. [Modes: learning, live, auto](#modes-learning-live-auto)
-5. [Installation](#installation)
-6. [Configuration and options](#configuration-and-options)
-7. [Entities](#entities)
-8. [Event and services](#event-and-services)
-9. [Blueprints](#blueprints)
-10. [Control hierarchy with VTherm](#control-hierarchy-with-vtherm)
-11. [Decision priority](#decision-priority)
-12. [Multi-zone and night examples](#multi-zone-and-night-examples)
-13. [Thermal plugins: comparison and recommended setup](#thermal-plugins-comparison-and-recommended-setup)
-14. [Automation examples](#automation-examples)
-15. [The first days of learning](#the-first-days-of-learning)
-16. [Challenger model (retired)](#challenger-model-retired)
-17. [For developers: simulation and tests](#for-developers-simulation-and-tests)
-18. [Known limitations](#known-limitations)
+3. [What each number means](#what-each-number-means)
+4. [Probability and maturity](#probability-and-maturity)
+5. [Modes: learning, live, auto](#modes-learning-live-auto)
+6. [How long until live](#how-long-until-live)
+7. [Installation](#installation)
+8. [Upgrade and rollback](#upgrade-and-rollback)
+9. [Configuration and options](#configuration-and-options)
+10. [Holidays and the announced return](#holidays-and-the-announced-return)
+11. [Households without GPS](#households-without-gps)
+12. [Entities](#entities)
+13. [Event and services](#event-and-services)
+14. [Blueprints](#blueprints)
+15. [Control hierarchy with VTherm](#control-hierarchy-with-vtherm)
+16. [Decision priority](#decision-priority)
+17. [Multi-zone and night examples](#multi-zone-and-night-examples)
+18. [Thermal plugins: comparison and recommended setup](#thermal-plugins-comparison-and-recommended-setup)
+19. [Automation examples](#automation-examples)
+20. [The first days of learning](#the-first-days-of-learning)
+21. [Running the evaluation on your own data](#running-the-evaluation-on-your-own-data)
+22. [For developers: simulation and tests](#for-developers-simulation-and-tests)
+23. [Known limitations](#known-limitations)
+24. [Release notes](#release-notes)
+
+The design, the storage format and the validation criteria are described in
+[docs/DESIGN.md](docs/DESIGN.md).
 
 ---
 
@@ -49,8 +58,8 @@ through the included blueprint, but the sensors can be used in any automation.
   learning in real time.
 - While a person is away, estimates the probability that they return within the
   horizon and their ETA, combining **habits** with **GPS position** (when available).
-- Measures its own reliability (Brier score against a baseline) and switches from
-  *learning* to *live* once it has earned it.
+- Measures its own reliability (how often its "returning" signal was right, over the
+  last 60 absences) and switches from *learning* to *live* once it has earned it.
 - Aggregates at house level: probability that someone returns, when the first person
   is home, "someone is returning". It learns how often the household comes back
   together, and two people driving in the same car count as one.
@@ -85,8 +94,8 @@ other:
 It is built in three steps.
 
 1. **Habits: nine experts and an ensemble.** Every stored absence counts (< 10 min
-   discarded as GPS noise, > 36 h kept as a trip, a home stay shorter than 5 min does
-   not split an absence). Each expert looks at the past absences from a different
+   discarded as GPS noise, longer than the trip hours, default 36 h, kept as a trip,
+   a home stay shorter than 5 min does not split an absence). Each expert looks at the past absences from a different
    angle and turns them into the minutes that were still to go in situations like the
    current one:
    - **departure view**: absences that started at a similar time of day (±75 min) and
@@ -94,9 +103,10 @@ It is built in three steps.
      leaves at 06:00 is told apart from who leaves at 14:00;
    - **clock view**: absences that were still running at the same clock time. Good
      for workdays, whose end is tied to the clock rather than to the departure;
-   - each view in four variants: weekday-aware or not (same weekday, same
-     workday-vs-holiday class with the optional holiday calendar), and long memory
-     (everything) or short memory (half-life of 30 *observed* days);
+   - each view in four variants: weekday-aware or not (same weekday, same day type:
+     work or rest, where weekends and the days marked by your day-type calendars or
+     workday sensors are rest), and long memory (everything) or short memory
+     (half-life of 30 *observed* days by default, an option);
    - **duration only**: how long absences last, whatever the time.
 
    The experts are mixed with weights that start equal and are learnt (an upgrade
@@ -110,16 +120,16 @@ It is built in three steps.
    The memory counts **observed days** (days with at least one departure), not calendar
    days: a holiday, a week ill at home or a tracker outage does not age the habits.
 2. **GPS evidence.** From recent positions (accuracy worse than 250 m discarded) it
-   computes the speed of approach to home and classifies it (moving away, stationary,
-   approaching slowly/fast…), separately within 15 km of home and farther away (plus a
-   "silent" class when the phone reports too rarely for a speed but its distance is
-   known). Each class has a **self-calibrating likelihood ratio**: it learns how much
-   "approaching" (or "parked near home") really means "returning" for that person
-   (someone who often passes near home without coming in lowers the weight of that
-   signal). The evidence sets the chance of being home within the horizon
-   (`logit = logit(habits at the horizon) + log(LR)`, between 1 % and 99 %). When the
-   person is driving home, that chance sits around the distance/speed ETA; otherwise
-   the habit shape is kept and only rescaled.
+   computes the speed of approach to home and puts the person in one of eight
+   **cells**: approaching, still, moving away or silent (the phone reports too rarely
+   for a speed but its distance is known), each within 15 km of home or farther away.
+   Each cell has a **self-calibrating weight** (an intercept `b`, shown in the
+   diagnostics with its odds factor): it learns how much "approaching" (or "parked
+   near home") really means "returning" for that person (someone who often passes near
+   home without coming in lowers the weight of that signal). The evidence sets the
+   chance of being home within the horizon (`logit = logit(habits at the horizon) +
+   b`, between 1 % and 99 %). When the person is driving home, that chance sits around
+   the distance/speed ETA; otherwise the habit shape is kept and only rescaled.
 3. **Physical bound.** Nobody covers the straight-line distance home faster than
    90 km/h, so the distribution is zero before that time. 60 km away means at least
    40 minutes, whatever the habits say (the last known fix is used when the phone is
@@ -148,6 +158,27 @@ A person **at home** has probability 100% and `returning` off.
 
 ---
 
+## What each number means
+
+| Number | Entity | Meaning |
+|---|---|---|
+| Return probability | `sensor.<p>_return_probability` | Chance that the person is home within the horizon (default 90 min), right now. 100 % while at home |
+| ETA | `sensor.<p>_return_eta` | The time by which the person is home with 50 % chance (the median of their distribution). Only while away |
+| Returning | `binary_sensor.<p>_returning` | On while the probability is at or above the return threshold (default 60 %); stays on down to 5 points below it |
+| Maturity | `sensor.<p>_model_maturity` | How far the "returning" signal can be trusted: a cautious estimate of how often it was right over the last 60 absences longer than the horizon (see below). The switch to live uses it |
+| Coverage | attribute `coverage` of the maturity | How many of those returns it saw coming (hits / scored absences). Reported, not used for the switch |
+| Arrival | `sensor.<p>_arrival` | The time by which the person is home with the configured chance (arrival quantile, default 25 %), with `quantiles` and `cdf` like the house's next arrival. Only while away |
+| On trip | `binary_sensor.<p>_on_trip` | On while the absence is a trip: longer than the trip hours, or too far from home to be back within 6 h |
+| House return probability | `sensor.house_return_probability` | Chance that at least one person away is home within the horizon. 100 % when someone is home |
+| House next return ETA | `sensor.house_next_return_eta` | The median of the first arrival among the persons away, shown when the chance that someone away is home within the horizon is at least 25 % (an announced return is shown whatever its distance) |
+| House next arrival | `sensor.house_next_arrival` | The time by which the first person away is home with the configured chance (arrival quantile, default 25 %), with no horizon and no probability gate. Built for pre-heating |
+| House expected absence | `sensor.house_expected_absence` | Median remaining time with the house empty, in hours |
+
+The person numbers and the house numbers each come from one distribution, so they
+never contradict each other.
+
+---
+
 ## Probability and maturity
 
 These are two different numbers and should be read together.
@@ -172,8 +203,8 @@ the predictions the model happened to make while Home Assistant was running:
   more false alarm (at most one such charge per absence);
 - **maturity** = the 20th percentile of Beta(1 + hits, 3 + false alarms) over the
   **last 60 scorable absences** (routine absences that ended; trips and excluded
-  absences do not count). It is a cautious lower bound: 10 clean returns give
-  0.70, 30 give 0.88, 60 give 0.93 (0.92 with one false alarm), and one more absence
+  absences do not count). It is a cautious lower bound: 11 clean returns give
+  0.72 (10 give 0.699, just short of the default threshold 0.7), 30 give 0.88, 60 give 0.93 (0.92 with one false alarm), and one more absence
   moves it by a few points at most.
 
 Nothing is counted twice and gaps do not hurt: a holiday, a week ill at home or a
@@ -234,6 +265,27 @@ and enable the blueprint once you are convinced.
 
 ---
 
+## How long until live
+
+Maturity starts from a pessimistic prior and only rises when absences longer than the
+horizon end with the signal right. As a rule of thumb:
+
+| Household | Typical time to live in `auto` |
+|---|---|
+| Regular hours, GPS tracker (Companion app) | About 11 clean returns: 2–3 weeks. After the first start the absences found in the recorder are scored too, so a long recorder history shortens this |
+| Rotating shifts, irregular hours | Longer: the habits need more absences, and GPS does most of the work |
+| No GPS (router or Wi-Fi presence) | Possibly never, see [Households without GPS](#households-without-gps) |
+| Rarely away (a few absences a week) | Weeks to months: maturity counts absences, not days |
+
+The recorder keeps 10 days of history by default (`purge_keep_days`); Homeward reads up
+to 120 days on the first start, so a longer retention gives it more to learn from on
+day one. Holidays, illness and tracker outages do not move maturity.
+
+You can force `live` from `select.<p>_mode` at any time if you trust the predictions
+earlier; `auto` is not needed for anything else.
+
+---
+
 ## Installation
 
 ### Via HACS
@@ -251,42 +303,147 @@ Copy `custom_components/home_return_predictor/` to
 Requirements: Home Assistant 2026.1 or later, `recorder` enabled, `person` entities
 with trackers (ideally the Companion app with GPS).
 
-**Upgrading to 0.7.0**: nothing to do, see the
-[0.7.0 release notes](docs/release-0.7.0.md) (GPS calibration per cell, the house
-distribution, repair issues). From 0.5.0 (0.6.0 was not published on its own) start
-with [Coming from 0.5.0](docs/release-0.7.0.md#coming-from-050), which lists the
-background jobs of the first start; to go back, see
-[Going back to 0.6.0 or 0.5.0](docs/release-0.7.0.md#going-back-to-060-or-050).
+Before upgrading an existing installation read
+[Upgrade and rollback](#upgrade-and-rollback).
 
-**Upgrading to 0.6.0**: nothing to do, see the
-[0.6.0 release notes](docs/release-0.6.0.md) (what changes, and how to go back to 0.5.0).
+---
 
-**Upgrading from 0.4.x to 0.5.0**: the store is migrated on the first start and the
-original file is kept as `<config>/.storage/home_return_predictor.<entry id>.v1.bak`
-(`.v1.bak.2`, … on later upgrades). Maturity is recomputed from the stored absences
-and may differ from before. See the
-[0.5.0 release notes](docs/release-0.5.0.md) for what changes and how to roll back.
+## Upgrade and rollback
+
+**Take a backup before every upgrade** (Settings → System → Backups). An upgrade keeps
+everything learnt: Homeward never deletes stored absences on an upgrade, and the scores
+and the maturity are recomputed from them when a release changes how they are
+computed.
+
+What a rollback needs depends on where you go back to:
+
+| Going back to | What happens | What you need |
+|---|---|---|
+| 0.9.x (from 0.10.0) | Nothing changes in the configuration or the store; `sensor.<p>_arrival` becomes unavailable | Install the older release and restart |
+| 0.8.x or older (from 0.9.0 or later) | The configuration entry moved to **version 2** in 0.9.0 (one sub-entry per person). Home Assistant refuses to load a version 2 entry in a release that only knows version 1 | **Restore the backup** taken before upgrading to 0.9.0. Without one: delete the entry, install the older release and add the integration again (new entities, the learnt data of the deleted entry is not picked up) |
+| 0.5.0 to 0.8.x, store only | The store (schema 3) is readable by every release since 0.5.0. Keys added later (`scores.u`, `scores.sm`, `scores.x`, `house.x`) are ignored by the releases that do not know them and dropped on their first save; the newer release recomputes them when you upgrade again | Nothing beyond the entry backup above |
+| 0.4.x | 0.5.0 migrated the store to schema 3 and kept the original as `<config>/.storage/home_return_predictor.<entry id>.v1.bak` (`.v1.bak.2`, … on later upgrades) | Restore the backup, or put the `.v1.bak` file back in place of the store file |
+
+Entities added by a release (for example `binary_sensor.<p>_on_trip` and
+`datetime.house_expected_return` in 0.8.0) become unavailable after a rollback; remove
+them from the entity settings if you do not upgrade again.
+
+The release notes describe each step in detail, including what an older release does
+with data it does not know: see [Release notes](#release-notes).
 
 ---
 
 ## Configuration and options
 
-Settings → Devices & services → Add integration → **Homeward**: choose
-the people and the home zone (default `zone.home`). History is imported from the
-recorder immediately.
+Settings → Devices & services → Add integration → **Homeward**: choose the home zone
+(default `zone.home`) and the people. History is imported from the recorder
+immediately. Each home zone is its own entry (add the integration again for a second
+home; the same zone twice is refused), and **Reconfigure** moves an entry to another
+zone. Each person is a **sub-entry** of the entry: **Add person** adds one, the person's
+⋮ menu edits or deletes it. Adding, editing or removing a person does not restart the
+others; a removed person's learnt data stays stored and comes back if they are added
+again. To forget it (someone who left the household), add the person again, call
+`home_return_predictor.reset` for them, then remove them. The person devices are
+listed under the entry, not under the sub-entries; a removed person's device stays
+(unavailable) until you delete it from its device page.
 
-Options (Configure):
+Person settings (one sub-entry each):
 
-| Option | Default | Meaning |
+| Setting | Default | Meaning |
 |---|---|---|
-| Return threshold | 0.6 | Probability above which `returning` turns on |
-| Maturity threshold | 0.7 | Maturity for the automatic switch to live |
-| Horizon | 90 min | Window of the question "will they be back within…?" Changing it re-scores the stored absences by replay (maturity is recomputed, not reset); the learnt habits are kept |
-| Half-life | 28 days | Kept for compatibility; since 0.6.0 the habits use their own two memories (everything, and a half-life of 30 observed days) and learn which one to trust |
-| Update interval | 2 min | Periodic recalculation (in addition to event-driven updates) |
-| Holiday calendar | — | Optional `calendar.*`: days with events are treated as holidays |
-| Challenger model | — | Retired: no longer shown, a stored value is ignored (see [below](#challenger-model-retired)) |
-| Arrival quantile | 0.25 | Quantile of the first arrival published by `sensor.house_next_arrival`. Preheating `L` minutes before it = heating as soon as P(arrival within `L`) reaches this value: lower = warm more often, higher = save more |
+| GPS use | auto | Auto: GPS fixes sharpen the prediction while away. Off: presence history only (no tracker issue is raised) |
+| Personal day-type calendars | — | Extra `calendar.*` that make a day rest for this person only, on top of the home's |
+| Personal workday sensors | — | Extra workday-style `binary_sensor.*` for this person only (off = rest; invertible) |
+| Trip threshold override | — | Hours after which this person's absence is a trip; empty = the home's |
+
+Options (Configure), in two sections:
+
+| Section | Option | Default | Meaning |
+|---|---|---|---|
+| Basic | Horizon | 90 min | Window of the question "will they be back within…?" Changing it re-scores the stored absences by replay (maturity is recomputed, not reset); the learnt habits are kept |
+| Basic | Return threshold | 0.6 | Probability above which `returning` turns on |
+| Basic | Arrival quantile | 0.25 | Quantile of the first arrival published by `sensor.house_next_arrival`. Preheating `L` minutes before it = heating as soon as P(arrival within `L`) reaches this value: lower = warm more often, higher = save more |
+| Basic | Day-type calendars | — | Any number of `calendar.*`: a day with an event at the departure is a rest day for everyone (0.7.0's *Holiday calendar* is the first of them) |
+| Basic | Workday sensors | — | Any number of workday-style `binary_sensor.*`: off = rest day (OR-ed with the calendars; weekends stay rest days) |
+| Basic | Invert workday sensors | off | Read the workday sensors as on = rest day |
+| Advanced | Maturity threshold | 0.7 | Maturity for the automatic switch to live |
+| Advanced | Trip hours | 36 h | Absences longer than this are trips (out of the habits, `on_trip` on); a change applies to the absences that end from then on and replays the scores |
+| Advanced | Update interval | 2 min | Periodic recalculation (in addition to event-driven updates) |
+| Advanced | Short-memory half-life | 30 observed days | Half-life of the short-memory habits (days with a departure; time away does not age them); changing it replays the scores |
+
+Saving the options reloads the entry (nothing learnt is lost). Retired: *Half-life*
+(`half_life_days`, shaped nothing since 0.6.0; dropped by the 0.9.0 migration) and
+*Challenger model* (an optional numpy engine of releases before 0.5.0; no longer
+shown, a stored value is ignored, numpy is never installed).
+
+---
+
+## Holidays and the announced return
+
+Habits cannot tell when a holiday ends. Homeward handles holidays in three ways:
+
+- **Nothing ages while you are away.** The memory counts observed days (days with a
+  departure), so two weeks away do not make the habits older, and maturity does not
+  move (no absence ends, nothing is scored). An absence longer than the trip hours
+  (default 36 h) is a *trip*: `binary_sensor.<p>_on_trip` turns on, no maturity
+  landmarks and no GPS calibration observations are recorded, and the trip is never
+  scored.
+- **Rest days.** Public holidays and days off can be marked with day-type calendars or
+  workday sensors (options, or per person in their sub-entry). Departures on such days
+  are compared with weekends, not with workdays.
+- **The announced return.** Set `datetime.house_expected_return` to the time you
+  expect to be back (from the dashboard, or an automation). While the house is empty
+  and that time lies ahead, the house follows your announcement instead of the habits:
+  - `sensor.house_next_arrival`, `sensor.house_next_return_eta` and the house
+    expected absence show that time, however far ahead it is (the 25 % gate of the
+    house ETA and the 90-minute horizon do not apply);
+  - every house entity has `mode: live` and `advisory: false`, also while the
+    persons are still learning: it is your statement, not a model's guess. The house
+    entities also get `source: announced` and `announced` (the time);
+  - the `candidates` attribute holds the announced return, `{person: null,
+    probability: 100, eta: <the time>, advisory: false, source: announced}`, beside
+    the candidates of the persons in live mode, sorted by ETA. Persons still learning
+    are left out, and so is a person on a trip whose prediction comes from habits only
+    (the prediction your announcement replaces); someone on a trip who is approaching
+    with GPS keeps their candidate, so the blueprint can still pre-heat for an early
+    return;
+  - `sensor.house_return_probability` keeps its meaning (the chance within the
+    horizon): 0 until the time is within the horizon, then 100.
+
+  The per-person entities are not changed. The announcement clears itself when
+  someone comes home into the empty house; a time that has passed is no longer used,
+  and the house numbers go back to the habits exactly as before. Set while someone is
+  still home, it waits for the house to empty, and a restart keeps it unless someone
+  came home after the house had emptied with it set.
+
+  Pre-heating for it:
+  - **VTherm blueprint alone**: with the default "act only in live mode" it pre-heats
+    the zone from the announced time minus its pre-heat minutes (fixed, or from the
+    pre-heat minutes sensor), however long that lead is;
+  - **with Heatcast**: give Heatcast `sensor.house_next_arrival` as its arrival
+    sensor; its `binary_sensor.<zone>_preheat_now` turns on at the announced time
+    minus the zone's learnt warm-up time, and the blueprint's *Pre-heat-now sensor*
+    input follows it (the house is live, so "act only in live mode" lets it through).
+
+If an absence should not count at all (a hospital stay, guests using a tracker), call
+`exclude_absences` for it; `include_absences` over the same range undoes it exactly.
+Only absences that have ended are affected: an absence still in progress is not
+excluded, so call it again once the person is back.
+
+---
+
+## Households without GPS
+
+Homeward works without GPS (presence from a router, Wi-Fi or Bluetooth): it then
+predicts from habits alone, `sensor.<p>_return_reason` shows `gps: none`, and a
+dismissible repair issue says that the person has no tracker with coordinates. Set
+**GPS use** to *off* in the person's sub-entry to silence that issue on purpose.
+
+Habits alone can see a return coming only when it happens at the usual time. Maturity
+measures exactly that, so a household with regular hours can still reach live, and
+one with irregular hours may never reach it in `auto`. That is the honest answer, not
+a fault: coverage and maturity are shown separately so you can judge, and you can
+force `live` from the mode select if the predictions are good enough for your use.
 
 ---
 
@@ -302,16 +459,19 @@ For each person `<p>`:
 | `sensor.<p>_model_maturity` | % | Maturity (see [Probability and maturity](#probability-and-maturity)). Attributes: `coverage`, `hits`, `false_alarms`, `scored_absences`, `observed_days`, `median_lead_minutes`, `brier_skill`, `episodes`, `active_model`, `selected_mode`, `effective_mode` and the v0.4 names `return_recall`, `false_alarms_per_return`, `effective_episodes`, `resolved_predictions`, `brier_score`, `baseline_brier_score`, `brier_skill_score` |
 | `sensor.<p>_return_reason` | text | Human-readable explanation of the current estimate |
 | `select.<p>_mode` | select | `auto` / `learning` / `live` |
+| `binary_sensor.<p>_on_trip` | binary | On while the absence lasts more than the trip hours (default 36 h) or home is more than 6 h away at 90 km/h (0.8.0); no maturity landmarks and no GPS calibration observations are recorded then |
+| `sensor.<p>_arrival` | timestamp | The person's arrival home at the configured arrival quantile (default q25), from the same distribution as the probability and the ETA (its `q50` is the ETA); `unknown` at home (0.10.0). Attributes `quantiles` (`q10` … `q90`), `cdf`, `quantile`, `source`, `mode`, `advisory` |
 
 House:
 
 | Entity | Content |
 |---|---|
 | `sensor.house_return_probability` | % that at least one away person is home within the horizon, read from the house distribution; **100 when someone is home** |
-| `sensor.house_next_return_eta` | Median of the house distribution (the time by which the first person away is home with 50 %), shown when its probability within the horizon is ≥ 25% (attribute `eta_person`: the person most likely home by then), so the blueprint can also use the "medium probability" band |
+| `sensor.house_next_return_eta` | Median of the house distribution (the time by which the first person away is home with 50 %), shown when its probability within the horizon is ≥ 25% (attribute `eta_person`: the person most likely home by then), so the blueprint can also use the "medium probability" band. While an announced return is in force it shows the announced time, without the 25 % gate and however far ahead |
 | `binary_sensor.house_someone_returning` | On when at least one person is returning |
 | `sensor.house_next_arrival` | Timestamp of the first arrival home at the configured quantile (default q25), recomputed at every update and always in the future while the house is empty; `unknown` with someone home or without habits. No probability gate and no 90-min horizon: built for preheating (e.g. as `arrival_sensor` of Heatcast) |
 | `sensor.house_expected_absence` | Median remaining time with the house empty (hours); `unknown` with someone home |
+| `datetime.house_expected_return` | Set by you (0.8.0): when the house will be occupied again. While the house is empty and the time lies ahead, every house sensor follows it, as a live, non-advisory return (`source: announced`, see [Holidays and the announced return](#holidays-and-the-announced-return)); it clears itself when someone arrives |
 
 All house entities have the attributes `occupied`, `persons_home`,
 `returning_persons`, `mode`, `advisory`, `away_probability` (the house distribution
@@ -320,7 +480,11 @@ share `ρ` of joint returns; only with two or more persons), `together` (lists o
 `candidates` (the binary sensor also `returning_names`). `candidates` is the list of away people with
 probability ≥ 25%, sorted by ETA: `[{person, probability, eta, advisory}]` with
 `probability` in **%** (like the sensors), `eta` in ISO 8601 (or `null`) and
-`advisory` of that person's prediction.
+`advisory` of that person's prediction. While an announced return is in force the
+list also holds the announced return (`person: null`, `probability: 100`,
+`source: announced`, whatever its distance) and keeps only the people in live mode who
+are not on a habit-only trip (see
+[Holidays and the announced return](#holidays-and-the-announced-return)).
 
 `sensor.house_next_arrival` has its own attributes: `quantiles` (`q10` … `q90`, ISO
 timestamps), `cdf` (`[minutes, P(first arrival within minutes)]` at 15, 30, 60, 90, 120,
@@ -366,7 +530,9 @@ event per absence may now see two (or more) on such days.
 |---|---|
 | `home_return_predictor.retrain` | Rebuilds the model from history (people optional) |
 | `home_return_predictor.reset` | Clears the learnt model for the given people |
-| `home_return_predictor.export_diagnostics` | Exports the model state (coordinates redacted) |
+| `home_return_predictor.export_diagnostics` | Writes the diagnostics of each entry to a JSON file in the configuration folder (no coordinates, no friendly names; the person entity ids stay, so if they contain a name, edit the file before sharing it) |
+| `home_return_predictor.exclude_absences` | Leaves the absences of `person` that started in `[start, end)` out of the learning (hospital stay, guests using a tracker); they stay stored. An absence still in progress is not affected: call it again once the person is back |
+| `home_return_predictor.include_absences` | Undoes an exclusion over the same range: scores, maturity and co-arrival share come back exactly as before |
 
 ---
 
@@ -641,22 +807,29 @@ the shift worker. You can force `live` from the select if you trust it earlier.
 
 ---
 
-## Challenger model (retired)
+## Running the evaluation on your own data
 
-Earlier releases could train a gradient-boosting *challenger* (numpy) and a learnt
-fusion of the Bayesian terms, served only while they beat the built-in model on a
-holdout. Measured on the house metric (`engine_compare.py`, removed with the engines;
-see the pull request that retired them), the built-in kernel prior × calibrated GPS evidence was never worse, while the selection
-on autocorrelated log entries could keep a learnt champion after a trip. Since state
-version 2 **one engine serves** (`active_model` was `kernel_bayes` until 0.5.0 and is
-`ensemble` since 0.6.0):
+`scripts/evaluate.py` replays your own stored absences the way the integration learns
+them (each absence predicted every 10 minutes from the absences that ended before it)
+and prints the scores of Homeward's habit model next to simple baselines. It needs no
+Home Assistant and no token, and your data stays on your machine.
 
-- the option *Challenger model* is no longer shown; its stored value is read and
-  ignored (never deleted), numpy is never installed;
-- saved states of earlier releases load unchanged (episodes, trips, GPS calibration and
-  prediction log kept); their stacker / selection / challenger blocks are dropped;
-- `candidate_brier`, `challenger_enabled`, `numpy_available` / `sklearn_available`
-  were kept as attributes until 0.4.1 and are removed in 0.5.0.
+1. Copy the store file `<config>/.storage/home_return_predictor.<entry id>` (the entry
+   id is in the URL of the integration's page) to a computer with Python 3.13.
+2. Download this repository (no installation needed; standard library only).
+3. Run, with your time zone:
+
+```bash
+python scripts/evaluate.py --storage home_return_predictor.<entry id> --tz Europe/Rome
+python scripts/evaluate.py --storage home_return_predictor.<entry id> --tz Europe/Rome --reliability
+```
+
+Options: `--horizon` and `--threshold` (your option values, default 90 and 0.6),
+`--trip-hours` (default 36), `--warmup` (absences learnt before scoring starts, default
+15). The report shows, per person, the Brier score and log loss, the alarm metrics
+(hits, false alarms, coverage, lead) and, with `--reliability`, the predicted against
+observed table. If you report a problem, the printed tables are aggregates and can be
+shared; do not attach the store file itself.
 
 ---
 
@@ -672,7 +845,12 @@ python -m venv .venv && .venv/bin/pip install -r requirements_test.txt
 .venv/bin/python -m pytest tests/model -q     # model and preset_logic only (no HA)
 .venv/bin/python -m pytest tests/blueprint -q # VTherm blueprint run in a test HA
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
+.venv/bin/python scripts/check_translations.py   # key parity of the four languages, icons
+.venv/bin/python scripts/evaluate.py --scenario all --check baseline thresholds  # CI gate
 ```
+
+The acceptance criteria the gate enforces, and those covered by tests, are listed in
+[docs/DESIGN.md](docs/DESIGN.md#15-validation).
 
 - `tests/model/test_preset_logic.py`: truth table of the preset logic (day/night/always
   zones, schedule evaluated at the ETA, bed, priorities, never downgrade, hysteresis
@@ -681,7 +859,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements_test.txt
   fake states and checks the requested presets, to guarantee that the Jinja matches
   `preset_logic.py`.
 
-### Replay scripts (`scripts/replay/`)
+### House-metric and GPS scripts (`scripts/replay/`)
 
 Decision-oriented evaluation (`hrp_core/house_metric.py`): for every period with the
 house empty, a policy "preheat when ..." is scored with a simple room model (default
@@ -710,13 +888,19 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
 
 ## Known limitations
 
-- A reliable tracker is needed for each person; without GPS the model uses habits
-  only (the reason shows `gps: none`) and a repair issue says so (dismissible). A home
-  zone without coordinates raises a repair issue too.
+- Without GPS the model uses habits only (the reason shows `gps: none`) and a repair
+  issue says so (dismissible); see [Households without GPS](#households-without-gps).
+  A home zone without coordinates raises a repair issue too.
+- While an announced return is in force the house distribution, ETA and next arrival
+  follow the announcement only. Someone coming home earlier than announced is seen in
+  `candidates` only if they are in live mode and not on a trip predicted from habits
+  only (for example, approaching with GPS); otherwise they are seen when they arrive
+  (their own entities still show their prediction).
 - The first returns after a radical change of habits (new job, new hours) are poorly
   predicted: the short-memory experts take over within a few weeks, and the ensemble
   lags them a little (in the synthetic "return time moves 2.5 h" scenario, weeks 7–12
-  after the change are 4 % worse than 0.5.0).
+  after the change score a Brier about 4 % worse than the frozen 0.4 habit model, within
+  the gate's 25 % allowance).
 - The house probability means "someone returns"; with several people away the ETA is
   the median of the first arrival, which mixes independent and joint returns by the
   learnt share. A household that changes from separate to joint returns needs a few
@@ -735,6 +919,23 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
   `survival.py`; the GPS side is `evidence.py` and `gps_calibration.py`. Every
   prediction carries its distribution, from which the entities read the probability,
   the ETA and the house arrival.
+
+---
+
+## Release notes
+
+- [0.10.0](docs/release-0.10.0.md): the announced return acts while learning and
+  beyond the horizon, `sensor.<p>_arrival`, a repair issue for unreadable stored data,
+  diagnostics (reliability table, migration log), documentation
+- [0.9.0](docs/release-0.9.0.md): one sub-entry per person, options in two sections,
+  reconfigure, one entry per home zone (**take a backup first**)
+- [0.8.0](docs/release-0.8.0.md): day-type calendars and workday sensors, the on-trip
+  sensor, the announced return, `exclude_absences` / `include_absences`
+- [0.7.0](docs/release-0.7.0.md): GPS calibration per cell, the house distribution,
+  repair issues
+- [0.6.0](docs/release-0.6.0.md): one distribution per person, the expert ensemble
+- [0.5.0](docs/release-0.5.0.md): episode store, maturity from the stored absences
+  (migration from 0.4.x)
 
 ---
 

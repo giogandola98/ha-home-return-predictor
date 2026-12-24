@@ -3,14 +3,24 @@
     "step": {
       "user": {
         "title": "Homeward",
-        "description": "Scegli le persone da seguire e la zona che rappresenta casa.",
+        "description": "Scegli la zona che è casa e le persone da seguire. Ogni persona diventa una sotto-voce con impostazioni proprie, modificabile o rimovibile in seguito; un'altra zona casa si aggiunge come voce separata.",
         "data": {
           "persons": "Persone",
           "home_zone": "Zona casa"
         },
         "data_description": {
-          "persons": "Entità persona di cui prevedere il rientro.",
-          "home_zone": "Zona usata come casa (distanza e presenza sono calcolate rispetto a essa)."
+          "persons": "Entità persona di cui prevedere il rientro in questa casa. Ognuna ha impostazioni proprie; aggiungere o togliere persone in seguito non fa ripartire l'apprendimento delle altre.",
+          "home_zone": "Zona che vale come questa casa: presenza e distanza GPS si misurano rispetto a essa. Una voce per zona; si cambia in seguito con Riconfigura."
+        }
+      },
+      "reconfigure": {
+        "title": "Cambia la zona casa",
+        "description": "Sposta questa voce su un'altra zona.",
+        "data": {
+          "home_zone": "Zona casa"
+        },
+        "data_description": {
+          "home_zone": "Zona che vale come casa. Cambiarla ricarica l'integrazione: le abitudini apprese restano, e da quel momento presenza e distanza GPS si misurano rispetto alla nuova zona (le celle GPS apprese sono della vecchia e si adattano col tempo)."
         }
       }
     },
@@ -18,37 +28,113 @@
       "no_persons": "Seleziona almeno una persona."
     },
     "abort": {
-      "already_configured": "Homeward è già configurato."
+      "already_configured": "Questa zona è già configurata in Homeward."
+    }
+  },
+  "config_subentries": {
+    "person": {
+      "entry_type": "Persona",
+      "initiate_flow": {
+        "user": "Aggiungi persona",
+        "reconfigure": "Modifica persona"
+      },
+      "step": {
+        "user": {
+          "title": "Aggiungi una persona",
+          "description": "Scegli una persona e come prevederne il rientro. Aggiungerla avvia il suo apprendimento (dal suo storico registrato) senza toccare le altre.",
+          "data": {
+            "person": "Persona",
+            "gps": "Uso del GPS",
+            "day_type_calendars": "Calendari personali dei tipi di giorno",
+            "day_type_sensors": "Sensori personali giorno lavorativo",
+            "day_type_sensors_inverted": "Inverti i sensori personali",
+            "trip_hours": "Soglia viaggio personale"
+          },
+          "data_description": {
+            "person": "L'entità persona da seguire. Il suo dispositivo e le sue entità compaiono subito; se era già seguita qui, il suo storico salvato ritorna.",
+            "gps": "Automatico: le posizioni GPS della persona affinano la previsione mentre è fuori (distanza e avvicinamento). Disattivato: si usa solo lo storico di presenza; sceglilo per un tracker senza coordinate affidabili. Cambiarlo fa ripartire solo questa persona.",
+            "day_type_calendars": "Calendari aggiuntivi (per esempio ferie o turni di questa persona) i cui eventi rendono il giorno di riposo solo per lei, oltre alle fonti della casa. Cambiarli fa ripartire solo questa persona; lo storico registrato segue al prossimo riaddestramento.",
+            "day_type_sensors": "Sensori binari tipo workday solo per questa persona: spento significa giorno di riposo per lei, oltre alle fonti della casa. Cambiarli fa ripartire solo questa persona; lo storico registrato segue al prossimo riaddestramento.",
+            "day_type_sensors_inverted": "Legge al contrario i sensori giorno lavorativo di questa persona: acceso significa giorno di riposo. Cambiarlo fa ripartire solo questa persona.",
+            "trip_hours": "Ore dopo cui un'assenza di questa persona è un viaggio; lascia vuoto per usare la soglia della casa. Cambiarla fa ripartire questa persona e ne ricalcola i punteggi."
+          }
+        },
+        "reconfigure": {
+          "title": "Modifica {person}",
+          "description": "Cambia come si prevede il rientro di questa persona. Il salvataggio fa ripartire solo lei: le altre continuano e nulla di quanto appreso va perso.",
+          "data": {
+            "gps": "Uso del GPS",
+            "day_type_calendars": "Calendari personali dei tipi di giorno",
+            "day_type_sensors": "Sensori personali giorno lavorativo",
+            "day_type_sensors_inverted": "Inverti i sensori personali",
+            "trip_hours": "Soglia viaggio personale"
+          },
+          "data_description": {
+            "gps": "Automatico: le posizioni GPS della persona affinano la previsione mentre è fuori (distanza e avvicinamento). Disattivato: si usa solo lo storico di presenza; sceglilo per un tracker senza coordinate affidabili. Cambiarlo fa ripartire solo questa persona.",
+            "day_type_calendars": "Calendari aggiuntivi (per esempio ferie o turni di questa persona) i cui eventi rendono il giorno di riposo solo per lei, oltre alle fonti della casa. Cambiarli fa ripartire solo questa persona; lo storico registrato segue al prossimo riaddestramento.",
+            "day_type_sensors": "Sensori binari tipo workday solo per questa persona: spento significa giorno di riposo per lei, oltre alle fonti della casa. Cambiarli fa ripartire solo questa persona; lo storico registrato segue al prossimo riaddestramento.",
+            "day_type_sensors_inverted": "Legge al contrario i sensori giorno lavorativo di questa persona: acceso significa giorno di riposo. Cambiarlo fa ripartire solo questa persona.",
+            "trip_hours": "Ore dopo cui un'assenza di questa persona è un viaggio; lascia vuoto per usare la soglia della casa. Cambiarla fa ripartire questa persona e ne ricalcola i punteggi."
+          }
+        }
+      },
+      "error": {
+        "person_already_configured": "Questa persona è già seguita per questa casa."
+      }
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Opzioni Homeward",
-        "data": {
-          "persons": "Persone",
-          "return_threshold": "Soglia di rientro",
-          "maturity_threshold": "Soglia di maturità",
-          "horizon_minutes": "Orizzonte di previsione",
-          "half_life_days": "Emivita dello storico",
-          "update_interval_minutes": "Intervallo di aggiornamento",
-          "holiday_calendar": "Calendario festività",
-          "arrival_quantile": "Quantile di arrivo"
-        },
-        "data_description": {
-          "persons": "Entità persona di cui prevedere il rientro.",
-          "return_threshold": "Probabilità (0-1) oltre la quale una persona è considerata in rientro.",
-          "maturity_threshold": "Maturità del modello (0-1) richiesta perché la modalità automatica passi a operativa.",
-          "horizon_minutes": "Finestra, in minuti, entro cui si prevede il rientro.",
-          "half_life_days": "Le abitudini più vecchie pesano la metà dopo questo numero di giorni.",
-          "update_interval_minutes": "Ogni quanti minuti ricalcolare le previsioni.",
-          "holiday_calendar": "Calendario opzionale i cui eventi indicano i giorni festivi.",
-          "arrival_quantile": "Quantile (0-1) del primo arrivo a casa pubblicato dal sensore del prossimo arrivo. Preriscaldare una stanza L minuti prima equivale a scaldare quando P(arrivo entro L) raggiunge questo valore: più basso = casa calda più spesso, più alto = più risparmio."
+        "description": "Impostazioni per tutta la casa. Il salvataggio ricarica l'integrazione; nulla di quanto appreso va perso.",
+        "sections": {
+          "basic": {
+            "name": "Base",
+            "description": "Le impostazioni che quasi tutte le case regolano.",
+            "data": {
+              "horizon_minutes": "Orizzonte di previsione",
+              "return_threshold": "Soglia di rientro",
+              "arrival_quantile": "Quantile di arrivo",
+              "day_type_calendars": "Calendari dei tipi di giorno",
+              "day_type_sensors": "Sensori giorno lavorativo",
+              "day_type_sensors_inverted": "Inverti i sensori giorno lavorativo"
+            },
+            "data_description": {
+              "horizon_minutes": "Finestra, in minuti, entro cui si prevede il rientro (predefinito 90). Cambiarlo ricalcola i punteggi di maturità per la nuova finestra dopo il ricaricamento, quindi maturità e modalità possono cambiare.",
+              "return_threshold": "Probabilità (0-1) da cui una persona è considerata in rientro (predefinito 0,6). Più alta: avvisi più rari, sicuri e tardivi; più bassa: avvisi prima e più falsi allarmi. La maturità viene ricalcolata alla nuova soglia.",
+              "arrival_quantile": "Quantile (0-1) del primo arrivo a casa pubblicato dal sensore del prossimo arrivo (predefinito 0,25). Preriscaldare una stanza L minuti prima equivale a scaldare quando P(arrivo entro L) raggiunge questo valore: più basso = casa calda più spesso, più alto = più risparmio. Cambiarlo sposta subito l'orario di quel sensore.",
+              "day_type_calendars": "Calendari i cui eventi indicano i giorni di riposo (festività, ferie) per tutti in questa casa. Basta che uno di essi abbia un evento alla partenza perché quel giorno sia di riposo; la modifica vale per le nuove assenze, e per lo storico registrato al prossimo avvio o riaddestramento.",
+              "day_type_sensors": "Sensori binari tipo workday per tutti in questa casa: spento significa giorno di riposo. Si combinano con i calendari (vince qualunque fonte che indichi riposo); i fine settimana restano giorni di riposo. La modifica vale per le nuove assenze, e per lo storico registrato al prossimo avvio o riaddestramento.",
+              "day_type_sensors_inverted": "Legge i sensori al contrario: acceso significa giorno di riposo. La modifica vale per le nuove assenze, e per lo storico registrato al prossimo avvio o riaddestramento."
+            }
+          },
+          "advanced": {
+            "name": "Avanzate",
+            "description": "Raramente necessarie: i valori predefiniti vanno bene per quasi tutte le case.",
+            "data": {
+              "maturity_threshold": "Soglia di maturità",
+              "trip_hours": "Soglia viaggio",
+              "update_interval_minutes": "Intervallo di aggiornamento",
+              "short_memory_half_life_days": "Emivita della memoria breve"
+            },
+            "data_description": {
+              "maturity_threshold": "Maturità del modello (0-1) che serve a una persona perché la modalità automatica passi a operativa (predefinito 0,7). Più bassa: operativa prima, con meno prove; più alta: in apprendimento più a lungo. Cambia solo la modalità, non ciò che viene appreso.",
+              "trip_hours": "Le assenze più lunghe di queste ore sono viaggi (predefinito 36): restano fuori dalle abitudini quotidiane e accendono il sensore in viaggio. Cambiarla vale per le assenze che finiscono da quel momento (quelle salvate restano come sono) e ricalcola i punteggi dopo il ricaricamento. Ogni persona può sostituirla con un valore proprio.",
+              "update_interval_minutes": "Ogni quanti minuti ricalcolare le previsioni (predefinito 2). Più breve: valori più freschi, un po' più di CPU. I cambi di presenza sono sempre gestiti subito.",
+              "short_memory_half_life_days": "Nelle abitudini a memoria breve un'assenza pesa la metà dopo questo numero di giorni osservati (giorni con una partenza: il tempo fuori casa non invecchia la memoria; predefinito 30). Più bassa: segue prima una nuova routine ma è più rumorosa; più alta: più stabile. Cambiarla ricalcola i punteggi dopo il ricaricamento."
+            }
+          }
         }
       }
-    },
-    "error": {
-      "no_persons": "Seleziona almeno una persona."
+    }
+  },
+  "selector": {
+    "gps": {
+      "options": {
+        "auto": "Automatico",
+        "off": "Disattivato"
+      }
     }
   },
   "device": {
@@ -63,6 +149,9 @@
       },
       "house_someone_returning": {
         "name": "Qualcuno in rientro"
+      },
+      "on_trip": {
+        "name": "In viaggio"
       }
     },
     "select": {
@@ -99,6 +188,14 @@
       },
       "house_expected_absence": {
         "name": "Assenza prevista"
+      },
+      "arrival": {
+        "name": "Arrivo"
+      }
+    },
+    "datetime": {
+      "house_expected_return": {
+        "name": "Rientro previsto"
       }
     }
   },
@@ -126,6 +223,42 @@
     "export_diagnostics": {
       "name": "Esporta diagnostica",
       "description": "Scrive un file JSON di diagnostica nella cartella di configurazione."
+    },
+    "exclude_absences": {
+      "name": "Escludi assenze",
+      "description": "Esclude dall'apprendimento le assenze iniziate in un periodo (un ricovero, ospiti che usano un tracker). Restano memorizzate e si possono includere di nuovo. Un'assenza ancora in corso non viene toccata: richiamalo quando la persona è rientrata.",
+      "fields": {
+        "person": {
+          "name": "Persona",
+          "description": "Persone di cui escludere le assenze."
+        },
+        "start": {
+          "name": "Inizio",
+          "description": "Assenze iniziate da questo momento in poi."
+        },
+        "end": {
+          "name": "Fine",
+          "description": "Assenze iniziate prima di questo momento."
+        }
+      }
+    },
+    "include_absences": {
+      "name": "Includi assenze",
+      "description": "Annulla un'esclusione: le assenze iniziate nel periodo tornano a contare, con i punteggi di prima.",
+      "fields": {
+        "person": {
+          "name": "Persona",
+          "description": "Persone di cui includere di nuovo le assenze."
+        },
+        "start": {
+          "name": "Inizio",
+          "description": "Assenze iniziate da questo momento in poi."
+        },
+        "end": {
+          "name": "Fine",
+          "description": "Assenze iniziate prima di questo momento."
+        }
+      }
     }
   },
   "exceptions": {
@@ -137,6 +270,9 @@
     },
     "update_failed": {
       "message": "Previsione non riuscita per {person}: {error}"
+    },
+    "bad_range": {
+      "message": "L'inizio deve precedere la fine."
     }
   },
   "issues": {
@@ -147,6 +283,10 @@
     "home_zone_missing": {
       "title": "Zona di casa {zone} non trovata",
       "description": "La zona di casa `{zone}` configurata in Homeward non esiste o non ha coordinate. Senza di essa non si può misurare la distanza da casa, quindi non si usa nessuna evidenza GPS, e con una zona diversa da `zone.home` nessuno può essere rilevato in casa.\n\nCrea di nuovo la zona, oppure riconfigura Homeward con una zona esistente. L'avviso sparisce appena la zona ha le coordinate."
+    },
+    "stored_person_unreadable": {
+      "title": "Impossibile leggere i dati salvati di {person}",
+      "description": "Homeward non è riuscito a leggere i dati appresi salvati di {person} (`{entity_id}`). I dati illeggibili restano messi da parte nel file di archivio, senza modifiche, e {person} riparte dalla cronologia del recorder: previsioni e maturità vengono ricostruite dalle assenze trovate lì.\n\nNon serve altro. Se hai un backup precedente al problema, ripristinarlo riporta i dati vecchi. Puoi ignorare questo avviso."
     }
   }
 }

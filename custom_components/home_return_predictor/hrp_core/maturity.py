@@ -268,3 +268,51 @@ def _served_brier(rec: ScoreRecord, ep: Episode, horizon_min: float, step_min: i
         y = 1.0 if minutes_between(t, ep.returned_at) <= horizon_min else 0.0
         total += (b / SERVED_SCALE - y) ** 2
     return total
+
+
+RELIABILITY_BINS = 7
+
+
+def reliability(
+    records: Sequence[ScoreRecord],
+    episodes: Sequence[Episode],
+    horizon_min: float,
+    step_min: int = DEFAULT_STEP_MIN,
+    bins: int = RELIABILITY_BINS,
+) -> dict[str, list[dict[str, float | int | None]]]:
+    """Reliability tables of the records (diagnostics, spec §4.11): per equal-width bin
+    of the probability, the landmarks in it, their mean probability and the share that
+    returned within the horizon. ``served``: the probabilities shown; ``habit``: the
+    habit replay. Only records of routine episodes count (trips and excluded absences
+    are not scored).
+    """
+    routine = {int(e.left_at.timestamp()): e for e in episodes if e.kind == "e"}
+    sums = {name: [[0, 0.0, 0] for _ in range(bins)] for name in ("served", "habit")}
+    for rec in {r.index: r for r in records}.values():
+        ep = routine.get(rec.index)
+        if ep is None:
+            continue
+        marks = landmarks(ep.left_at, ep.returned_at, step_min)
+        for name, data in (("served", rec.served), ("habit", rec.habit)):
+            if not data:
+                continue
+            probs = decode_served(data)
+            for t, p in zip(marks[-len(probs) :], probs, strict=False):
+                k = min(int(p * bins), bins - 1)
+                cell = sums[name][k]
+                cell[0] += 1
+                cell[1] += p
+                cell[2] += minutes_between(t, ep.returned_at) <= horizon_min
+    return {
+        name: [
+            {
+                "lower": round(k / bins, 3),
+                "upper": round((k + 1) / bins, 3),
+                "n": n,
+                "predicted": round(s / n, 3) if n else None,
+                "observed": round(h / n, 3) if n else None,
+            }
+            for k, (n, s, h) in enumerate(cells)
+        ]
+        for name, cells in sums.items()
+    }

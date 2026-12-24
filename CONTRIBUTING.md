@@ -16,7 +16,10 @@ Questions and ideas belong in [Discussions](https://github.com/giogandola98/ha-h
 
 ## Development setup
 
-Python 3.13 or newer (as in `pyproject.toml` and CI).
+Python 3.13 or newer (as in `pyproject.toml`). The test plugin releases for Home
+Assistant 2026.3 and later need Python 3.14, which the main CI job uses; a second job
+runs the integration tests on Python 3.13 with the minimum Home Assistant (2026.1.0,
+`requirements_test_min_ha.txt`).
 
 ```bash
 git clone https://github.com/giogandola98/ha-homeward.git

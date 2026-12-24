@@ -8,7 +8,14 @@
       "house_someone_returning": {
         "default": "mdi:home-account",
         "state": { "on": "mdi:home-import-outline", "off": "mdi:home-account" }
+      },
+      "on_trip": {
+        "default": "mdi:bag-suitcase-outline",
+        "state": { "on": "mdi:bag-suitcase", "off": "mdi:bag-suitcase-outline" }
       }
+    },
+    "datetime": {
+      "house_expected_return": { "default": "mdi:calendar-clock" }
     },
     "select": {
       "mode": {
@@ -25,6 +32,7 @@
       "return_eta": { "default": "mdi:clock-end" },
       "model_maturity": { "default": "mdi:brain" },
       "return_reason": { "default": "mdi:text-box-search-outline" },
+      "arrival": { "default": "mdi:account-clock-outline" },
       "house_return_probability": { "default": "mdi:home-percent-outline" },
       "house_next_return_eta": { "default": "mdi:home-clock-outline" },
       "house_next_arrival": { "default": "mdi:home-clock" },
@@ -34,6 +42,8 @@
   "services": {
     "retrain": { "service": "mdi:school" },
     "reset": { "service": "mdi:restore" },
-    "export_diagnostics": { "service": "mdi:file-export-outline" }
+    "export_diagnostics": { "service": "mdi:file-export-outline" },
+    "exclude_absences": { "service": "mdi:calendar-remove" },
+    "include_absences": { "service": "mdi:calendar-check" }
   }
 }

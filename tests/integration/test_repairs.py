@@ -8,7 +8,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.const import CONF_HOME_ZONE, CONF_PERSONS, DOMAIN
+from custom_components.home_return_predictor.const import (
+    CONF_GPS,
+    CONF_HOME_ZONE,
+    CONF_PERSONS,
+    DOMAIN,
+    GPS_OFF,
+)
 
 from .conftest import ALICE, BOB, HOME_LAT, HOME_LON, person_attrs
 
@@ -119,8 +125,22 @@ async def test_a_person_no_longer_configured_loses_its_issue(
     hass.states.async_set(BOB, "not_home", {"friendly_name": "Bob"})
     entry = await _setup(hass)
     assert len(_issues(hass)) == 1
-    hass.config_entries.async_update_entry(entry, options={CONF_PERSONS: [ALICE]})
-    await hass.config_entries.async_reload(entry.entry_id)
+    # removing the person's subentry (live, no reload) takes the issue away
+    (bob,) = (s for s in entry.subentries.values() if s.unique_id == BOB)
+    hass.config_entries.async_remove_subentry(entry, bob.subentry_id)
+    await hass.async_block_till_done()
+    assert _issues(hass) == []
+
+
+async def test_a_person_with_gps_off_has_no_tracker_issue(
+    hass: HomeAssistant, setup_home: None
+) -> None:
+    """GPS off: the person's coordinates are never used, so none are asked for."""
+    hass.states.async_set(BOB, "not_home", {"friendly_name": "Bob"})
+    entry = await _setup(hass)
+    assert len(_issues(hass)) == 1
+    (bob,) = (s for s in entry.subentries.values() if s.unique_id == BOB)
+    hass.config_entries.async_update_subentry(entry, bob, data={**bob.data, CONF_GPS: GPS_OFF})
     await hass.async_block_till_done()
     assert _issues(hass) == []
 

@@ -605,3 +605,31 @@ async def test_a_drive_by_blip_and_the_return_are_one_co_arrival_observation(
         freezer.tick(timedelta(minutes=10))
         await coordinator.async_refresh()
     assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (0, 1)
+
+
+async def test_co_arrival_counting_goes_on_while_one_person_fails(
+    hass: HomeAssistant, setup_home: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """Task 16: a person whose update keeps failing no longer stalls the counting."""
+    entry = await _setup(hass, {})
+    coordinator = entry.runtime_data
+    await coordinator.async_wait_rescore()
+    start = (coordinator.co_arrival.joint, coordinator.co_arrival.total)
+    await _leave(hass, ALICE, "Alice")
+    freezer.tick(timedelta(minutes=30))
+    await _leave(hass, BOB, "Bob")
+    freezer.tick(timedelta(hours=2))
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=3))
+    hass.states.async_set(BOB, "home", person_attrs("Bob"))
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=10))
+    model = coordinator.persons[ALICE].model
+    with patch.object(model, "predict", side_effect=ValueError("broken")):
+        await coordinator.async_refresh()
+        assert ALICE in coordinator.data.house.persons_unknown
+    assert (coordinator.co_arrival.joint, coordinator.co_arrival.total) == (
+        start[0] + 1,
+        start[1] + 1,
+    )

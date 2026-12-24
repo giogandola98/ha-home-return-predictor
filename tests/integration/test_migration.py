@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -20,6 +21,9 @@ from custom_components.home_return_predictor.const import (
     CONF_PERSONS,
     DOMAIN,
     STORAGE_VERSION,
+)
+from custom_components.home_return_predictor.diagnostics import (
+    async_get_config_entry_diagnostics,
 )
 
 from .conftest import HOME_LAT, HOME_LON, person_attrs
@@ -420,3 +424,67 @@ async def test_first_start_rescore_runs_after_setup_in_the_background(
     assert not loaded.needs_rescore()
     assert loaded.maturity(0.6).scored_absences > 0
     assert entry.runtime_data.data.persons[A].maturity.scored_absences > 0  # refreshed
+
+
+# ------------------------------------------------------- Task 18 fix round 1 (I2)
+async def test_diagnostics_migration_log(
+    hass: HomeAssistant, v1_on_disk: Path, hass_storage: dict[str, Any]
+) -> None:
+    """The migration log of the diagnostics: store version from/to, the backup, the
+    warnings, the config entry migration 1 -> 2; after a restart only what is still
+    true (version, backup on disk, entry migrated) remains."""
+    hass.states.async_set(A, "home", person_attrs("A"))
+    entry = await _setup(hass)
+    log = (await async_get_config_entry_diagnostics(hass, entry))["migration"]
+    store = log["store"]
+    assert store["version"] == STORAGE_VERSION and store["schema"] == 3
+    assert store["migrated_this_start"] is True
+    assert store["from_version"] == 1 and store["to_version"] == STORAGE_VERSION
+    assert store["backup_present"] is True and store["backups"] == 1
+    assert any("prediction log" in w for w in store["warnings"])
+    assert log["config_entry"] == {
+        "version": 2,
+        "minor_version": 1,
+        "v1_to_v2_done": True,
+        "migrated_this_start": True,
+    }
+    assert log["quarantined_persons"] == 0
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    log = (await async_get_config_entry_diagnostics(hass, entry))["migration"]
+    assert log["store"]["migrated_this_start"] is False
+    assert log["store"]["from_version"] is None and log["store"]["warnings"] == []
+    assert log["store"]["backup_present"] is True
+
+
+async def test_an_unreadable_stored_person_raises_a_repair_issue(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """Spec §4.3 step 5: a quarantined person raises a dismissible repair issue."""
+    hass_storage[KEY] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": KEY,
+        "data": {"schema": 3, "persons": {A: "garbage"}},
+    }
+    hass.states.async_set(A, "home", person_attrs("A"))
+    entry = await _setup(hass)
+    issues = [
+        i
+        for (domain, _), i in ir.async_get(hass).issues.items()
+        if domain == DOMAIN and i.translation_key == "stored_person_unreadable"
+    ]
+    assert len(issues) == 1
+    issue = issues[0]
+    assert issue.is_fixable is False and issue.severity == ir.IssueSeverity.WARNING
+    assert issue.translation_placeholders == {"person": "A", "entity_id": A}
+    assert issue.issue_id.startswith(f"{entry.entry_id}_")
+    log = (await async_get_config_entry_diagnostics(hass, entry))["migration"]
+    assert log["quarantined_persons"] == 1
+    # deleting the entry removes it
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not [i for (d, _), i in ir.async_get(hass).issues.items() if d == DOMAIN]

@@ -7,6 +7,7 @@ Standalone: needs no Home Assistant. Usage::
     python scripts/evaluate.py --scenario office --seeds 1 2
     python scripts/evaluate.py --storage home_return_predictor.<entry_id> --tz Europe/Rome
     python scripts/evaluate.py --scenario all --check baseline thresholds  # CI gates
+    python scripts/evaluate.py --scenario all --timing     # + timing-calibration coverage
 
 ``--storage`` reads an exported ``.storage/home_return_predictor.<entry_id>`` file of
 any release (schema 1 of v0.4, schema 3 from 0.5.0 on); your own data stays on your
@@ -26,11 +27,13 @@ from datetime import tzinfo
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "custom_components" / "home_return_predictor"))
+# append, never insert first: its datetime.py and select.py would shadow the stdlib
+sys.path.append(str(ROOT / "custom_components" / "home_return_predictor"))
 sys.path.insert(0, str(ROOT / "tests" / "model"))  # the frozen v0.4 prior lives there
 
 import legacy_prior  # noqa: E402
 
+from hrp_core import calibration  # noqa: E402
 from hrp_core.base import ModelConfig  # noqa: E402
 from hrp_core.evaluation import (  # noqa: E402
     DEFAULT_HORIZON_MIN,
@@ -42,6 +45,7 @@ from hrp_core.evaluation import (  # noqa: E402
     EpisodeResult,
     HouseReplay,
     Metrics,
+    TimingCoverage,
     Upgraded,
     a12_literal,
     acceptance,
@@ -55,6 +59,8 @@ from hrp_core.evaluation import (  # noqa: E402
     resolve_timezone,
     storage_checks,
     summarize,
+    timing_checks,
+    timing_coverage,
     upgrade_cutoff,
 )
 from hrp_core.model import WARMUP_ABSENCES  # noqa: E402
@@ -103,12 +109,17 @@ def reliability(m: Metrics) -> None:
 
 
 def _replay(
-    absences, tz: tzinfo | None, args: argparse.Namespace, trip_hours: float = DEFAULT_TRIP_HOURS
+    absences,
+    tz: tzinfo | None,
+    args: argparse.Namespace,
+    trip_hours: float = DEFAULT_TRIP_HOURS,
+    timing: list[TimingCoverage] | None = None,
 ) -> list[EpisodeResult]:
     predictors = baseline_predictors(
         legacy_prior, tz=tz, horizon_min=args.horizon, step_min=args.step, trip_hours=trip_hours
     )
-    return replay(
+    predictors["homeward"].track_pits = timing is not None
+    results = replay(
         absences,
         predictors,
         warmup=args.warmup,
@@ -116,6 +127,9 @@ def _replay(
         horizon_min=args.horizon,
         trip_hours=trip_hours,
     )
+    if timing is not None:  # the coverage of the homeward habits (CAL, Task 16b)
+        timing.append(timing_coverage(predictors["homeward"], skip=args.warmup))
+    return results
 
 
 CATCHUP = ("homeward", "upgraded", "equal")
@@ -169,16 +183,41 @@ def catchup_table(title: str, results: Sequence[EpisodeResult], threshold: float
 
 def _scenario_job(
     job: tuple[str, int, argparse.Namespace],
-) -> tuple[list[EpisodeResult], list[EpisodeResult]]:
+) -> tuple[list[EpisodeResult], list[EpisodeResult], TimingCoverage]:
     name, seed, args = job
+    calibration.ENABLED = args.calibration == "on"  # in each worker process
     tl = SCENARIOS[name](seed)
     absences = observed_absences(tl, ModelConfig(timezone=tl.tz))
-    results = _replay(absences, tl.tz, args)
+    timing: list[TimingCoverage] | None = [] if _wants_timing(args) else None
+    results = _replay(absences, tl.tz, args, timing=timing)
     catchup = _catchup(absences, results, tl.tz, args) if args.upgrade else []
-    return results, catchup
+    return results, catchup, timing[0] if timing else TimingCoverage()
 
 
-def run_scenarios(args: argparse.Namespace) -> dict[str, list[EpisodeResult]]:
+def _wants_timing(args: argparse.Namespace) -> bool:
+    """The PITs (a third of the replay) only for the timing table or a served map."""
+    return args.timing or args.calibration == "on"
+
+
+def timing_table(rows: Sequence[tuple[str, TimingCoverage]]) -> TimingCoverage:
+    """Coverage of the homeward habits' q25/q50/q75, raw and calibrated (Task 16b)."""
+    print("\n== timing calibration: share of arrivals before q25 / q50 / q75 (homeward)")
+    print(f"{'scenario':<22} {'landmarks':>9}  {'raw':>20}  {'calibrated':>20}")
+    total = TimingCoverage()
+    for name, cov in rows:
+        total = total + cov
+        raw = " ".join(_fmt(c, 3) for c in cov.coverage(False))
+        cal = " ".join(_fmt(c, 3) for c in cov.coverage(True))
+        print(f"{name:<22} {cov.landmarks:>9}  {raw:>20}  {cal:>20}")
+    raw = " ".join(_fmt(c, 3) for c in total.coverage(False))
+    cal = " ".join(_fmt(c, 3) for c in total.coverage(True))
+    print(f"{'pooled':<22} {total.landmarks:>9}  {raw:>20}  {cal:>20}")
+    return total
+
+
+def run_scenarios(
+    args: argparse.Namespace,
+) -> tuple[dict[str, list[EpisodeResult]], TimingCoverage]:
     names = list(SCENARIOS) if args.scenario == "all" else [args.scenario]
     jobs = [(name, seed, args) for name in names for seed in args.seeds]
     if args.jobs > 1 and len(jobs) > 1:
@@ -190,7 +229,7 @@ def run_scenarios(args: argparse.Namespace) -> dict[str, list[EpisodeResult]]:
     seeds = " ".join(str(s) for s in args.seeds)
     for name in names:
         results = [
-            r for (n, _s, _a), (rs, _c) in zip(jobs, done, strict=True) if n == name for r in rs
+            r for (n, _s, _a), (rs, _c, _t) in zip(jobs, done, strict=True) if n == name for r in rs
         ]
         table(f"{name} (seeds {seeds})", results, args.threshold)
         per_scenario[name] = results
@@ -198,15 +237,25 @@ def run_scenarios(args: argparse.Namespace) -> dict[str, list[EpisodeResult]]:
         pooled: list[EpisodeResult] = []
         for name in names:
             rows = [
-                r for (n, _s, _a), (_r, cs) in zip(jobs, done, strict=True) if n == name for r in cs
+                r
+                for (n, _s, _a), (_r, cs, _t) in zip(jobs, done, strict=True)
+                if n == name
+                for r in cs
             ]
             catchup_table(f"{name} (seeds {seeds})", rows, args.threshold)
             pooled += rows
         catchup_table("pooled", pooled, args.threshold)
-    return per_scenario
+    timing: dict[str, TimingCoverage] = {}
+    for (name, _s, _a), (_r, _c, cov) in zip(jobs, done, strict=True):
+        timing[name] = timing.get(name, TimingCoverage()) + cov
+    if not _wants_timing(args):
+        return per_scenario, TimingCoverage()
+    return per_scenario, timing_table(list(timing.items()))
 
 
-def _house_job(seed: int) -> HouseReplay:
+def _house_job(job: tuple[int, str]) -> HouseReplay:
+    seed, mode = job
+    calibration.ENABLED = mode == "on"  # in each worker process
     timelines = couple_scenario_pair(seed)
     return replay_house(timelines, ModelConfig(timezone=timelines[0].tz))
 
@@ -215,9 +264,9 @@ def run_house(args: argparse.Namespace) -> list[tuple[int, HouseReplay]]:
     """A12: both partners of the couple scenario replayed as one house, per seed."""
     if args.jobs > 1 and len(args.seeds) > 1:
         with ProcessPoolExecutor(min(args.jobs, len(args.seeds))) as pool:
-            done = list(pool.map(_house_job, args.seeds))
+            done = list(pool.map(_house_job, [(s, args.calibration) for s in args.seeds]))
     else:
-        done = [_house_job(seed) for seed in args.seeds]
+        done = [_house_job((seed, args.calibration)) for seed in args.seeds]
     total = HouseReplay()
     print("\n== house (couple, both partners): co-arrival share and Brier of F(H)")
     print(
@@ -285,6 +334,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=0, help="worker processes (0: CPU count)")
     parser.add_argument("--reliability", action="store_true", help="print reliability tables")
     parser.add_argument(
+        "--calibration",
+        choices=["off", "on"],
+        default="on" if calibration.ENABLED else "off",
+        help="the per-person timing calibration (default: as shipped, "
+        f"{'on' if calibration.ENABLED else 'off'}); 'on' to see its effect",
+    )
+    parser.add_argument(
+        "--timing",
+        action="store_true",
+        help="scenarios: also the timing-calibration coverage table and CAL (informative "
+        "while the map is off; always with --calibration on)",
+    )
+    parser.add_argument(
         "--upgrade",
         action="store_true",
         help="scenarios: also the upgrade catch-up tables (always printed with --storage)",
@@ -300,6 +362,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "or A5 on the Murphy reliability (--storage, always printed)",
     )
     args = parser.parse_args(argv)
+    calibration.ENABLED = args.calibration == "on"
     if args.scenario and args.scenario != "all" and args.scenario not in SCENARIOS:
         parser.error(f"unknown scenario {args.scenario!r}; one of: all, {', '.join(SCENARIOS)}")
     if args.jobs <= 0:
@@ -325,7 +388,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.tzinfo = resolve_timezone(args.tz)
         except ValueError as err:
             parser.error(str(err))
-    per_scenario = run_scenarios(args) if args.scenario else {}
+    per_scenario, timing = run_scenarios(args) if args.scenario else ({}, TimingCoverage())
     pooled = [r for rs in per_scenario.values() for r in rs] if args.scenario else []
     if args.storage:
         pooled = run_storage(args)
@@ -350,6 +413,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return max(code, a5 if "thresholds" in args.check else 0)
     if "thresholds" in args.check:
         checks = acceptance(per_scenario)
+        if calibration.ENABLED:  # the coverage gate binds only what is served
+            checks += timing_checks(timing)
+        elif args.timing:
+            print("\n== CAL (informative: the timing calibration is not served)")
+            for c in timing_checks(timing):
+                verdict = "ok" if c.ok else "worse"
+                print(
+                    f"{c.id:<4} {c.scope:<22} {c.value:>8.4f} {c.reference:>8.4f} "
+                    f"{c.limit:>8.4f}  {verdict} (informative)"
+                )
         if args.scenario in ("all", "couple"):
             checks += house_checks(run_house(args))
         code = max(code, report_thresholds(checks))

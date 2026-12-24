@@ -3,52 +3,138 @@
     "step": {
       "user": {
         "title": "Homeward",
-        "description": "Wähle die zu verfolgenden Personen und die Zone, die das Zuhause darstellt.",
+        "description": "Wähle die Zone, die das Zuhause ist, und die Personen, die verfolgt werden. Jede Person wird ein Untereintrag mit eigenen Einstellungen, später änder- oder entfernbar; eine weitere Zuhause-Zone wird als eigener Eintrag hinzugefügt.",
         "data": {
           "persons": "Personen",
-          "home_zone": "Heimzone"
+          "home_zone": "Zuhause-Zone"
         },
         "data_description": {
-          "persons": "Person-Entitäten, deren Heimkehr vorhergesagt wird.",
-          "home_zone": "Als Zuhause verwendete Zone (Entfernung und Anwesenheit werden relativ zu ihr berechnet)."
+          "persons": "Personen-Entitäten, deren Rückkehr in dieses Zuhause vorhergesagt wird. Jede hat eigene Einstellungen; später hinzugefügte oder entfernte Personen starten das Lernen der anderen nicht neu.",
+          "home_zone": "Zone, die als dieses Zuhause gilt: Anwesenheit und GPS-Entfernung werden daran gemessen. Ein Eintrag pro Zone; später mit Neu konfigurieren änderbar."
+        }
+      },
+      "reconfigure": {
+        "title": "Zuhause-Zone ändern",
+        "description": "Diesen Eintrag auf eine andere Zone verschieben.",
+        "data": {
+          "home_zone": "Zuhause-Zone"
+        },
+        "data_description": {
+          "home_zone": "Zone, die als Zuhause gilt. Eine Änderung lädt die Integration neu: Die gelernten Gewohnheiten bleiben, und ab dann werden Anwesenheit und GPS-Entfernung an der neuen Zone gemessen (die gelernten GPS-Zellen gehören zur alten und passen sich mit der Zeit an)."
         }
       }
     },
     "error": {
-      "no_persons": "Wähle mindestens eine Person aus."
+      "no_persons": "Wähle mindestens eine Person."
     },
     "abort": {
-      "already_configured": "Homeward ist bereits eingerichtet."
+      "already_configured": "Diese Zone ist in Homeward bereits eingerichtet."
+    }
+  },
+  "config_subentries": {
+    "person": {
+      "entry_type": "Person",
+      "initiate_flow": {
+        "user": "Person hinzufügen",
+        "reconfigure": "Person bearbeiten"
+      },
+      "step": {
+        "user": {
+          "title": "Person hinzufügen",
+          "description": "Wähle eine Person und wie ihre Rückkehr vorhergesagt wird. Das Hinzufügen startet ihr Lernen (aus ihrem aufgezeichneten Verlauf), ohne die anderen zu berühren.",
+          "data": {
+            "person": "Person",
+            "gps": "GPS-Nutzung",
+            "day_type_calendars": "Persönliche Tagestyp-Kalender",
+            "day_type_sensors": "Persönliche Arbeitstag-Sensoren",
+            "day_type_sensors_inverted": "Persönliche Sensoren umkehren",
+            "trip_hours": "Persönliche Reiseschwelle"
+          },
+          "data_description": {
+            "person": "Die zu verfolgende Personen-Entität. Ihr Gerät und ihre Entitäten erscheinen sofort; wurde sie hier schon verfolgt, kehrt ihr gespeicherter Verlauf zurück.",
+            "gps": "Automatisch: Die GPS-Positionen der Person schärfen die Vorhersage während der Abwesenheit (Entfernung und Annäherung). Aus: Nur ihr Anwesenheitsverlauf wird genutzt; wähle das für einen Tracker ohne verlässliche Koordinaten. Eine Änderung startet nur diese Person neu.",
+            "day_type_calendars": "Zusätzliche Kalender (etwa Urlaub oder Schichten dieser Person), deren Termine den Tag nur für sie zum Ruhetag machen, zusätzlich zu den Quellen des Zuhauses. Eine Änderung startet nur diese Person neu; der aufgezeichnete Verlauf folgt beim nächsten Neutraining.",
+            "day_type_sensors": "Binärsensoren im Stil von Workday nur für diese Person: aus bedeutet Ruhetag für sie, zusätzlich zu den Quellen des Zuhauses. Eine Änderung startet nur diese Person neu; der aufgezeichnete Verlauf folgt beim nächsten Neutraining.",
+            "day_type_sensors_inverted": "Liest die Arbeitstag-Sensoren dieser Person umgekehrt: an bedeutet Ruhetag. Eine Änderung startet nur diese Person neu.",
+            "trip_hours": "Stunden, nach denen eine Abwesenheit dieser Person eine Reise ist; leer lassen für die Reiseschwelle des Zuhauses. Eine Änderung startet diese Person neu und berechnet ihre Scores neu."
+          }
+        },
+        "reconfigure": {
+          "title": "{person} bearbeiten",
+          "description": "Ändere, wie die Rückkehr dieser Person vorhergesagt wird. Speichern startet nur diese Person neu: Die anderen laufen weiter und nichts Gelerntes geht verloren.",
+          "data": {
+            "gps": "GPS-Nutzung",
+            "day_type_calendars": "Persönliche Tagestyp-Kalender",
+            "day_type_sensors": "Persönliche Arbeitstag-Sensoren",
+            "day_type_sensors_inverted": "Persönliche Sensoren umkehren",
+            "trip_hours": "Persönliche Reiseschwelle"
+          },
+          "data_description": {
+            "gps": "Automatisch: Die GPS-Positionen der Person schärfen die Vorhersage während der Abwesenheit (Entfernung und Annäherung). Aus: Nur ihr Anwesenheitsverlauf wird genutzt; wähle das für einen Tracker ohne verlässliche Koordinaten. Eine Änderung startet nur diese Person neu.",
+            "day_type_calendars": "Zusätzliche Kalender (etwa Urlaub oder Schichten dieser Person), deren Termine den Tag nur für sie zum Ruhetag machen, zusätzlich zu den Quellen des Zuhauses. Eine Änderung startet nur diese Person neu; der aufgezeichnete Verlauf folgt beim nächsten Neutraining.",
+            "day_type_sensors": "Binärsensoren im Stil von Workday nur für diese Person: aus bedeutet Ruhetag für sie, zusätzlich zu den Quellen des Zuhauses. Eine Änderung startet nur diese Person neu; der aufgezeichnete Verlauf folgt beim nächsten Neutraining.",
+            "day_type_sensors_inverted": "Liest die Arbeitstag-Sensoren dieser Person umgekehrt: an bedeutet Ruhetag. Eine Änderung startet nur diese Person neu.",
+            "trip_hours": "Stunden, nach denen eine Abwesenheit dieser Person eine Reise ist; leer lassen für die Reiseschwelle des Zuhauses. Eine Änderung startet diese Person neu und berechnet ihre Scores neu."
+          }
+        }
+      },
+      "error": {
+        "person_already_configured": "Diese Person wird für dieses Zuhause bereits verfolgt."
+      }
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Homeward-Optionen",
-        "data": {
-          "persons": "Personen",
-          "return_threshold": "Rückkehrschwelle",
-          "maturity_threshold": "Reifeschwelle",
-          "horizon_minutes": "Vorhersagehorizont",
-          "half_life_days": "Halbwertszeit des Verlaufs",
-          "update_interval_minutes": "Aktualisierungsintervall",
-          "holiday_calendar": "Feiertagskalender",
-          "arrival_quantile": "Ankunftsquantil"
-        },
-        "data_description": {
-          "persons": "Person-Entitäten, deren Heimkehr vorhergesagt wird.",
-          "return_threshold": "Wahrscheinlichkeit (0-1), ab der eine Person als heimkehrend gilt.",
-          "maturity_threshold": "Modellreife (0-1), die der automatische Modus braucht, um auf Live umzuschalten.",
-          "horizon_minutes": "Zeitfenster in Minuten, in dem eine Rückkehr vorhergesagt wird.",
-          "half_life_days": "Ältere Gewohnheiten zählen nach so vielen Tagen nur noch halb.",
-          "update_interval_minutes": "Wie oft die Vorhersagen neu berechnet werden, in Minuten.",
-          "holiday_calendar": "Optionaler Kalender, dessen Termine Feiertage markieren.",
-          "arrival_quantile": "Quantil (0-1) der ersten Ankunft, das der Sensor für die nächste Ankunft veröffentlicht. L Minuten davor vorzuheizen heißt heizen, sobald P(Ankunft innerhalb L) diesen Wert erreicht: niedriger = öfter warm, höher = mehr Ersparnis."
+        "description": "Einstellungen für das ganze Zuhause. Speichern lädt die Integration neu; nichts Gelerntes geht verloren.",
+        "sections": {
+          "basic": {
+            "name": "Grundlegend",
+            "description": "Die Einstellungen, die die meisten anpassen.",
+            "data": {
+              "horizon_minutes": "Vorhersagehorizont",
+              "return_threshold": "Rückkehrschwelle",
+              "arrival_quantile": "Ankunftsquantil",
+              "day_type_calendars": "Tagestyp-Kalender",
+              "day_type_sensors": "Arbeitstag-Sensoren",
+              "day_type_sensors_inverted": "Arbeitstag-Sensoren umkehren"
+            },
+            "data_description": {
+              "horizon_minutes": "Zeitfenster in Minuten, in dem eine Rückkehr vorhergesagt wird (Standard 90). Eine Änderung berechnet die Reife-Scores nach dem Neuladen für das neue Fenster neu, Reife und Modus können sich also ändern.",
+              "return_threshold": "Wahrscheinlichkeit (0-1), ab der eine Person als zurückkehrend gilt (Standard 0,6). Höher: seltenere, sicherere und spätere Meldungen; niedriger: frühere Meldungen und mehr Fehlalarme. Die Reife wird an der neuen Schwelle neu berechnet.",
+              "arrival_quantile": "Quantil (0-1) der ersten Ankunft zu Hause, das der Sensor der nächsten Ankunft veröffentlicht (Standard 0,25). Einen Raum L Minuten vorher vorzuheizen heißt zu heizen, wenn P(Ankunft innerhalb L) diesen Wert erreicht: niedriger = öfter warm, höher = mehr Ersparnis. Eine Änderung verschiebt die Zeit dieses Sensors sofort.",
+              "day_type_calendars": "Kalender, deren Termine Ruhetage (Feiertage, Urlaub) für alle in diesem Zuhause markieren. Hat einer davon bei der Abfahrt einen Termin, ist der Tag ein Ruhetag; eine Änderung gilt für neue Abwesenheiten und für den aufgezeichneten Verlauf beim nächsten Start oder Neutraining.",
+              "day_type_sensors": "Binärsensoren im Stil von Workday für alle in diesem Zuhause: aus bedeutet Ruhetag. Mit den Kalendern kombiniert (jede Quelle, die Ruhe meldet, gewinnt); Wochenenden bleiben Ruhetage. Eine Änderung gilt für neue Abwesenheiten und für den aufgezeichneten Verlauf beim nächsten Start oder Neutraining.",
+              "day_type_sensors_inverted": "Liest die Arbeitstag-Sensoren umgekehrt: an bedeutet Ruhetag. Eine Änderung gilt für neue Abwesenheiten und für den aufgezeichneten Verlauf beim nächsten Start oder Neutraining."
+            }
+          },
+          "advanced": {
+            "name": "Erweitert",
+            "description": "Selten nötig: Die Standardwerte passen für die meisten.",
+            "data": {
+              "maturity_threshold": "Reifeschwelle",
+              "trip_hours": "Reiseschwelle",
+              "update_interval_minutes": "Aktualisierungsintervall",
+              "short_memory_half_life_days": "Halbwertszeit des Kurzzeitgedächtnisses"
+            },
+            "data_description": {
+              "maturity_threshold": "Modellreife (0-1), die eine Person braucht, bevor der automatische Modus auf aktiv wechselt (Standard 0,7). Niedriger: früher aktiv, mit weniger Belegen; höher: länger im Lernmodus. Nur der Modus ändert sich, nicht das Gelernte.",
+              "trip_hours": "Abwesenheiten, die länger als so viele Stunden dauern, sind Reisen (Standard 36): Sie bleiben aus den täglichen Gewohnheiten heraus und schalten den Auf-Reisen-Sensor ein. Eine Änderung gilt für Abwesenheiten, die danach enden (gespeicherte behalten ihre Art), und berechnet die Scores nach dem Neuladen neu. Jede Person kann sie überschreiben.",
+              "update_interval_minutes": "Wie oft (in Minuten) die Vorhersagen neu berechnet werden (Standard 2). Kürzer: frischere Werte, etwas mehr CPU. Anwesenheitsänderungen werden immer sofort verarbeitet.",
+              "short_memory_half_life_days": "In den Gewohnheiten mit Kurzzeitgedächtnis zählt eine Abwesenheit nach so vielen beobachteten Tagen nur noch halb (Tage mit einer Abfahrt: Zeit außer Haus lässt das Gedächtnis nicht altern; Standard 30). Niedriger: folgt einer neuen Routine schneller, aber unruhiger; höher: stabiler. Eine Änderung berechnet die Scores nach dem Neuladen neu."
+            }
+          }
         }
       }
-    },
-    "error": {
-      "no_persons": "Wähle mindestens eine Person aus."
+    }
+  },
+  "selector": {
+    "gps": {
+      "options": {
+        "auto": "Automatisch",
+        "off": "Aus"
+      }
     }
   },
   "device": {
@@ -63,6 +149,9 @@
       },
       "house_someone_returning": {
         "name": "Jemand kommt heim"
+      },
+      "on_trip": {
+        "name": "Auf Reise"
       }
     },
     "select": {
@@ -99,6 +188,14 @@
       },
       "house_expected_absence": {
         "name": "Erwartete Abwesenheit"
+      },
+      "arrival": {
+        "name": "Ankunft"
+      }
+    },
+    "datetime": {
+      "house_expected_return": {
+        "name": "Erwartete Rückkehr"
       }
     }
   },
@@ -126,6 +223,42 @@
     "export_diagnostics": {
       "name": "Diagnose exportieren",
       "description": "Schreibt eine JSON-Diagnosedatei in den Konfigurationsordner."
+    },
+    "exclude_absences": {
+      "name": "Abwesenheiten ausschließen",
+      "description": "Nimmt die in einem Zeitraum begonnenen Abwesenheiten aus dem Lernen heraus (ein Krankenhausaufenthalt, Gäste mit einem Tracker). Sie bleiben gespeichert und können wieder einbezogen werden. Eine noch laufende Abwesenheit ist nicht betroffen: nach der Rückkehr der Person erneut aufrufen.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "Personen, deren Abwesenheiten ausgeschlossen werden."
+        },
+        "start": {
+          "name": "Beginn",
+          "description": "Abwesenheiten, die ab diesem Zeitpunkt begonnen haben."
+        },
+        "end": {
+          "name": "Ende",
+          "description": "Abwesenheiten, die vor diesem Zeitpunkt begonnen haben."
+        }
+      }
+    },
+    "include_absences": {
+      "name": "Abwesenheiten einbeziehen",
+      "description": "Macht einen Ausschluss rückgängig: Die im Zeitraum begonnenen Abwesenheiten zählen wieder, mit ihren bisherigen Bewertungen.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "Personen, deren Abwesenheiten wieder einbezogen werden."
+        },
+        "start": {
+          "name": "Beginn",
+          "description": "Abwesenheiten, die ab diesem Zeitpunkt begonnen haben."
+        },
+        "end": {
+          "name": "Ende",
+          "description": "Abwesenheiten, die vor diesem Zeitpunkt begonnen haben."
+        }
+      }
     }
   },
   "exceptions": {
@@ -137,6 +270,9 @@
     },
     "update_failed": {
       "message": "Vorhersage für {person} fehlgeschlagen: {error}"
+    },
+    "bad_range": {
+      "message": "Der Beginn muss vor dem Ende liegen."
     }
   },
   "issues": {
@@ -147,6 +283,10 @@
     "home_zone_missing": {
       "title": "Heimzone {zone} nicht gefunden",
       "description": "Die in Homeward konfigurierte Heimzone `{zone}` existiert nicht oder hat keine Koordinaten. Ohne sie lässt sich die Entfernung nach Hause nicht messen, daher wird keine GPS-Information genutzt, und mit einer anderen Zone als `zone.home` kann niemand als zu Hause erkannt werden.\n\nLege die Zone neu an oder konfiguriere Homeward mit einer vorhandenen Zone. Die Warnung verschwindet, sobald die Zone Koordinaten hat."
+    },
+    "stored_person_unreadable": {
+      "title": "Gespeicherte Daten von {person} nicht lesbar",
+      "description": "Homeward konnte die gespeicherten Lerndaten von {person} (`{entity_id}`) nicht lesen. Die unlesbaren Daten werden unverändert in der Speicherdatei beiseitegelegt, und {person} beginnt neu mit dem Verlauf des Recorders: Vorhersagen und Reife werden aus den dort gefundenen Abwesenheiten neu aufgebaut.\n\nSonst ist nichts nötig. Wenn du eine Sicherung von vor dem Problem hast, bringt deren Wiederherstellung die alten Daten zurück. Du kannst diese Warnung ignorieren."
     }
   }
 }

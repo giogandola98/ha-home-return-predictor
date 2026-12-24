@@ -26,6 +26,9 @@ class ModelConfig:
     timezone: tzinfo | None = None  # None -> use each datetime's own tzinfo
     min_absence_minutes: float = 10.0
     trip_absence_hours: float = 36.0
+    # Half-life of the short-memory experts, in observed days (spec §4.10 Advanced);
+    # ``half_life_days`` above is retired (0.6.0) and shapes nothing.
+    short_memory_half_life_days: float = 30.0
     max_fix_accuracy_m: float = 250.0
     regression_window_minutes: float = 10.0
 

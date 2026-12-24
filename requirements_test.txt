@@ -1,3 +1,5 @@
 pytest-homeassistant-custom-component
 ruff
 pytest-xdist
+# pytest-homeassistant-custom-component patches habluetooth.util.recover_adapter, removed in 10.0
+habluetooth<10

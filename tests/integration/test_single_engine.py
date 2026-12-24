@@ -137,16 +137,18 @@ async def test_options_flow_hides_and_keeps_the_retired_option(
     await hass.async_block_till_done()
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
-    assert CONF_ENABLE_CHALLENGER not in {str(k) for k in result["data_schema"].schema}
+    shown = {str(k) for sect in result["data_schema"].schema.values() for k in sect.schema.schema}
+    assert CONF_ENABLE_CHALLENGER not in shown
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {
-            CONF_PERSONS: [ALICE, BOB],
-            "return_threshold": 0.6,
-            "maturity_threshold": 0.7,
-            "horizon_minutes": 90,
-            "half_life_days": 28,
-            "update_interval_minutes": 2,
+            "basic": {"return_threshold": 0.6, "horizon_minutes": 90, "arrival_quantile": 0.25},
+            "advanced": {
+                "maturity_threshold": 0.7,
+                "trip_hours": 36,
+                "update_interval_minutes": 2,
+                "short_memory_half_life_days": 30,
+            },
         },
     )
     await hass.async_block_till_done()

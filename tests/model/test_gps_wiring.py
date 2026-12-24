@@ -394,4 +394,8 @@ def test_the_warm_up_offsets_use_the_habits_before_the_absence() -> None:
     p = Habit(history, CONFIG.timezone).distribution(
         Situation(left_at, ts, kind_of_day), job.weights
     )
+    # on the habits as served: the timing calibration of the replayed window (16b)
+    from hrp_core.calibration import fit_calibration
+
+    p = fit_calibration([*job.kept_pits, *(r.pit for r in result.records)]).apply(p)
     assert result.gps[-1] == (cell, pytest.approx(habit_offset(p.cdf(90.0))), returned)

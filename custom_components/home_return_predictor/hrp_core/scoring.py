@@ -82,6 +82,9 @@ class ScoreRecord:
     encoding): the alarm rule falls back to them when nothing was served.
     ``q25_n`` counts the landmarks where a q25 of the arrival was published while the
     absence ran, ``q25_hits`` those where the arrival came earlier than it.
+    ``pit`` holds the habit distribution's CDF at the arrival at each landmark (the
+    PIT, same byte encoding; ``calibration``), None when the habit predictor cannot
+    give it (evaluation baselines) or the record comes from an older store.
     """
 
     index: int
@@ -92,6 +95,7 @@ class ScoreRecord:
     habit: bytes | None = None
     q25_hits: int = 0
     q25_n: int = 0
+    pit: bytes | None = None
 
 
 def to_absence(episode: Episode, tz: tzinfo | None = None) -> AbsenceEpisode:
@@ -153,11 +157,20 @@ def _score(
         def base(_history: Sequence[AbsenceEpisode], left_at: datetime, now: datetime) -> float:
             return duration_only.from_pools(pools[0], pools[1], left_at, now)
 
+    # the horizon probability and the PIT of the arrival from one habit mixture
+    both = getattr(habit, "probabilities", None)
     habit_sum = base_sum = 0.0
     habit_probs: list[float] = []
+    pits: list[float] = []
     for t in times:
-        y = 1.0 if minutes_between(t, episode.returned_at) <= horizon_min else 0.0
-        p = checked_probability("habit", habit(history, episode.left_at, t), t)
+        remaining = minutes_between(t, episode.returned_at)
+        y = 1.0 if remaining <= horizon_min else 0.0
+        if both is not None:
+            raw, u = both(history, episode.left_at, t, (horizon_min, remaining))
+            pits.append(u)
+        else:
+            raw = habit(history, episode.left_at, t)
+        p = checked_probability("habit", raw, t)
         habit_probs.append(p)
         habit_sum += (p - y) ** 2
         base_sum += (base(history, episode.left_at, t) - y) ** 2
@@ -168,6 +181,7 @@ def _score(
         base_sum,
         served,
         encode_served(habit_probs),
+        pit=encode_served(pits) if both is not None else None,
     )
 
 

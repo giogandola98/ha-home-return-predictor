@@ -312,3 +312,93 @@ async def async_load_holidays(
         for day in _event_dates(event):
             holidays.add(datetime.combine(day, time.min, tzinfo=tz))
     return sorted(holidays)
+
+
+# A workday-style sensor flips around midnight: its state at local noon is the day's.
+SENSOR_DAY_TIME = time(12, 0)
+
+
+def sensor_rest_dates(
+    changes: Iterable[tuple[datetime, str]],
+    first: date,
+    last: date,
+    inverted: bool = False,
+    tz: Any = None,
+) -> set[date]:
+    """Local dates in ``[first, last]`` that a workday-style sensor made rest.
+
+    ``changes``: ``(when, state)`` of the sensor, any order. A date is rest when the
+    state in force at local noon is ``off`` (``on`` when ``inverted``); unknown and
+    unavailable say nothing.
+    """
+    rest_state = "on" if inverted else "off"
+    rows = sorted(changes, key=lambda row: row[0])
+    tz = tz or dt_util.get_default_time_zone()
+    out: set[date] = set()
+    i, current = 0, None
+    day = first
+    while day <= last:
+        noon = datetime.combine(day, SENSOR_DAY_TIME, tzinfo=tz)
+        while i < len(rows) and rows[i][0] <= noon:
+            current = rows[i][1]
+            i += 1
+        if current == rest_state:
+            out.add(day)
+        day += timedelta(days=1)
+    return out
+
+
+def _fetch_changes(
+    hass: HomeAssistant, entity_id: str, start: datetime, end: datetime
+) -> list[tuple[datetime, str]]:
+    """``(last_changed, state)`` rows of one entity (recorder executor)."""
+    from homeassistant.components.recorder import history
+
+    result = history.get_significant_states(
+        hass,
+        start,
+        end,
+        entity_ids=[entity_id],
+        include_start_time_state=True,
+        significant_changes_only=False,
+        minimal_response=False,
+        no_attributes=True,
+    )
+    return [(s.last_changed, s.state) for s in result.get(entity_id, []) if isinstance(s, State)]
+
+
+async def async_load_rest_days(
+    hass: HomeAssistant,
+    calendars: Iterable[str],
+    sensors: Iterable[str],
+    inverted: bool,
+    days: int,
+) -> list[datetime]:
+    """Local midnights of the rest days of the last ``days`` days (spec §4.5).
+
+    The union (OR) of every calendar's event days (``calendar.get_events``) and of
+    the days a workday-style sensor was off at noon (the recorder; no recorder or an
+    unreadable sensor: no days from it). Used to stamp the recorder history.
+    """
+    rest: set[datetime] = set()
+    for calendar_id in calendars:
+        rest.update(await async_load_holidays(hass, calendar_id, days))
+    sensors = list(sensors)
+    if sensors and "recorder" in hass.config.components:
+        from homeassistant.components.recorder import get_instance
+
+        tz = dt_util.get_default_time_zone()
+        end = dt_util.utcnow()
+        start = end - timedelta(days=days)
+        first, last = dt_util.as_local(start).date(), dt_util.as_local(end).date()
+        for entity_id in sensors:
+            try:
+                changes = await get_instance(hass).async_add_executor_job(
+                    _fetch_changes, hass, entity_id, start, end
+                )
+            except Exception as err:  # noqa: BLE001 - any recorder error: no days from it
+                _LOGGER.warning("Could not read the history of %s: %s", entity_id, err)
+                continue
+            for day in sensor_rest_dates(changes, first, last, inverted, tz):
+                rest.add(datetime.combine(day, time.min, tzinfo=tz))
+    return sorted(rest)
