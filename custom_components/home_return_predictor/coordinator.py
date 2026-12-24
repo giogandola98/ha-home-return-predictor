@@ -1506,6 +1506,11 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         runtime = self.persons[person_id]
         return await self._async_model_job(runtime, runtime.model.episode_counts)
 
+    async def async_timing_calibration(self, person_id: str) -> dict[str, Any]:
+        """The person's timing calibration state (diagnostics; under the person lock)."""
+        runtime = self.persons[person_id]
+        return await self._async_model_job(runtime, runtime.model.calibration_state)
+
     async def async_score_records(self, person_id: str) -> list[Any]:
         """Score records of the maturity window, oldest first (under the person lock)."""
         runtime = self.persons[person_id]

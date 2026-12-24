@@ -994,6 +994,11 @@ class PersonModel:
             )
         return self._calibration[1]
 
+    def calibration_state(self) -> dict[str, Any]:
+        """Diagnostics: the map the window's PITs give, also while it is not served
+        (``calibration.ENABLED`` off: ``enabled`` says so)."""
+        return fit_calibration((r.pit for r in self.records()), enabled=True).as_dict()
+
     # ------------------------------------------------------------- persistence
     def to_dict(self) -> dict[str, Any]:
         """JSON-safe blocks of the schema-v3 person (see the module docstring)."""

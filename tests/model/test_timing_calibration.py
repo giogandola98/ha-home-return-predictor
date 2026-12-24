@@ -183,3 +183,16 @@ def test_records_without_pit_are_skipped() -> None:
     model = _model()
     stripped = [replace(r, pit=None) for r in model.records()]
     assert fit_calibration(r.pit for r in stripped).is_identity
+
+
+def test_diagnostics_show_the_map_also_while_it_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _model()
+    on = model.calibration_state()
+    monkeypatch.setattr(calibration_module, "ENABLED", False)
+    off = model.calibration_state()
+    assert on["enabled"] is True and off["enabled"] is False
+    assert {k: v for k, v in off.items() if k != "enabled"} == {
+        k: v for k, v in on.items() if k != "enabled"
+    }
+    assert off["weight"] == 1.0 and off["max_deviation"] > 0
+    assert model.calibration().is_identity  # not served

@@ -21,9 +21,13 @@ The map (``Calibration``):
   end segments' slopes (``G(0) = 0``, ``G(1) = 1``); the slopes are bounded to
   ``[SLOPE_MIN, SLOPE_MAX]``, so ``G`` is bounded and strictly monotone.
 
-``ENABLED`` switches the map off (the identity) without touching what is stored. A
-pure function of the PIT bytes of the score records: a reset, an exclusion and an
-inclusion act on it exactly as they act on the records. Standard library only.
+``ENABLED`` (off by default) switches the map on; off it is the identity, and the PIT
+bytes are still scored and stored, so switching it on needs no replay. It ships off
+because on the private real-data check it did not clear the "no worse anywhere" bar:
+the house Brier improved, the pooled per-person Brier did not (by less than its
+reporting precision). A pure function of the PIT bytes of the score records: a reset,
+an exclusion and an inclusion act on it exactly as they act on the records. Standard
+library only.
 """
 
 from __future__ import annotations
@@ -46,7 +50,7 @@ __all__ = [
     "fit_calibration",
 ]
 
-ENABLED = True
+ENABLED = False  # see the module docstring
 LEVELS: tuple[float, ...] = (0.25, 0.5, 0.75)
 FULL_WEIGHT_ABSENCES = 20
 NOISE_Z = 2.0

@@ -33,3 +33,9 @@ async def test_diagnostics(hass: HomeAssistant, loaded_entry: MockConfigEntry) -
     assert alice["active_model"] == "ensemble"
     assert data["storage_schema"] == 3
     assert "challenger" not in data
+    # Task 16b: the timing calibration state (identity without scored absences)
+    timing = alice["timing_calibration"]
+    assert timing["enabled"] is False  # shipped off (calibration.ENABLED)
+    assert timing["absences"] == 0 and timing["weight"] == 0.0
+    assert timing["knots"] == timing["levels"] == [0.25, 0.5, 0.75]
+    assert timing["max_deviation"] == 0.0

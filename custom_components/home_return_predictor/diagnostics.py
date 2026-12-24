@@ -99,6 +99,7 @@ async def async_get_config_entry_diagnostics(
             "last_prediction": _prediction(prediction) if prediction else None,
             "ensemble_weights": (snapshot.get("ensemble") or {}).get("w"),
             "score_records": [_record(r) for r in records[-DIAGNOSTICS_SCORE_RECORDS:]],
+            "timing_calibration": await coordinator.async_timing_calibration(person_id),
             "open_landmarks": _sampled(snapshot.get("open")),
             "gps_calibration": {
                 "cells": _cells(gps.get("cells")),

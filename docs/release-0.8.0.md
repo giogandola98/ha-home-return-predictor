@@ -101,6 +101,37 @@ they happened (the weights through a bounded update, the cells through at most o
 observation each per approach). An absence still in progress is not affected: exclude
 it once it has ended.
 
+### Timing calibration per person (prepared, not active)
+
+A person's habits can run early or late, or be too wide: the arrival then comes
+before the published first quartile (q25) more or less often than one time in four.
+0.8.0 prepares a per-person correction of the arrival distribution, learnt from the
+absences already scored, **but does not apply it yet**:
+
+- At every 10-minute landmark of a scored absence, Homeward now notes where the real
+  arrival fell in the habit distribution of that moment (its *PIT*, a number from 0
+  to 1; a calibrated person spreads them evenly). They are an extra column of the
+  score records (`scores.u`). A store of 0.7.0 or 0.5.0 has none: the first start
+  replays the score window once in the background (served values and q25 counts are
+  kept), as after any habit change.
+- From the last 60 scored absences a monotone map of the distribution can be learnt
+  that puts the arrivals back at their nominal share before q25, q50 and q75. With
+  few absences it stays close to doing nothing (full weight at 20 scored absences),
+  and the part of a gap that the noise of the data can explain is never corrected.
+  Applied, it would act on the habits before the GPS evidence and before the house
+  is combined, so every number would still come from one distribution.
+- Why not active: it brings the quantiles closer to their nominal coverage, but the
+  near-term probability (`F(horizon)`, what the return threshold reads) does not
+  always improve with it. On the synthetic scenarios it fails the reliability gate
+  in one bin, and on a private real-data check it did not leave every score
+  better. A later release can switch it on without any replay: the PITs are already
+  stored.
+- Diagnostics show the state per person (`timing_calibration`: on or off, the knots,
+  the raw coverage of q25/q50/q75, how many absences, the weight, the largest change
+  it would make) and `calibration_weight` in the reason of the last prediction.
+- A `reset` forgets it with the records; `exclude_absences` and `include_absences`
+  act on it exactly as on the records.
+
 ### Smaller changes
 
 - A person whose prediction keeps failing no longer stops the co-arrival counting of
@@ -113,8 +144,19 @@ it once it has ended.
 ## Numbers
 
 `python scripts/evaluate.py --scenario all --check baseline thresholds` (seeds 1–3, the
-CI gate) is unchanged from 0.7.0: the evaluation replays the habits and the house, and
-neither the day-type sources, the trip sensor nor the announced return enter it.
+CI gate) is unchanged from 0.7.0: the day-type sources, the trip sensor and the
+announced return do not enter it, and the timing calibration is off. A new table
+gives the share of arrivals before the habits' q25 / q50 / q75, raw and with the map
+(measured even while it is off). Pooled over the scenarios:
+
+| | q25 | q50 | q75 |
+|---|---|---|---|
+| raw habits | 0.111 | 0.433 | 0.860 |
+| with the map | 0.198 | 0.445 | 0.804 |
+
+`--calibration on` serves the map: the pooled Brier goes from 0.0475 to 0.0470 and the
+house q25 coverage of the couple from 0.093 to 0.168, but the reliability bin
+[0.14, 0.29) fails A5 (predicted 0.220, observed 0.335).
 
 ## Upgrading
 
@@ -134,6 +176,8 @@ Both read a 0.8.0 store: install the older release and restart Home Assistant.
   removes that person's shift (and everything else learnt for them).
 - The day-type options are ignored; the first day-type calendar is also saved as the
   old *Holiday calendar*, so 0.7.0 keeps one of them.
+- The PIT column of the timing calibration (`scores.u`) is dropped on the first
+  save; upgrading again replays the score window once to learn it back.
 - `binary_sensor.<person>_on_trip` and `datetime.house_expected_return` become
   unavailable; remove them from the entity settings if you do not upgrade again.
 
