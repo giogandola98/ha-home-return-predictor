@@ -45,14 +45,20 @@ async def async_setup_entry(
 ) -> None:
     """Set up sensors."""
     coordinator = entry.runtime_data
-    entities: list[SensorEntity] = []
-    for person_id in coordinator.person_ids:
-        entities += [
-            ReturnProbabilitySensor(coordinator, person_id),
-            ReturnEtaSensor(coordinator, person_id),
-            ModelMaturitySensor(coordinator, person_id),
-            ReturnReasonSensor(coordinator, person_id),
-        ]
+
+    def persons(person_ids: list[str]) -> list[SensorEntity]:
+        entities: list[SensorEntity] = []
+        for person_id in person_ids:
+            entities += [
+                ReturnProbabilitySensor(coordinator, person_id),
+                ReturnEtaSensor(coordinator, person_id),
+                ModelMaturitySensor(coordinator, person_id),
+                ReturnReasonSensor(coordinator, person_id),
+            ]
+        return entities
+
+    coordinator.async_add_entity_adder(lambda ids: async_add_entities(persons(ids)))
+    entities = persons(coordinator.person_ids)
     entities += [
         HouseReturnProbabilitySensor(coordinator),
         HouseNextReturnEtaSensor(coordinator),

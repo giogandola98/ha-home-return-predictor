@@ -47,6 +47,16 @@ class HRPPersonEntity(HRPEntity):
             entry_type=DeviceEntryType.SERVICE,
         )
 
+    async def async_added_to_hass(self) -> None:
+        """Register with the coordinator (removed with the person, spec §4.10)."""
+        await super().async_added_to_hass()
+        self.coordinator.async_track_person_entity(self.person_id, self, True)
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Unregister from the coordinator."""
+        self.coordinator.async_track_person_entity(self.person_id, self, False)
+        await super().async_will_remove_from_hass()
+
     @property
     def runtime(self) -> PersonRuntime:
         """Runtime state of the person."""

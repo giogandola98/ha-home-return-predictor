@@ -3,14 +3,24 @@
     "step": {
       "user": {
         "title": "Homeward",
-        "description": "Choose the people to track and the zone that represents home.",
+        "description": "Choose the zone that is home and the people to track. Each person becomes a sub-entry with their own settings, which you can edit or remove later; another home zone is added as a separate entry.",
         "data": {
           "persons": "People",
           "home_zone": "Home zone"
         },
         "data_description": {
-          "persons": "Person entities whose return home will be predicted.",
-          "home_zone": "Zone used as home (distance and presence are computed against it)."
+          "persons": "Person entities whose return to this home is predicted. Each one gets their own settings; people added or removed later do not restart the others' learning.",
+          "home_zone": "Zone that counts as this home: presence and GPS distance are measured against it. One entry per zone; change it later with Reconfigure."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the home zone",
+        "description": "Move this entry to another zone.",
+        "data": {
+          "home_zone": "Home zone"
+        },
+        "data_description": {
+          "home_zone": "Zone that counts as home. Changing it reloads the integration: the learnt habits are kept, and from then on presence and GPS distance are measured against the new zone (the learnt GPS cells belong to the old one and adapt over time)."
         }
       }
     },
@@ -18,41 +28,113 @@
       "no_persons": "Select at least one person."
     },
     "abort": {
-      "already_configured": "Homeward is already configured."
+      "already_configured": "This zone is already configured in Homeward."
+    }
+  },
+  "config_subentries": {
+    "person": {
+      "entry_type": "Person",
+      "initiate_flow": {
+        "user": "Add person",
+        "reconfigure": "Edit person"
+      },
+      "step": {
+        "user": {
+          "title": "Add a person",
+          "description": "Pick a person and how their return is predicted. Adding someone starts their learning (from their recorded history) without touching the others.",
+          "data": {
+            "person": "Person",
+            "gps": "GPS use",
+            "day_type_calendars": "Personal day-type calendars",
+            "day_type_sensors": "Personal workday sensors",
+            "day_type_sensors_inverted": "Invert personal workday sensors",
+            "trip_hours": "Trip threshold override"
+          },
+          "data_description": {
+            "person": "The person entity to track. Their device and entities appear at once; if they were tracked here before, their stored history comes back.",
+            "gps": "Auto: the person's GPS fixes sharpen the prediction while away (distance and approach). Off: only their presence history is used; pick it for a tracker without reliable coordinates. Changing it restarts this person only.",
+            "day_type_calendars": "Extra calendars (this person's leave or shifts, say) whose events make the day a rest day for this person only, on top of the home's sources. Changing them restarts this person only; the recorded history follows at the next retrain.",
+            "day_type_sensors": "Workday-style binary sensors for this person only: off means a rest day for them, on top of the home's sources. Changing them restarts this person only; the recorded history follows at the next retrain.",
+            "day_type_sensors_inverted": "Read this person's workday sensors the other way round: on means a rest day. Changing it restarts this person only.",
+            "trip_hours": "Hours after which this person's absence is a trip; leave empty to use the home's trip threshold. Changing it restarts this person and replays their scores."
+          }
+        },
+        "reconfigure": {
+          "title": "Edit {person}",
+          "description": "Change how this person's return is predicted. Saving restarts this person only: the others keep running and nothing learnt is lost.",
+          "data": {
+            "gps": "GPS use",
+            "day_type_calendars": "Personal day-type calendars",
+            "day_type_sensors": "Personal workday sensors",
+            "day_type_sensors_inverted": "Invert personal workday sensors",
+            "trip_hours": "Trip threshold override"
+          },
+          "data_description": {
+            "gps": "Auto: the person's GPS fixes sharpen the prediction while away (distance and approach). Off: only their presence history is used; pick it for a tracker without reliable coordinates. Changing it restarts this person only.",
+            "day_type_calendars": "Extra calendars (this person's leave or shifts, say) whose events make the day a rest day for this person only, on top of the home's sources. Changing them restarts this person only; the recorded history follows at the next retrain.",
+            "day_type_sensors": "Workday-style binary sensors for this person only: off means a rest day for them, on top of the home's sources. Changing them restarts this person only; the recorded history follows at the next retrain.",
+            "day_type_sensors_inverted": "Read this person's workday sensors the other way round: on means a rest day. Changing it restarts this person only.",
+            "trip_hours": "Hours after which this person's absence is a trip; leave empty to use the home's trip threshold. Changing it restarts this person and replays their scores."
+          }
+        }
+      },
+      "error": {
+        "person_already_configured": "This person is already tracked for this home."
+      }
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Homeward options",
-        "data": {
-          "persons": "People",
-          "return_threshold": "Return threshold",
-          "maturity_threshold": "Maturity threshold",
-          "horizon_minutes": "Prediction horizon",
-          "half_life_days": "History half-life",
-          "update_interval_minutes": "Update interval",
-          "day_type_calendars": "Day-type calendars",
-          "day_type_sensors": "Workday sensors",
-          "day_type_sensors_inverted": "Invert workday sensors",
-          "arrival_quantile": "Arrival quantile"
-        },
-        "data_description": {
-          "persons": "Person entities whose return home will be predicted.",
-          "return_threshold": "Probability (0-1) above which a person is considered returning.",
-          "maturity_threshold": "Model maturity (0-1) required for automatic mode to switch to live.",
-          "horizon_minutes": "Window, in minutes, within which a return is predicted.",
-          "half_life_days": "Older habits weigh half after this many days.",
-          "update_interval_minutes": "How often predictions are recomputed, in minutes.",
-          "day_type_calendars": "Calendars whose events mark rest days (holidays, leave). Any one of them with an event at the departure makes that day rest; changing them affects new absences, and the recorder history at the next start or retrain.",
-          "day_type_sensors": "Workday-style binary sensors: off means a rest day. Combined with the calendars (any source that says rest wins); weekends stay rest days.",
-          "day_type_sensors_inverted": "Read the workday sensors the other way round: on means a rest day.",
-          "arrival_quantile": "Quantile (0-1) of the first arrival home published by the next-arrival sensor. Preheating a room L minutes before it means heating when P(arrival within L) reaches this value: lower = warm more often, higher = save more."
+        "description": "Settings for the whole home. Saving reloads the integration; nothing learnt is lost.",
+        "sections": {
+          "basic": {
+            "name": "Basic",
+            "description": "The settings most homes adjust.",
+            "data": {
+              "horizon_minutes": "Prediction horizon",
+              "return_threshold": "Return threshold",
+              "arrival_quantile": "Arrival quantile",
+              "day_type_calendars": "Day-type calendars",
+              "day_type_sensors": "Workday sensors",
+              "day_type_sensors_inverted": "Invert workday sensors"
+            },
+            "data_description": {
+              "horizon_minutes": "Window, in minutes, within which a return is predicted (default 90). Changing it replays the maturity scores for the new window after the reload, so maturity and mode may change.",
+              "return_threshold": "Probability (0-1) from which a person counts as returning (default 0.6). Higher: fewer, surer and later alerts; lower: earlier alerts and more false alarms. Maturity is recomputed at the new threshold.",
+              "arrival_quantile": "Quantile (0-1) of the first arrival home published by the next-arrival sensor (default 0.25). Preheating a room L minutes before it means heating when P(arrival within L) reaches this value: lower = warm more often, higher = save more. Changing it moves that sensor's time at once.",
+              "day_type_calendars": "Calendars whose events mark rest days (holidays, leave) for everyone in this home. Any one of them with an event at the departure makes that day rest; changing them affects new absences, and the recorded history at the next start or retrain.",
+              "day_type_sensors": "Workday-style binary sensors for everyone in this home: off means a rest day. Combined with the calendars (any source that says rest wins); weekends stay rest days. Changing them affects new absences, and the recorded history at the next start or retrain.",
+              "day_type_sensors_inverted": "Read the workday sensors the other way round: on means a rest day. Changing it affects new absences, and the recorded history at the next start or retrain."
+            }
+          },
+          "advanced": {
+            "name": "Advanced",
+            "description": "Rarely needed: the defaults suit most homes.",
+            "data": {
+              "maturity_threshold": "Maturity threshold",
+              "trip_hours": "Trip threshold",
+              "update_interval_minutes": "Update interval",
+              "short_memory_half_life_days": "Short-memory half-life"
+            },
+            "data_description": {
+              "maturity_threshold": "Model maturity (0-1) a person needs before automatic mode goes live (default 0.7). Lower: live sooner, on less evidence; higher: learning for longer. Only the mode changes, not what is learnt.",
+              "trip_hours": "Absences longer than this many hours are trips (default 36): they stay out of the daily habits and turn the on-trip sensor on. Changing it applies to the absences that end from then on (stored ones keep their kind) and replays the scores after the reload. A person can override it.",
+              "update_interval_minutes": "How often, in minutes, predictions are recomputed (default 2). Shorter: fresher values, a little more CPU. Presence changes are always handled at once.",
+              "short_memory_half_life_days": "In the short-memory habits an absence weighs half after this many observed days (days with a departure: time away does not age the memory; default 30). Lower: follows a new routine faster but is noisier; higher: steadier. Changing it replays the scores after the reload."
+            }
+          }
         }
       }
-    },
-    "error": {
-      "no_persons": "Select at least one person."
+    }
+  },
+  "selector": {
+    "gps": {
+      "options": {
+        "auto": "Auto",
+        "off": "Off"
+      }
     }
   },
   "device": {

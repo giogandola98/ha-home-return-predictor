@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
 from homeassistant.const import ATTR_ENTITY_ID, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
@@ -16,10 +19,18 @@ from homeassistant.helpers.json import ExtendedJSONEncoder
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
+from .config_flow import person_subentry
 from .const import (
     ATTR_END,
     ATTR_PERSON,
     ATTR_START,
+    CONF_DAY_TYPE_CALENDARS,
+    CONF_HALF_LIFE_DAYS,
+    CONF_HOLIDAY_CALENDAR,
+    CONF_HOME_ZONE,
+    CONF_PERSONS,
+    CONFIG_ENTRY_VERSION,
+    DEFAULT_HOME_ZONE,
     DOMAIN,
     HOUSE_DEVICE_SLUG,
     SERVICE_EXCLUDE_ABSENCES,
@@ -28,9 +39,11 @@ from .const import (
     SERVICE_RESET,
     SERVICE_RETRAIN,
 )
-from .coordinator import HRPConfigEntry, HRPCoordinator
+from .coordinator import HRPConfigEntry, HRPCoordinator, person_configs
 from .diagnostics import async_get_config_entry_diagnostics
 from .repairs import async_delete_entry_issues
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -55,39 +68,53 @@ RANGE_SCHEMA = vol.Schema(
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register services (once, independent of config entries)."""
 
-    def _entry() -> HRPConfigEntry:
+    def _entries() -> list[HRPConfigEntry]:
         entries: list[HRPConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
         if not entries:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_loaded")
-        return entries[0]
+        return entries
 
-    def _persons(coordinator: HRPCoordinator, call: ServiceCall) -> list[str]:
-        requested: list[str] = call.data.get(ATTR_PERSON) or list(coordinator.persons)
-        for person_id in requested:
-            if person_id not in coordinator.persons:
+    def _targets(call: ServiceCall) -> list[tuple[HRPCoordinator, list[str]]]:
+        """Per loaded entry (one per home zone), the requested persons it tracks
+        (all of them without a ``person`` field); a person nobody tracks is an error."""
+        requested: list[str] | None = call.data.get(ATTR_PERSON)
+        coordinators = [entry.runtime_data for entry in _entries()]
+        for person_id in requested or ():
+            if not any(person_id in c.persons for c in coordinators):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN,
                     translation_key="unknown_person",
                     translation_placeholders={ATTR_ENTITY_ID: person_id},
                 )
-        return requested
+        out = []
+        for coordinator in coordinators:
+            persons = [p for p in requested if p in coordinator.persons] if requested else []
+            if not requested:
+                persons = list(coordinator.persons)
+            if persons:
+                out.append((coordinator, persons))
+        return out
 
     async def _retrain(call: ServiceCall) -> None:
-        coordinator = _entry().runtime_data
-        await coordinator.async_retrain(_persons(coordinator, call))
+        for coordinator, persons in _targets(call):
+            await coordinator.async_retrain(persons)
 
     async def _reset(call: ServiceCall) -> None:
-        coordinator = _entry().runtime_data
-        for person_id in _persons(coordinator, call):
-            await coordinator.async_reset(person_id)
+        for coordinator, persons in _targets(call):
+            for person_id in persons:
+                await coordinator.async_reset(person_id)
 
     async def _range(call: ServiceCall, include: bool) -> ServiceResponse:
-        coordinator = _entry().runtime_data
-        persons = _persons(coordinator, call)
+        targets = _targets(call)
         start, end = (dt_util.as_utc(_local(call.data[k])) for k in (ATTR_START, ATTR_END))
         if not start < end:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="bad_range")
-        changed = await coordinator.async_exclude(persons, start, end, include=include)
+        changed: dict[str, int] = {}
+        for coordinator, persons in targets:
+            for person_id, n in (
+                await coordinator.async_exclude(persons, start, end, include=include)
+            ).items():
+                changed[person_id] = changed.get(person_id, 0) + n
         return {"changed": changed}
 
     async def _exclude(call: ServiceCall) -> ServiceResponse:
@@ -97,18 +124,22 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         return await _range(call, include=True)
 
     async def _export(call: ServiceCall) -> ServiceResponse:
-        entry = _entry()
-        data = await async_get_config_entry_diagnostics(hass, entry)
         stamp = dt_util.now().strftime("%Y%m%d_%H%M%S")
-        path = hass.config.path(f"{DOMAIN}_diagnostics_{stamp}.json")
+        paths: list[str] = []
+        entries = _entries()
+        for i, entry in enumerate(entries):
+            data = await async_get_config_entry_diagnostics(hass, entry)
+            suffix = "" if i == 0 else f"_{i + 1}"  # one file per home zone
+            path = hass.config.path(f"{DOMAIN}_diagnostics_{stamp}{suffix}.json")
 
-        def _write() -> None:
-            Path(path).write_text(
-                json.dumps(data, cls=ExtendedJSONEncoder, indent=2), encoding="utf-8"
-            )
+            def _write(path: str = path, data: dict[str, Any] = data) -> None:
+                Path(path).write_text(
+                    json.dumps(data, cls=ExtendedJSONEncoder, indent=2), encoding="utf-8"
+                )
 
-        await hass.async_add_executor_job(_write)
-        return {"path": path}
+            await hass.async_add_executor_job(_write)
+            paths.append(path)
+        return {"path": paths[0], "paths": paths}
 
     hass.services.async_register(DOMAIN, SERVICE_RETRAIN, _retrain, schema=RETRAIN_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_RESET, _reset, schema=RESET_SCHEMA)
@@ -139,6 +170,55 @@ def _local(value: datetime) -> datetime:
     return value
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Config entry v1 -> v2 (spec §4.10).
+
+    The person list (options over data, as 0.8.0 read it) becomes one ``person``
+    subentry each (GPS auto, no personal sources); the data keeps the home zone, which
+    becomes the unique ID. Retired options go: ``half_life_days`` (D6) and the 0.7.0
+    ``holiday_calendar`` (the first day-type calendar unless a list is stored). Entry
+    ID, device and entity unique IDs are unchanged; the store is not touched. A newer
+    entry (a later release) is refused: Home Assistant then leaves it unloaded.
+    """
+    if entry.version > CONFIG_ENTRY_VERSION:
+        return False
+    if entry.version == 1:
+        data, options = dict(entry.data), dict(entry.options)
+        persons = list(
+            dict.fromkeys(options.pop(CONF_PERSONS, None) or data.get(CONF_PERSONS) or [])
+        )
+        zone = data.get(CONF_HOME_ZONE, DEFAULT_HOME_ZONE)
+        options.pop(CONF_HALF_LIFE_DAYS, None)
+        holiday = options.pop(CONF_HOLIDAY_CALENDAR, None)
+        if holiday and CONF_DAY_TYPE_CALENDARS not in options:
+            options[CONF_DAY_TYPE_CALENDARS] = [holiday]
+        taken = {s.unique_id for s in entry.subentries.values()}
+        for person_id in persons:
+            if person_id in taken:
+                continue
+            sub = person_subentry(hass, person_id)
+            hass.config_entries.async_add_subentry(
+                entry,
+                ConfigSubentry(
+                    data=sub["data"],
+                    subentry_type=sub["subentry_type"],
+                    title=sub["title"],
+                    unique_id=sub["unique_id"],
+                ),
+            )
+        others = {e.unique_id for e in hass.config_entries.async_entries(DOMAIN) if e is not entry}
+        hass.config_entries.async_update_entry(
+            entry,
+            data={CONF_HOME_ZONE: zone},
+            options=options,
+            unique_id=zone if zone not in others else entry.unique_id,
+            version=2,
+            minor_version=1,
+        )
+        _LOGGER.info("Configuration migrated to version 2: %d person subentries", len(persons))
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: HRPConfigEntry) -> bool:
     """Set up from a config entry."""
     coordinator = HRPCoordinator(hass, entry)
@@ -146,7 +226,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: HRPConfigEntry) -> bool:
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.async_start_rescore()  # the entities show the stored state meanwhile
+    entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     return True
+
+
+async def _async_entry_updated(hass: HomeAssistant, entry: HRPConfigEntry) -> None:
+    """The entry changed: a person subentry was added, removed or changed (applied
+    live, the other persons' models untouched), or the zone or the options changed
+    (the entry reloads)."""
+    if entry.state is not ConfigEntryState.LOADED:
+        return
+    coordinator = entry.runtime_data
+    if coordinator.built_from != (dict(entry.data), dict(entry.options)):
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+        return
+    await coordinator.async_sync_persons(person_configs(entry))
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HRPConfigEntry) -> bool:

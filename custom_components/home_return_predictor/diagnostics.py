@@ -108,7 +108,15 @@ async def async_get_config_entry_diagnostics(
         }
     return async_redact_data(
         {
-            "entry": {"data": dict(entry.data), "options": dict(entry.options)},
+            "entry": {
+                "version": entry.version,
+                "data": dict(entry.data),
+                "options": dict(entry.options),
+                # the person subentries (spec §4.10), as read
+                "persons": {
+                    pid: asdict(config) for pid, config in coordinator.person_configs.items()
+                },
+            },
             "home_zone": coordinator.home_zone_id,
             "storage_schema": 3,
             "persons": persons,

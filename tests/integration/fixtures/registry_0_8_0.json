@@ -1,0 +1,916 @@
+{
+ "devices": [
+  {
+   "area_id": null,
+   "composite_device_id": null,
+   "composite_primary_config_entry": null,
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "configuration_url": null,
+   "connections": [],
+   "disabled_by": null,
+   "entry_type": "service",
+   "has_composite_identifiers": false,
+   "hw_version": null,
+   "identifiers": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_alice"
+    ]
+   ],
+   "labels": [],
+   "manufacturer": "Homeward",
+   "model": null,
+   "model_id": null,
+   "name": "Alice",
+   "name_by_user": null,
+   "serial_number": null,
+   "split_at": null,
+   "sw_version": null
+  },
+  {
+   "area_id": null,
+   "composite_device_id": null,
+   "composite_primary_config_entry": null,
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "configuration_url": null,
+   "connections": [],
+   "disabled_by": null,
+   "entry_type": "service",
+   "has_composite_identifiers": false,
+   "hw_version": null,
+   "identifiers": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_bob"
+    ]
+   ],
+   "labels": [],
+   "manufacturer": "Homeward",
+   "model": null,
+   "model_id": null,
+   "name": "Bob",
+   "name_by_user": null,
+   "serial_number": null,
+   "split_at": null,
+   "sw_version": null
+  },
+  {
+   "area_id": null,
+   "composite_device_id": null,
+   "composite_primary_config_entry": null,
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "configuration_url": null,
+   "connections": [],
+   "disabled_by": null,
+   "entry_type": "service",
+   "has_composite_identifiers": false,
+   "hw_version": null,
+   "identifiers": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_house"
+    ]
+   ],
+   "labels": [],
+   "manufacturer": "Homeward",
+   "model": null,
+   "model_id": null,
+   "name": "House",
+   "name_by_user": null,
+   "serial_number": null,
+   "split_at": null,
+   "sw_version": null
+  }
+ ],
+ "entities": [
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": {
+    "options": [
+     "auto",
+     "learning",
+     "live"
+    ]
+   },
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_alice"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "select",
+   "entity_category": "config",
+   "entity_id": "select.alice_mode",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Mode",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "alice_mode",
+   "supported_features": 0,
+   "translation_key": "mode",
+   "unique_id": "<ENTRY>_alice_mode",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": {
+    "state_class": "measurement"
+   },
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_alice"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": "diagnostic",
+   "entity_id": "sensor.alice_model_maturity",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {
+    "sensor": {
+     "suggested_display_precision": 0
+    }
+   },
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Model maturity",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "alice_model_maturity",
+   "supported_features": 0,
+   "translation_key": "model_maturity",
+   "unique_id": "<ENTRY>_alice_model_maturity",
+   "unit_of_measurement": "%"
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_alice"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "binary_sensor",
+   "entity_category": null,
+   "entity_id": "binary_sensor.alice_on_trip",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "On trip",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "alice_on_trip",
+   "supported_features": 0,
+   "translation_key": "on_trip",
+   "unique_id": "<ENTRY>_alice_on_trip",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_alice"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.alice_return_eta",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": "timestamp",
+   "original_icon": null,
+   "original_name": "Return ETA",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "alice_return_eta",
+   "supported_features": 0,
+   "translation_key": "return_eta",
+   "unique_id": "<ENTRY>_alice_return_eta",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": {
+    "state_class": "measurement"
+   },
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_alice"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.alice_return_probability",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": "Alice back",
+   "object_id_base": null,
+   "options": {
+    "sensor": {
+     "suggested_display_precision": 0
+    }
+   },
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Return probability",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "alice_return_probability",
+   "supported_features": 0,
+   "translation_key": "return_probability",
+   "unique_id": "<ENTRY>_alice_return_probability",
+   "unit_of_measurement": "%"
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_alice"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.alice_return_reason",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Return reason",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "alice_return_reason",
+   "supported_features": 0,
+   "translation_key": "return_reason",
+   "unique_id": "<ENTRY>_alice_return_reason",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_alice"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "binary_sensor",
+   "entity_category": null,
+   "entity_id": "binary_sensor.alice_returning",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Returning",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "alice_returning",
+   "supported_features": 0,
+   "translation_key": "returning",
+   "unique_id": "<ENTRY>_alice_returning",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": {
+    "options": [
+     "auto",
+     "learning",
+     "live"
+    ]
+   },
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_bob"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "select",
+   "entity_category": "config",
+   "entity_id": "select.bob_mode",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Mode",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "bob_mode",
+   "supported_features": 0,
+   "translation_key": "mode",
+   "unique_id": "<ENTRY>_bob_mode",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": {
+    "state_class": "measurement"
+   },
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_bob"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": "diagnostic",
+   "entity_id": "sensor.bob_model_maturity",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {
+    "sensor": {
+     "suggested_display_precision": 0
+    }
+   },
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Model maturity",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "bob_model_maturity",
+   "supported_features": 0,
+   "translation_key": "model_maturity",
+   "unique_id": "<ENTRY>_bob_model_maturity",
+   "unit_of_measurement": "%"
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_bob"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": "user",
+   "domain": "binary_sensor",
+   "entity_category": null,
+   "entity_id": "binary_sensor.bob_on_trip",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "On trip",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "bob_on_trip",
+   "supported_features": 0,
+   "translation_key": "on_trip",
+   "unique_id": "<ENTRY>_bob_on_trip",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_bob"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.bob_return_eta",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": "timestamp",
+   "original_icon": null,
+   "original_name": "Return ETA",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "bob_return_eta",
+   "supported_features": 0,
+   "translation_key": "return_eta",
+   "unique_id": "<ENTRY>_bob_return_eta",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": {
+    "state_class": "measurement"
+   },
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_bob"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.bob_return_probability",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {
+    "sensor": {
+     "suggested_display_precision": 0
+    }
+   },
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Return probability",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "bob_return_probability",
+   "supported_features": 0,
+   "translation_key": "return_probability",
+   "unique_id": "<ENTRY>_bob_return_probability",
+   "unit_of_measurement": "%"
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_bob"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.bob_return_reason",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Return reason",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "bob_return_reason",
+   "supported_features": 0,
+   "translation_key": "return_reason",
+   "unique_id": "<ENTRY>_bob_return_reason",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_bob"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "binary_sensor",
+   "entity_category": null,
+   "entity_id": "binary_sensor.bob_returning",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Returning",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "bob_returning",
+   "supported_features": 0,
+   "translation_key": "returning",
+   "unique_id": "<ENTRY>_bob_returning",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_house"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.house_expected_absence",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {
+    "sensor": {
+     "suggested_display_precision": 1
+    }
+   },
+   "original_device_class": "duration",
+   "original_icon": null,
+   "original_name": "Expected absence",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "house_expected_absence",
+   "supported_features": 0,
+   "translation_key": "house_expected_absence",
+   "unique_id": "<ENTRY>_house_expected_absence",
+   "unit_of_measurement": "h"
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_house"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "datetime",
+   "entity_category": null,
+   "entity_id": "datetime.house_expected_return",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Expected return",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "house_expected_return",
+   "supported_features": 0,
+   "translation_key": "house_expected_return",
+   "unique_id": "<ENTRY>_house_expected_return",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_house"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.house_next_arrival",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": "timestamp",
+   "original_icon": null,
+   "original_name": "Next arrival",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "house_next_arrival",
+   "supported_features": 0,
+   "translation_key": "house_next_arrival",
+   "unique_id": "<ENTRY>_house_next_arrival",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_house"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.house_next_return_eta",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": "timestamp",
+   "original_icon": null,
+   "original_name": "Next return ETA",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "house_next_return_eta",
+   "supported_features": 0,
+   "translation_key": "house_next_return_eta",
+   "unique_id": "<ENTRY>_house_next_return_eta",
+   "unit_of_measurement": null
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": {
+    "state_class": "measurement"
+   },
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_house"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "sensor",
+   "entity_category": null,
+   "entity_id": "sensor.house_return_probability",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {
+    "sensor": {
+     "suggested_display_precision": 0
+    }
+   },
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Return probability",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "house_return_probability",
+   "supported_features": 0,
+   "translation_key": "house_return_probability",
+   "unique_id": "<ENTRY>_house_return_probability",
+   "unit_of_measurement": "%"
+  },
+  {
+   "aliases": [
+    0
+   ],
+   "area_id": null,
+   "capabilities": null,
+   "categories": {},
+   "config_entry_id": "<ENTRY>",
+   "config_subentry_id": null,
+   "device": [
+    [
+     "home_return_predictor",
+     "<ENTRY>_house"
+    ]
+   ],
+   "device_class": null,
+   "disabled_by": null,
+   "domain": "binary_sensor",
+   "entity_category": null,
+   "entity_id": "binary_sensor.house_someone_returning",
+   "has_entity_name": true,
+   "hidden_by": null,
+   "icon": null,
+   "labels": [],
+   "name": null,
+   "object_id_base": null,
+   "options": {},
+   "original_device_class": null,
+   "original_icon": null,
+   "original_name": "Someone returning",
+   "original_name_unprefixed": null,
+   "platform": "home_return_predictor",
+   "previous_unique_id": null,
+   "suggested_object_id": "house_someone_returning",
+   "supported_features": 0,
+   "translation_key": "house_someone_returning",
+   "unique_id": "<ENTRY>_house_someone_returning",
+   "unit_of_measurement": null
+  }
+ ]
+}

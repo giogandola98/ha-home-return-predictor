@@ -7,16 +7,36 @@ from typing import Final
 DOMAIN: Final = "home_return_predictor"
 NAME: Final = "Homeward"
 
-# Config entry data
-CONF_PERSONS: Final = "persons"
-CONF_HOME_ZONE: Final = "home_zone"
+# Config entry (version 2: one entry per home zone, one ``person`` subentry per person)
+CONFIG_ENTRY_VERSION: Final = 2
+CONF_HOME_ZONE: Final = "home_zone"  # entry data; the zone is the entry's unique ID
 DEFAULT_HOME_ZONE: Final = "zone.home"
+# Version 1 kept the person list in the data (and the options, which won): migrated
+# to subentries (``async_migrate_entry``); the setup form still asks for a list.
+CONF_PERSONS: Final = "persons"
+
+# Person subentry (unique ID = person entity ID)
+SUBENTRY_PERSON: Final = "person"
+CONF_PERSON: Final = "person"
+CONF_GPS: Final = "gps"  # auto: the person's GPS fixes are used; off: never
+GPS_AUTO: Final = "auto"
+GPS_OFF: Final = "off"
+GPS_MODES: Final = [GPS_AUTO, GPS_OFF]
+# Personal day-type sources (OR-ed with the house's) and trip threshold override use
+# the option keys below in the subentry data.
+
+# Options, saved flat; the form shows them in two sections
+CONF_SECTION_BASIC: Final = "basic"
+CONF_SECTION_ADVANCED: Final = "advanced"
 
 # Options
 CONF_RETURN_THRESHOLD: Final = "return_threshold"
 CONF_MATURITY_THRESHOLD: Final = "maturity_threshold"
 CONF_HORIZON_MINUTES: Final = "horizon_minutes"
+# Retired (D6): no longer shown, dropped by the entry migration, ignored if stored.
 CONF_HALF_LIFE_DAYS: Final = "half_life_days"
+CONF_TRIP_HOURS: Final = "trip_hours"  # absences longer than this are trips
+CONF_SHORT_MEMORY_HALF_LIFE: Final = "short_memory_half_life_days"  # observed days
 CONF_UPDATE_INTERVAL_MINUTES: Final = "update_interval_minutes"
 CONF_HOLIDAY_CALENDAR: Final = "holiday_calendar"  # 0.7.0 and older: one calendar.*
 # Day-type sources of the house (spec §4.5), OR-ed: a calendar.* with an event now, or a
@@ -34,7 +54,8 @@ CONF_ARRIVAL_QUANTILE: Final = "arrival_quantile"
 DEFAULT_RETURN_THRESHOLD: Final = 0.6
 DEFAULT_MATURITY_THRESHOLD: Final = 0.7
 DEFAULT_HORIZON_MINUTES: Final = 90
-DEFAULT_HALF_LIFE_DAYS: Final = 28
+DEFAULT_TRIP_HOURS: Final = 36
+DEFAULT_SHORT_MEMORY_HALF_LIFE: Final = 30
 DEFAULT_UPDATE_INTERVAL_MINUTES: Final = 2
 DEFAULT_ARRIVAL_QUANTILE: Final = 0.25
 # Expected absence classes (hours, judged on the q25 of the remaining empty time)

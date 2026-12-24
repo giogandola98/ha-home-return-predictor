@@ -21,7 +21,8 @@ import asyncio
 import logging
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
@@ -48,26 +49,30 @@ from .const import (
     CONF_DAY_TYPE_CALENDARS,
     CONF_DAY_TYPE_INVERT,
     CONF_DAY_TYPE_SENSORS,
-    CONF_HALF_LIFE_DAYS,
+    CONF_GPS,
     CONF_HOLIDAY_CALENDAR,
     CONF_HOME_ZONE,
     CONF_HORIZON_MINUTES,
     CONF_MATURITY_THRESHOLD,
-    CONF_PERSONS,
+    CONF_PERSON,
     CONF_RETURN_THRESHOLD,
+    CONF_SHORT_MEMORY_HALF_LIFE,
+    CONF_TRIP_HOURS,
     CONF_UPDATE_INTERVAL_MINUTES,
     DEFAULT_ACTIVE_MODEL,
     DEFAULT_ARRIVAL_QUANTILE,
-    DEFAULT_HALF_LIFE_DAYS,
     DEFAULT_HOME_ZONE,
     DEFAULT_HORIZON_MINUTES,
     DEFAULT_MATURITY_THRESHOLD,
     DEFAULT_RETURN_THRESHOLD,
+    DEFAULT_SHORT_MEMORY_HALF_LIFE,
+    DEFAULT_TRIP_HOURS,
     DEFAULT_UPDATE_INTERVAL_MINUTES,
     DOMAIN,
     EVENT_REARM_MINUTES,
     EVENT_RETURN_DETECTED,
     FIX_WINDOW_MINUTES,
+    GPS_OFF,
     HISTORY_DAYS,
     HOUSE_ETA_MIN_PROBABILITY,
     MATURITY_HYSTERESIS,
@@ -76,6 +81,7 @@ from .const import (
     MODE_LIVE,
     MODES,
     RETURNING_OFF_HYSTERESIS,
+    SUBENTRY_PERSON,
 )
 from .history import (
     HistoryLoadError,
@@ -127,6 +133,40 @@ REASON_STATE_UNKNOWN = "state unknown"
 HOUSE_KEY = "house"
 OBSERVE_FLUSH_TIMEOUT = 10.0  # seconds to wait for pending observations on unload
 BUFFER_FLUSH_MINUTES = 30  # the open-absence buffer is persisted at most this often
+
+
+@dataclass(frozen=True)
+class PersonConfig:
+    """The settings of one person (their ``person`` subentry, spec §4.10)."""
+
+    entity_id: str
+    gps: bool = True  # GPS use auto; False: the person's fixes are never used
+    calendars: tuple[str, ...] = ()  # personal day-type sources, OR-ed with the house's
+    sensors: tuple[str, ...] = ()
+    inverted: bool = False
+    trip_hours: float | None = None  # trip threshold override (None: the house's)
+
+    @classmethod
+    def from_data(cls, data: Mapping[str, Any]) -> PersonConfig:
+        trip = data.get(CONF_TRIP_HOURS)
+        return cls(
+            entity_id=str(data[CONF_PERSON]),
+            gps=data.get(CONF_GPS) != GPS_OFF,
+            calendars=tuple(data.get(CONF_DAY_TYPE_CALENDARS) or ()),
+            sensors=tuple(data.get(CONF_DAY_TYPE_SENSORS) or ()),
+            inverted=bool(data.get(CONF_DAY_TYPE_INVERT, False)),
+            trip_hours=float(trip) if trip else None,
+        )
+
+
+def person_configs(entry: ConfigEntry) -> dict[str, PersonConfig]:
+    """The persons of an entry, in subentry order (one subentry per person)."""
+    out: dict[str, PersonConfig] = {}
+    for subentry in entry.subentries.values():
+        if subentry.subentry_type == SUBENTRY_PERSON and CONF_PERSON in subentry.data:
+            config = PersonConfig.from_data(subentry.data)
+            out.setdefault(config.entity_id, config)
+    return out
 
 
 @dataclass
@@ -330,7 +370,7 @@ def build_reason(prediction: Prediction, left_at: datetime | None) -> str:
 
 
 class HRPCoordinator(DataUpdateCoordinator[HRPData]):
-    """Coordinate all persons of the (single) config entry."""
+    """Coordinate all persons of one config entry (one home zone)."""
 
     config_entry: HRPConfigEntry
 
@@ -346,9 +386,11 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 minutes=options.get(CONF_UPDATE_INTERVAL_MINUTES, DEFAULT_UPDATE_INTERVAL_MINUTES)
             ),
         )
-        self.person_ids: list[str] = list(
-            options.get(CONF_PERSONS) or entry.data.get(CONF_PERSONS, [])
-        )
+        # What the entry looked like when built: a later change of these reloads it,
+        # a change of the person subentries only is applied live (``__init__``).
+        self.built_from = (dict(entry.data), dict(options))
+        self.person_configs: dict[str, PersonConfig] = person_configs(entry)
+        self.person_ids: list[str] = list(self.person_configs)
         self.home_zone_id: str = entry.data.get(CONF_HOME_ZONE, DEFAULT_HOME_ZONE)
         self.return_threshold: float = options.get(CONF_RETURN_THRESHOLD, DEFAULT_RETURN_THRESHOLD)
         self.arrival_quantile: float = float(
@@ -369,10 +411,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # datetime.house_expected_return (restored by the entity); None when not set
         self.announced_return: datetime | None = None
         self.announced_set_at: datetime | None = None  # when it was set (restored too)
+        # The house's model settings; a person's trip threshold may override them
+        # (``config_of``). The retired ``half_life_days`` option is ignored (D6).
         self.model_config = ModelConfig(
             horizon_minutes=float(options.get(CONF_HORIZON_MINUTES, DEFAULT_HORIZON_MINUTES)),
-            half_life_days=float(options.get(CONF_HALF_LIFE_DAYS, DEFAULT_HALF_LIFE_DAYS)),
             timezone=dt_util.get_default_time_zone(),
+            trip_absence_hours=float(options.get(CONF_TRIP_HOURS, DEFAULT_TRIP_HOURS)),
+            short_memory_half_life_days=float(
+                options.get(CONF_SHORT_MEMORY_HALF_LIFE, DEFAULT_SHORT_MEMORY_HALF_LIFE)
+            ),
         )
         self.storage = HRPStorage(hass, entry.entry_id)
         self.persons: dict[str, PersonRuntime] = {}
@@ -410,6 +457,11 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # what its exclude took, and a reset of the person forgets its own.
         self._co_shift: dict[str, tuple[int, int]] = {}
         self._inputs = InputDiagnostics(hass, entry.entry_id)
+        # Platforms adding the entities of persons added live (``async_sync_persons``)
+        self._entity_adders: list[Callable[[list[str]], None]] = []
+        # Live entities per person, removed with the person
+        self._person_entities: dict[str, set[Any]] = {}
+        self._sync_lock = asyncio.Lock()  # one person-subentry change at a time
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -433,17 +485,35 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         state = self.hass.states.get(person_id)
         return state.name if state else person_id.split(".", 1)[1].replace("_", " ").title()
 
-    def _is_holiday(self) -> bool:
-        """The rest flag of the day-type sources now (``daytype.is_rest_day``)."""
+    def config_of(self, person_id: str) -> ModelConfig:
+        """The model settings of a person (the house's, with their trip override)."""
+        person = self.person_configs.get(person_id)
+        if person is None or person.trip_hours is None:
+            return self.model_config
+        return replace(self.model_config, trip_absence_hours=person.trip_hours)
+
+    def _sources(self, person_id: str | None) -> list[tuple[Iterable[str], Iterable[str], bool]]:
+        """(calendars, sensors, inverted) of the house, then of the person."""
+        sources = [(self.day_type_calendars, self.day_type_sensors, self.day_type_inverted)]
+        person = self.person_configs.get(person_id) if person_id else None
+        if person is not None and (person.calendars or person.sensors):
+            sources.append((person.calendars, person.sensors, person.inverted))
+        return sources
+
+    def is_rest_day(self, person_id: str | None = None) -> bool:
+        """The rest flag now (``daytype.is_rest_day``): the house's day-type sources,
+        OR-ed with the person's own when one is given."""
         workdays: list[bool | None] = []
-        for entity_id in self.day_type_sensors:
-            state = self.hass.states.get(entity_id)
-            value = state.state if state is not None else None
-            if value not in (STATE_ON, STATE_OFF):  # unknown, unavailable: says nothing
-                workdays.append(None)
-            else:
-                workdays.append((value == STATE_ON) != self.day_type_inverted)
-        events = [self.hass.states.is_state(c, STATE_ON) for c in self.day_type_calendars]
+        events: list[bool] = []
+        for calendars, sensors, inverted in self._sources(person_id):
+            for entity_id in sensors:
+                state = self.hass.states.get(entity_id)
+                value = state.state if state is not None else None
+                if value not in (STATE_ON, STATE_OFF):  # unknown, unavailable: says nothing
+                    workdays.append(None)
+                else:
+                    workdays.append((value == STATE_ON) != inverted)
+            events += [self.hass.states.is_state(c, STATE_ON) for c in calendars]
         return is_rest_day(events, workdays)
 
     @staticmethod
@@ -541,57 +611,13 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         to_bootstrap: list[str] = []
         to_rescore: list[str] = []
         for person_id in self.person_ids:
-            pdata = stored_persons.get(person_id)
-            if pdata is not None and not isinstance(pdata, dict):
-                self._quarantine_block(person_id, pdata, "not a mapping")
-            if not isinstance(pdata, dict):
-                pdata = {}
-            presence = pdata.get("presence")
-            if not isinstance(presence, dict):
-                presence = {}
-            model: PersonModel | None = None
-            if pdata:
-                try:
-                    model = await self.hass.async_add_executor_job(
-                        _load_model, pdata, self.model_config
-                    )
-                except (KeyError, TypeError, ValueError, AttributeError) as err:
-                    self._quarantine_block(person_id, pdata, err)
-            is_home = presence.get("is_home")
-            runtime = PersonRuntime(
-                entity_id=person_id,
-                slug=person_id.split(".", 1)[1],
-                model=model or create_model(self.model_config),
-                mode=pdata.get("mode") if pdata.get("mode") in MODES else MODE_AUTO,
-                is_home=is_home if isinstance(is_home, bool) else None,
-                left_at=from_epoch(presence.get("left_at")),
-                event_left_at=from_epoch(presence.get("event_left_at")),
-                bootstrapped=bool(pdata.get("bootstrapped")),
+            bootstrap, rescore = await self._async_load_person(
+                person_id, stored_persons.get(person_id)
             )
-            # The stored scores may need a replay (migration, horizon change): saved.
-            if model is not None and model.version:
-                self._mark_changed()
-            if model is not None and model.needs_rescore():
-                to_rescore.append(person_id)
-            await self._async_model_job(runtime, _take_snapshot, runtime)
-            # Bootstrap until it has really succeeded once: a failed or interrupted first
-            # bootstrap must not leave the person on an empty model forever. Re-merging is
-            # safe (episodes are de-duplicated by departure time).
-            # A person without learnt GPS counts (migrated from v0.4: no ``gps`` block,
-            # D2) is bootstrapped too: the recorder-only merge is idempotent and warms
-            # the fresh counts from the recorded fixes (spec §4.3 step 4).
-            if model is None or not runtime.bootstrapped or runtime.model.gps_warm_pending:
+            if bootstrap:
                 to_bootstrap.append(person_id)
-            self.persons[person_id] = runtime
-            state = self.hass.states.get(person_id)
-            runtime.trackers = self._trackers_of(state)
-            if state is not None:
-                transition = self._handle_presence(runtime, state, at_setup=True)
-                if transition is not None:
-                    await self._async_feed_transition(runtime, transition, self._is_holiday())
-                fix = state_to_fix(state, self.home_zone)
-                if fix is not None and runtime.is_home is False:
-                    runtime.add_fix(fix)
+            if rescore:
+                to_rescore.append(person_id)
         self._async_subscribe()
         self._unsub_stop = self.hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_handle_stop
@@ -606,6 +632,150 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             self._background.append(
                 self.config_entry.async_create_background_task(
                     self.hass, self._async_bootstrap(to_bootstrap), f"{DOMAIN}_bootstrap"
+                )
+            )
+        self._async_check_inputs()
+
+    async def _async_load_person(self, person_id: str, pdata: Any) -> tuple[bool, bool]:
+        """Build a person's runtime from their stored block (setup, or a person added
+        live): ``(bootstrap owed, replay owed)``."""
+        if pdata is not None and not isinstance(pdata, dict):
+            self._quarantine_block(person_id, pdata, "not a mapping")
+        if not isinstance(pdata, dict):
+            pdata = {}
+        presence = pdata.get("presence")
+        if not isinstance(presence, dict):
+            presence = {}
+        config = self.config_of(person_id)
+        model: PersonModel | None = None
+        if pdata:
+            try:
+                model = await self.hass.async_add_executor_job(_load_model, pdata, config)
+            except (KeyError, TypeError, ValueError, AttributeError) as err:
+                self._quarantine_block(person_id, pdata, err)
+        is_home = presence.get("is_home")
+        runtime = PersonRuntime(
+            entity_id=person_id,
+            slug=person_id.split(".", 1)[1],
+            model=model or create_model(config),
+            mode=pdata.get("mode") if pdata.get("mode") in MODES else MODE_AUTO,
+            is_home=is_home if isinstance(is_home, bool) else None,
+            left_at=from_epoch(presence.get("left_at")),
+            event_left_at=from_epoch(presence.get("event_left_at")),
+            bootstrapped=bool(pdata.get("bootstrapped")),
+        )
+        # The stored scores may need a replay (migration, horizon change): saved.
+        if model is not None and model.version:
+            self._mark_changed()
+        rescore = model is not None and model.needs_rescore()
+        await self._async_model_job(runtime, _take_snapshot, runtime)
+        # Bootstrap until it has really succeeded once: a failed or interrupted first
+        # bootstrap must not leave the person on an empty model forever. Re-merging is
+        # safe (episodes are de-duplicated by departure time).
+        # A person without learnt GPS counts (migrated from v0.4: no ``gps`` block,
+        # D2) is bootstrapped too: the recorder-only merge is idempotent and warms
+        # the fresh counts from the recorded fixes (spec §4.3 step 4).
+        bootstrap = model is None or not runtime.bootstrapped or runtime.model.gps_warm_pending
+        self.persons[person_id] = runtime
+        state = self.hass.states.get(person_id)
+        runtime.trackers = self._trackers_of(state)
+        if state is not None:
+            transition = self._handle_presence(runtime, state, at_setup=True)
+            if transition is not None:
+                await self._async_feed_transition(runtime, transition, self.is_rest_day(person_id))
+            fix = state_to_fix(state, self.home_zone)
+            if fix is not None and runtime.is_home is False and self._uses_gps(person_id):
+                runtime.add_fix(fix)
+        return bootstrap, rescore
+
+    def _uses_gps(self, person_id: str) -> bool:
+        person = self.person_configs.get(person_id)
+        return person is None or person.gps
+
+    # ------------------------------------------------------------ live persons
+    @callback
+    def async_add_entity_adder(self, adder: Callable[[list[str]], None]) -> None:
+        """A platform's way to add the entities of persons added live."""
+        self._entity_adders.append(adder)
+
+    @callback
+    def async_track_person_entity(self, person_id: str, entity: Any, add: bool) -> None:
+        """Person entities register while in Home Assistant (removed with the person)."""
+        entities = self._person_entities.setdefault(person_id, set())
+        if add:
+            entities.add(entity)
+        else:
+            entities.discard(entity)
+
+    async def async_sync_persons(self, configs: dict[str, PersonConfig]) -> None:
+        """Apply the person subentries live (spec §4.10): a removed person stops (their
+        stored data is kept), an added one starts (from their stored data if any), a
+        changed one restarts; nobody else's model is touched."""
+        async with self._sync_lock:
+            if self._unloading:
+                return
+            old = self.person_configs
+            gone = [p for p in old if configs.get(p) != old[p]]
+            new = [p for p in configs if old.get(p) != configs[p]]
+            if not gone and not new and list(configs) == self.person_ids:
+                return
+            for person_id in gone:
+                await self._async_remove_person(person_id)
+            self.person_configs = dict(configs)
+            self.person_ids = list(configs)
+            if new:
+                await self._async_add_persons(new)
+            self.persons = {p: self.persons[p] for p in self.person_ids if p in self.persons}
+            self._schedule_save()
+            if not self._unloading:
+                await self.async_refresh()
+
+    async def _async_remove_person(self, person_id: str) -> None:
+        """Stop a person: entities removed, data kept in the store (``_stored_other``)."""
+        async with self._lock:
+            runtime = self.persons.pop(person_id, None)
+            if runtime is None:
+                return
+            # Kept at once (a save meanwhile must not drop the person), then refreshed.
+            self._stored_other_persons[person_id] = self._person_block(runtime)
+            self.last_predictions.pop(person_id, None)
+            self._mark_changed()
+        self._async_subscribe()
+        for entity in list(self._person_entities.pop(person_id, ())):
+            await entity.async_remove()
+        async with runtime.rescoring:  # a replay running for the person ends first
+            await self._async_model_job(runtime, self._snapshot, runtime)
+        self._stored_other_persons[person_id] = self._person_block(runtime)
+        self._mark_changed()
+        _LOGGER.debug("Stopped %s (stored data kept)", person_id)
+
+    async def _async_add_persons(self, person_ids: list[str]) -> None:
+        """Start persons added live; their entities are added by the platforms."""
+        to_bootstrap: list[str] = []
+        to_rescore: list[str] = []
+        async with self._lock:
+            for person_id in person_ids:
+                bootstrap, rescore = await self._async_load_person(
+                    person_id, self._stored_other_persons.pop(person_id, None)
+                )
+                if bootstrap:
+                    to_bootstrap.append(person_id)
+                if rescore:
+                    to_rescore.append(person_id)
+                self._mark_changed()
+        self._async_subscribe()
+        for adder in self._entity_adders:
+            adder(person_ids)
+        if to_bootstrap:
+            self._background.append(
+                self.config_entry.async_create_background_task(
+                    self.hass, self._async_bootstrap(to_bootstrap), f"{DOMAIN}_bootstrap"
+                )
+            )
+        if to_rescore:
+            self._background.append(
+                self.config_entry.async_create_background_task(
+                    self.hass, self._async_rescore_stored(to_rescore), f"{DOMAIN}_rescore"
                 )
             )
         self._async_check_inputs()
@@ -822,7 +992,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             transition = self._handle_presence(runtime, new_state)
             if transition is not None:
                 task = self.config_entry.async_create_task(
-                    self.hass, self._async_observe(runtime, transition, self._is_holiday())
+                    self.hass,
+                    self._async_observe(runtime, transition, self.is_rest_day(entity_id)),
                 )
                 self._observe_tasks.add(task)
                 task.add_done_callback(self._observe_tasks.discard)
@@ -832,6 +1003,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                 # Fixes only matter during an absence (cleared again on arrival).
                 if (
                     runtime.is_home is False
+                    and self._uses_gps(runtime.entity_id)
                     and (entity_id == runtime.entity_id or entity_id in runtime.trackers)
                     and runtime.add_fix(fix)
                 ):
@@ -983,7 +1155,9 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
     async def _async_snapshot_dirty(self, person_ids: list[str] | None = None) -> None:
         """Refresh snapshots of changed models, one person (lock) at a time."""
         for person_id in person_ids or list(self.persons):
-            runtime = self.persons[person_id]
+            runtime = self.persons.get(person_id)
+            if runtime is None:  # removed meanwhile
+                continue
             if await self._async_model_job(runtime, self._snapshot, runtime):
                 self._mark_changed()
 
@@ -1013,7 +1187,6 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
 
     async def _async_update_data(self) -> HRPData:
         now = dt_util.utcnow()
-        holiday = self._is_holiday()
         results: dict[str, PersonResult] = {}
         failures: dict[str, Exception] = {}
         co_inputs: dict[str, tuple[list[Row], float | None]] = {}
@@ -1028,7 +1201,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                         now=now,
                         is_home=is_home,
                         left_at=None if is_home else runtime.left_at,
-                        is_holiday=holiday,
+                        is_holiday=self.is_rest_day(person_id),
                         fixes=tuple(runtime.fixes),
                         last_fix=runtime.last_fix,
                     )
@@ -1165,7 +1338,11 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
     @callback
     def _async_check_inputs(self) -> None:
         """Repair issues for the input problems (``repairs.InputDiagnostics``)."""
-        self._inputs.async_check(self.person_ids, self.home_zone_id, self.home_zone is not None)
+        self._inputs.async_check(
+            [p for p in self.person_ids if self._uses_gps(p)],
+            self.home_zone_id,
+            self.home_zone is not None,
+        )
 
     @callback
     def _should_fire(self, runtime: PersonRuntime, now: datetime) -> bool:
@@ -1310,14 +1487,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
     def _store_data(self) -> StoredData:
         persons: dict[str, Any] = dict(self._stored_other_persons)
         for pid, rt in self.persons.items():
-            persons[pid] = person_block(
-                mode=rt.mode,
-                is_home=rt.is_home,
-                left_at=to_epoch(rt.left_at),
-                event_left_at=to_epoch(rt.event_left_at),
-                bootstrapped=rt.bootstrapped,
-                model=rt.snapshot or {},
-            )
+            persons[pid] = self._person_block(rt)
         data: StoredData = {"schema": STORAGE_SCHEMA, "persons": persons}
         if not self._co_warm_owed:  # 0.6.0 and older ignore it and drop it on save
             data[HOUSE_KEY] = {"co": self._co.co.to_dict(), "u": self._co.until}
@@ -1327,6 +1497,18 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         if self._quarantine:
             data[QUARANTINE_KEY] = self._quarantine
         return data
+
+    @staticmethod
+    def _person_block(rt: PersonRuntime) -> dict[str, Any]:
+        """The stored block of a person (from the last snapshot)."""
+        return person_block(
+            mode=rt.mode,
+            is_home=rt.is_home,
+            left_at=to_epoch(rt.left_at),
+            event_left_at=to_epoch(rt.event_left_at),
+            bootstrapped=rt.bootstrapped,
+            model=rt.snapshot or {},
+        )
 
     @callback
     def _schedule_save(self, force: bool = False) -> None:
@@ -1366,7 +1548,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self, person_ids: list[str] | None = None, bootstrap: bool = False
     ) -> None:
         """Merge recorder history into the models (bootstrap or ``retrain`` service)."""
-        holidays = await async_load_rest_days(
+        house_days = await async_load_rest_days(
             self.hass,
             self.day_type_calendars,
             self.day_type_sensors,
@@ -1374,7 +1556,16 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             HISTORY_DAYS,
         )
         for person_id in person_ids or list(self.persons):
-            runtime = self.persons[person_id]
+            runtime = self.persons.get(person_id)
+            if runtime is None or self._unloading:  # removed meanwhile
+                continue
+            holidays = house_days
+            if len(sources := self._sources(person_id)) > 1:  # personal sources too
+                calendars, sensors, inverted = sources[1]
+                own = await async_load_rest_days(
+                    self.hass, calendars, sensors, inverted, HISTORY_DAYS
+                )
+                holidays = sorted(set(house_days) | set(own))
             try:
                 transitions, fixes = await async_load_person_history(
                     self.hass, person_id, self.home_zone_id, self.home_zone, HISTORY_DAYS
@@ -1382,6 +1573,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             except HistoryLoadError as err:
                 _LOGGER.warning("%s; will retry on the next start", err)
                 continue
+            if not self._uses_gps(person_id):
+                fixes = []  # GPS off: the recorded fixes are not learnt from either
             _LOGGER.debug(
                 "History for %s: %d transitions, %d fixes", person_id, len(transitions), len(fixes)
             )

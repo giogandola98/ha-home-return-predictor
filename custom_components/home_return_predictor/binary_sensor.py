@@ -22,14 +22,20 @@ async def async_setup_entry(
 ) -> None:
     """Set up binary sensors."""
     coordinator = entry.runtime_data
-    entities: list[BinarySensorEntity] = []
-    for person_id in coordinator.person_ids:
-        entities += [
-            ReturningBinarySensor(coordinator, person_id),
-            OnTripBinarySensor(coordinator, person_id),
-        ]
-    entities.append(HouseSomeoneReturningBinarySensor(coordinator))
-    async_add_entities(entities)
+
+    def persons(person_ids: list[str]) -> list[BinarySensorEntity]:
+        entities: list[BinarySensorEntity] = []
+        for person_id in person_ids:
+            entities += [
+                ReturningBinarySensor(coordinator, person_id),
+                OnTripBinarySensor(coordinator, person_id),
+            ]
+        return entities
+
+    async_add_entities(
+        [*persons(coordinator.person_ids), HouseSomeoneReturningBinarySensor(coordinator)]
+    )
+    coordinator.async_add_entity_adder(lambda ids: async_add_entities(persons(ids)))
 
 
 class ReturningBinarySensor(HRPPersonEntity, BinarySensorEntity):

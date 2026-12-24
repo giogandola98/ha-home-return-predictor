@@ -22,6 +22,9 @@ async def async_setup_entry(
     """Set up mode selects."""
     coordinator = entry.runtime_data
     async_add_entities(ModeSelect(coordinator, pid) for pid in coordinator.person_ids)
+    coordinator.async_add_entity_adder(
+        lambda ids: async_add_entities(ModeSelect(coordinator, pid) for pid in ids)
+    )
 
 
 class ModeSelect(HRPPersonEntity, SelectEntity):
