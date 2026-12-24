@@ -148,9 +148,10 @@ absences already scored, **but does not apply it yet**:
 CI gate) is unchanged from 0.7.0: the day-type sources, the trip sensor and the
 announced return do not enter it, and the timing calibration is off. A new table
 gives the share of arrivals before the habits' q25 / q50 / q75, raw and with the map
-(measured even while it is off); its criterion CAL (no level further from nominal
-with the map than without) is printed as informative while the map is off and gates
-only with `--calibration on`. Pooled over the scenarios:
+(measured even while it is off, with `--timing`; scoring the PITs costs about a
+third of the scenario replay, so the default gate run skips it); its criterion CAL
+(no level further from nominal with the map than without) is printed as informative
+while the map is off and gates only with `--calibration on`. Pooled over the scenarios:
 
 | | q25 | q50 | q75 |
 |---|---|---|---|

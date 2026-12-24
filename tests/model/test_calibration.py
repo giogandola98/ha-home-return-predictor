@@ -193,3 +193,26 @@ def test_the_evaluation_exposes_its_pits_read_only() -> None:
     assert homeward.pits == ()
     with pytest.raises(AttributeError):
         homeward.pits = ()  # type: ignore[misc]
+
+
+def test_the_evaluation_scores_pits_only_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fix round 1 (minor 8): the PITs cost a third of the replay; while the map is
+    off they are scored only for the timing table (``track_pits``)."""
+    from hrp_core import ModelConfig
+    from hrp_core.evaluation import Homeward, observed_absences, replay
+    from hrp_core.synthetic import SCENARIOS
+
+    tl = SCENARIOS["office"](1)
+    absences = observed_absences(tl, ModelConfig(timezone=tl.tz))[:60]
+
+    def pits(track: bool) -> tuple[bytes, ...]:
+        homeward = Homeward(tz=tl.tz)
+        homeward.track_pits = track
+        replay(absences, {"homeward": homeward}, warmup=5)
+        return homeward.pits
+
+    served = pits(False)  # ENABLED (the autouse fixture): learnt for serving
+    assert served
+    monkeypatch.setattr(calibration_module, "ENABLED", False)
+    assert pits(False) == ()
+    assert pits(True) == served

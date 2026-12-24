@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from . import calibration as timing
 from .alarms import alarm_runs
 from .base import AbsenceEpisode, ModelConfig, ModelInput, PresenceTransition
 from .baseline import (
@@ -380,6 +381,9 @@ class Homeward:
         self._ensemble = Ensemble.equal(len(EXPERTS))
         self._pits: list[bytes] = []  # PIT bytes of the scorable ones, return order
         self.window = DEFAULT_WINDOW
+        # Score the PITs even while the map is off (the timing table, CAL): a third of
+        # the replay's time, so only when asked for
+        self.track_pits = False
         self._cache = _HistoryCache(self._build)
 
     def _learn(self, episodes: list[StoredEpisode]) -> None:
@@ -392,7 +396,9 @@ class Homeward:
             if ep.kind == "e":
                 past = [e for e in ordered if e.returned_at <= ep.left_at]
                 habit = Habit(past, self.tz)
-                if minutes_between(ep.left_at, ep.returned_at) > self.horizon_min:
+                if (self.track_pits or timing.ENABLED) and minutes_between(
+                    ep.left_at, ep.returned_at
+                ) > self.horizon_min:
                     self._pits.append(arrival_pits(habit, ep, self._ensemble.weights))
                 losses, n = expert_losses(habit, ep, self.horizon_min)
                 if n:

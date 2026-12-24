@@ -7,6 +7,7 @@ Standalone: needs no Home Assistant. Usage::
     python scripts/evaluate.py --scenario office --seeds 1 2
     python scripts/evaluate.py --storage home_return_predictor.<entry_id> --tz Europe/Rome
     python scripts/evaluate.py --scenario all --check baseline thresholds  # CI gates
+    python scripts/evaluate.py --scenario all --timing     # + timing-calibration coverage
 
 ``--storage`` reads an exported ``.storage/home_return_predictor.<entry_id>`` file of
 any release (schema 1 of v0.4, schema 3 from 0.5.0 on); your own data stays on your
@@ -117,6 +118,7 @@ def _replay(
     predictors = baseline_predictors(
         legacy_prior, tz=tz, horizon_min=args.horizon, step_min=args.step, trip_hours=trip_hours
     )
+    predictors["homeward"].track_pits = timing is not None
     results = replay(
         absences,
         predictors,
@@ -186,10 +188,15 @@ def _scenario_job(
     calibration.ENABLED = args.calibration == "on"  # in each worker process
     tl = SCENARIOS[name](seed)
     absences = observed_absences(tl, ModelConfig(timezone=tl.tz))
-    timing: list[TimingCoverage] = []
+    timing: list[TimingCoverage] | None = [] if _wants_timing(args) else None
     results = _replay(absences, tl.tz, args, timing=timing)
     catchup = _catchup(absences, results, tl.tz, args) if args.upgrade else []
-    return results, catchup, timing[0]
+    return results, catchup, timing[0] if timing else TimingCoverage()
+
+
+def _wants_timing(args: argparse.Namespace) -> bool:
+    """The PITs (a third of the replay) only for the timing table or a served map."""
+    return args.timing or args.calibration == "on"
 
 
 def timing_table(rows: Sequence[tuple[str, TimingCoverage]]) -> TimingCoverage:
@@ -241,6 +248,8 @@ def run_scenarios(
     timing: dict[str, TimingCoverage] = {}
     for (name, _s, _a), (_r, _c, cov) in zip(jobs, done, strict=True):
         timing[name] = timing.get(name, TimingCoverage()) + cov
+    if not _wants_timing(args):
+        return per_scenario, TimingCoverage()
     return per_scenario, timing_table(list(timing.items()))
 
 
@@ -332,6 +341,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{'on' if calibration.ENABLED else 'off'}); 'on' to see its effect",
     )
     parser.add_argument(
+        "--timing",
+        action="store_true",
+        help="scenarios: also the timing-calibration coverage table and CAL (informative "
+        "while the map is off; always with --calibration on)",
+    )
+    parser.add_argument(
         "--upgrade",
         action="store_true",
         help="scenarios: also the upgrade catch-up tables (always printed with --storage)",
@@ -400,7 +415,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         checks = acceptance(per_scenario)
         if calibration.ENABLED:  # the coverage gate binds only what is served
             checks += timing_checks(timing)
-        else:
+        elif args.timing:
             print("\n== CAL (informative: the timing calibration is not served)")
             for c in timing_checks(timing):
                 verdict = "ok" if c.ok else "worse"
