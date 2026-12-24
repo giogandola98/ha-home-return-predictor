@@ -96,7 +96,7 @@ from .gps_calibration import (
     posterior,
 )
 from .habit import EnsembleHabit, Habit, expert_losses
-from .maturity import DEFAULT_WINDOW, MaturityReport, maturity
+from .maturity import DEFAULT_WINDOW, MaturityReport, maturity, reliability
 from .scoring import (
     SERVED_SCALE,
     ScoreRecord,
@@ -1024,6 +1024,30 @@ class PersonModel:
                 fit_calibration(r.pit for r in self.records()),
             )
         return self._calibration[1]
+
+    def diagnostics(self) -> dict[str, Any]:
+        """Diagnostics not exposed elsewhere: the reliability table of the score window
+        (``maturity.reliability``), the day types of the stored absences (excluded ones
+        apart) and of the absence in progress, the records set aside by exclusions."""
+        counts = {"w": 0, "r": 0}
+        for ep in self._store.all():
+            if ep.kind != "x":
+                counts[ep.day_type] += 1
+        away = self.away_since
+        return {
+            "reliability": reliability(
+                self.records(), self._store.all(), self.horizon, step_min=STEP_MIN
+            ),
+            "day_types": {
+                "stored": counts,
+                "departure": (
+                    day_type(away, self.config.timezone, self._away_holiday)
+                    if away is not None
+                    else None
+                ),
+            },
+            "set_aside_records": len(self._stash),
+        }
 
     def calibration_state(self) -> dict[str, Any]:
         """Diagnostics: the map the window's PITs give, also while it is not served

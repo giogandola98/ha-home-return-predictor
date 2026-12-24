@@ -1704,6 +1704,16 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         runtime = self.persons[person_id]
         return await self._async_model_job(runtime, runtime.model.calibration_state)
 
+    async def async_model_diagnostics(self, person_id: str) -> dict[str, Any]:
+        """The person's reliability table, day types and set-aside records
+        (``PersonModel.diagnostics``; under the person lock)."""
+        runtime = self.persons[person_id]
+        return await self._async_model_job(runtime, runtime.model.diagnostics)
+
+    def co_arrival_shift(self, person_id: str) -> tuple[int, int]:
+        """(joint, total) the person's exclusions took from the co-arrival counts."""
+        return self._co_shift.get(person_id, (0, 0))
+
     async def async_score_records(self, person_id: str) -> list[Any]:
         """Score records of the maturity window, oldest first (under the person lock)."""
         runtime = self.persons[person_id]
