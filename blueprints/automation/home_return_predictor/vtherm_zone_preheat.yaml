@@ -15,6 +15,12 @@ blueprint:
     instead of probability and ETA, and an expected-absence sensor avoids the deep
     setback when the house will be empty only for a few hours.
 
+    End of a holiday: set `datetime.house_expected_return` (a Homeward entity).
+    While the house is empty the house probability, house ETA and
+    `sensor.house_next_arrival` follow that time, so this blueprint pre-heats for
+    it with no extra input (when no person away has a return probability of 25 %
+    or more of their own; such a person is judged on their own prediction).
+
 
     One automation per zone. Disable VTherm's own presence and motion features:
     this blueprint must be the only thing changing presets. The decision logic is
