@@ -373,6 +373,15 @@ def build_reason(prediction: Prediction, left_at: datetime | None) -> str:
     return "; ".join(parts)[:255]
 
 
+def _kept_while_announced(result: PersonResult) -> bool:
+    """Whether a person's candidate stays beside an announced return in force: live,
+    and not on a trip predicted from habits only (Phase 5 review M1)."""
+    if result.effective_mode != MODE_LIVE:
+        return False
+    on_trip = result.prediction is not None and result.prediction.reason.get("on_trip")
+    return not on_trip or (result.arrival is not None and result.arrival.source != "habit")
+
+
 class HRPCoordinator(DataUpdateCoordinator[HRPData]):
     """Coordinate all persons of one config entry (one home zone)."""
 
@@ -1481,11 +1490,18 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         if in_force:
             # The user's announcement, not a model: the house publishes it as a live,
             # non-advisory return at that time, beyond the horizon and without the
-            # 25 % gate, as one ``announced`` candidate (the persons' own candidates
-            # are not the house distribution any more). Task 18 fix round 1 (I1).
+            # 25 % gate, as an ``announced`` candidate. The live persons' own
+            # candidates stay beside it (a partner coming back early with GPS still
+            # pre-heats), except a trip predicted from habits only: that is the
+            # prediction the announcement overrides. Learning persons stay out, so
+            # the forced ``live`` does not let them past "act only in live mode".
             mode = MODE_LIVE
             next_eta, eta_person = announced, None
-            candidates = [(ANNOUNCED_CANDIDATE, 1.0, announced)]
+            candidates = sorted(
+                [c for c in candidates if _kept_while_announced(results[c[0]])]
+                + [(ANNOUNCED_CANDIDATE, 1.0, announced)],
+                key=lambda c: (c[2] is None, c[2] or datetime.min, c[0] or ""),
+            )
         house_arrival = None if persons_home else dist
         lefts = [r.left_at for r in results.values() if r.is_home is False and r.left_at]
         empty_since = max(lefts) if lefts and not persons_home and not unknown else None

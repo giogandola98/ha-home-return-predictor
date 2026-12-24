@@ -352,17 +352,12 @@ class HouseNextArrivalSensor(HRPHouseEntity, SensorEntity):
         house = self.house
         if house is None:
             return {}
-        attrs: dict[str, Any] = {
-            "quantile": house.arrival_quantile,
-            "mode": house.mode,
-            "advisory": house.advisory,
-        }
         dist, now = house.arrival, house.arrival_now
+        attrs = _distribution_attributes(
+            dist, now, house.arrival_quantile, house.mode, house.advisory
+        )
         if dist is None or now is None:
             return attrs
-        attrs["quantiles"] = {f"q{round(q * 100)}": _iso(_arrival_at(house, q)) for q in QUANTILES}
-        attrs["cdf"] = [[m, round(dist.cdf(m), 3)] for m in CDF_POINTS]
-        attrs["source"] = dist.source
         attrs["persons"] = {
             pid: {
                 f"q{round(q * 100)}": _iso(_in_minutes(now, pdist.quantile(q))) for q in (0.25, 0.5)
