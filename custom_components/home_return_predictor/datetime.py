@@ -18,15 +18,25 @@ PARALLEL_UPDATES = 0
 
 
 class AnnouncedExtraData(ExtraStoredData):
-    """Restored with the state: when the announced return was set."""
+    """Restored with the state: when the announced return was set, and when it was
+    armed (first seen with the house empty)."""
 
-    def __init__(self, set_at: datetime | None) -> None:
+    def __init__(self, set_at: datetime | None, armed_at: datetime | None) -> None:
         """Initialize."""
         self.set_at = set_at
+        self.armed_at = armed_at
 
     def as_dict(self) -> dict[str, str | None]:
         """JSON-safe."""
-        return {"set_at": self.set_at.isoformat() if self.set_at else None}
+        return {
+            "set_at": self.set_at.isoformat() if self.set_at else None,
+            "armed_at": self.armed_at.isoformat() if self.armed_at else None,
+        }
+
+
+def _parse(extra: dict | None, key: str) -> datetime | None:
+    raw = extra.get(key) if extra is not None else None
+    return dt_util.parse_datetime(raw) if isinstance(raw, str) else None
 
 
 async def async_setup_entry(
@@ -44,7 +54,8 @@ class HouseExpectedReturnDateTime(HRPHouseEntity, DateTimeEntity, RestoreEntity)
     While the house is empty and the time lies ahead, the house distribution is a
     step at it (``source: announced``): every house sensor follows it. It clears
     itself when someone arrives. The value survives a restart (restored state) unless
-    it went stale meanwhile (past, or someone came home after it was set).
+    it went stale meanwhile (past, or someone came home after it was armed, i.e.
+    after the first update that saw it with the house empty).
     """
 
     def __init__(self, coordinator: HRPCoordinator) -> None:
@@ -63,8 +74,11 @@ class HouseExpectedReturnDateTime(HRPHouseEntity, DateTimeEntity, RestoreEntity)
 
     @property
     def extra_restore_state_data(self) -> AnnouncedExtraData:
-        """When the value was set: a restore checks for an arrival since."""
-        return AnnouncedExtraData(self.coordinator.announced_set_at)
+        """When the value was set and armed: a restore checks for an arrival since
+        it was armed."""
+        return AnnouncedExtraData(
+            self.coordinator.announced_set_at, self.coordinator.announced_armed_at
+        )
 
     async def async_added_to_hass(self) -> None:
         """Restore the announced return across a restart (unless stale)."""
@@ -75,9 +89,10 @@ class HouseExpectedReturnDateTime(HRPHouseEntity, DateTimeEntity, RestoreEntity)
         if last is None or (value := dt_util.parse_datetime(last.state)) is None:
             return
         extra = await self.async_get_last_extra_data()
-        raw = extra.as_dict().get("set_at") if extra is not None else None
-        set_at = dt_util.parse_datetime(raw) if isinstance(raw, str) else None
-        await self.coordinator.async_restore_announced_return(value, set_at)
+        data = extra.as_dict() if extra is not None else None
+        await self.coordinator.async_restore_announced_return(
+            value, _parse(data, "set_at"), _parse(data, "armed_at")
+        )
         self.async_write_ha_state()
 
     async def async_set_value(self, value: datetime) -> None:

@@ -538,21 +538,71 @@ async def test_landmarks_of_a_trip_by_the_bound_score_what_was_served(
     assert record.served != record.habit
 
 
-async def test_a_restored_announced_return_is_cleared_when_someone_arrived_since(
+async def test_a_restored_announced_return_set_while_the_house_stayed_occupied_is_kept(
     hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Minor 3: set while Bob is home, Alice comes back (no empty house, kept live);
-    after a restart the restored value is stale and is cleared."""
+    """Phase 5 review I1: set while Bob is home, Alice comes back (the house never
+    emptied, so the value was never armed and the live rule keeps it); a restart keeps
+    it too: the restore follows the live rule."""
     coordinator = loaded_entry.runtime_data
     when = (dt_util.utcnow() + timedelta(days=2)).replace(microsecond=0)
     await _announce(hass, when)
     freezer.tick(timedelta(minutes=5))
     await _absence(hass, coordinator, freezer, hours=2)
     assert coordinator.announced_return == when  # the house never emptied
+    assert coordinator.announced_armed_at is None
     assert await hass.config_entries.async_reload(loaded_entry.entry_id)
     await hass.async_block_till_done()
-    assert loaded_entry.runtime_data.announced_return is None
-    assert hass.states.get(ANNOUNCED).state == "unknown"
+    assert loaded_entry.runtime_data.announced_return == when
+
+
+async def test_a_restored_announced_return_survives_an_arrival_before_the_house_emptied(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """Phase 5 review I1, the holiday flow: set in the morning at home, someone comes
+    home after that, then everybody leaves (armed), then a restart: still in force."""
+    coordinator = loaded_entry.runtime_data
+    when = (dt_util.utcnow() + timedelta(days=5)).replace(microsecond=0)
+    await _announce(hass, when)
+    freezer.tick(timedelta(minutes=5))
+    await _absence(hass, coordinator, freezer, hours=2)  # Alice back after set_at
+    freezer.tick(timedelta(hours=3))
+    for person, name in ((ALICE, "Alice"), (BOB, "Bob")):
+        hass.states.async_set(person, "not_home", person_attrs(name, _offset(50_000), HOME_LON))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert coordinator.data.house.announced == when
+    armed = coordinator.announced_armed_at
+    assert armed is not None and armed > coordinator.announced_set_at
+    assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = loaded_entry.runtime_data
+    assert coordinator.announced_return == when
+    assert coordinator.announced_armed_at == armed
+    await coordinator.async_refresh()
+    assert coordinator.data.house.announced == when
+
+
+async def test_a_restored_announced_return_is_cleared_by_an_arrival_after_it_was_armed(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """An arrival after the value was armed (house empty) would have cleared it live;
+    if Home Assistant was down then, the restore clears it. Never armed (or restored
+    data without the ``armed_at`` key), it is kept."""
+    coordinator = loaded_entry.runtime_data
+    armed = dt_util.utcnow()
+    freezer.tick(timedelta(minutes=5))
+    await _absence(hass, coordinator, freezer, hours=2)  # Alice arrives after ``armed``
+    when = (dt_util.utcnow() + timedelta(days=2)).replace(microsecond=0)
+    await coordinator.async_restore_announced_return(when, armed, armed)
+    assert coordinator.announced_return is None
+    # armed after the last arrival: kept
+    await coordinator.async_restore_announced_return(when, armed, dt_util.utcnow())
+    assert coordinator.announced_return == when
+    await coordinator.async_set_announced_return(None)
+    # never armed (or the older format, without the key): kept, like the live rule
+    await coordinator.async_restore_announced_return(when, armed, None)
+    assert coordinator.announced_return == when
 
 
 async def test_a_restored_announced_return_in_the_past_is_cleared(

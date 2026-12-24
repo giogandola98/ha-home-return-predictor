@@ -238,6 +238,7 @@ async def async_get_config_entry_diagnostics(
             "announced_return": {
                 "value": _iso(coordinator.announced_return),
                 "set_at": _iso(coordinator.announced_set_at),
+                "armed_at": _iso(coordinator.announced_armed_at),
                 # the house distribution follows it (house empty, time ahead)
                 "in_force": house is not None and house.announced is not None,
             },

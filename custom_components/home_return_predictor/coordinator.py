@@ -415,6 +415,9 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         # datetime.house_expected_return (restored by the entity); None when not set
         self.announced_return: datetime | None = None
         self.announced_set_at: datetime | None = None  # when it was set (restored too)
+        # the first update that saw it with the house empty (restored too): from then
+        # an arrival clears it, so only an arrival after it makes a restored value stale
+        self.announced_armed_at: datetime | None = None
         # The house's model settings; a person's trip threshold may override them
         # (``config_of``). The retired ``half_life_days`` option is ignored (D6).
         self.model_config = ModelConfig(
@@ -1304,42 +1307,52 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         house (spec §4.5), or once it is past with someone home. Set while somebody
         is home, it waits for the house to empty first."""
         announced = self.announced_return
-        if announced is None or not house.occupied:
+        if announced is None:
+            return
+        if not house.occupied:
+            if self.announced_armed_at is None:
+                self.announced_armed_at = now
             return
         previous = self.data.house if self.data is not None else None
         arrived = (
             previous is not None and not previous.occupied and previous.probability is not None
         )
         if arrived or announced <= now:
-            self.announced_return = self.announced_set_at = None
+            self.announced_return = self.announced_set_at = self.announced_armed_at = None
 
     async def async_set_announced_return(
-        self, value: datetime | None, set_at: datetime | None = None
+        self,
+        value: datetime | None,
+        set_at: datetime | None = None,
+        armed_at: datetime | None = None,
     ) -> None:
-        """Set (or clear, None) the announced return (``datetime.house_expected_return``)."""
+        """Set (or clear, None) the announced return (``datetime.house_expected_return``).
+        A new value is armed again by the next update that sees the house empty."""
         self.announced_return = dt_util.as_utc(value) if value is not None else None
         self.announced_set_at = (set_at or dt_util.utcnow()) if value is not None else None
+        self.announced_armed_at = armed_at if value is not None else None
         if self.data is not None:
             await self.async_refresh()
 
     async def async_restore_announced_return(
-        self, value: datetime, set_at: datetime | None
+        self, value: datetime, set_at: datetime | None, armed_at: datetime | None
     ) -> None:
         """Restore the announced return after a restart, unless it went stale meanwhile:
-        its time is past, or someone came home after it was set (the arrival that would
-        have cleared it may have happened while Home Assistant was down)."""
+        its time is past, or someone came home after it was armed (the arrival that
+        would have cleared it may have happened while Home Assistant was down). Never
+        armed, an arrival does not clear it live either, so it is kept."""
         value = dt_util.as_utc(value)
         stale = value <= dt_util.utcnow()
-        if not stale and set_at is not None:
+        if not stale and armed_at is not None:
             for runtime in self.persons.values():
                 arrived = await self._async_model_job(runtime, runtime.model.last_arrival)
-                if arrived is not None and arrived > set_at:
+                if arrived is not None and arrived > armed_at:
                     stale = True
                     break
         if stale:
             _LOGGER.debug("Restored announced return %s is stale: cleared", value)
             return
-        await self.async_set_announced_return(value, set_at)
+        await self.async_set_announced_return(value, set_at, armed_at)
 
     @callback
     def _async_check_inputs(self) -> None:
