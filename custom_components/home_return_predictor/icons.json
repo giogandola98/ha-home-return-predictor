@@ -32,6 +32,7 @@
       "return_eta": { "default": "mdi:clock-end" },
       "model_maturity": { "default": "mdi:brain" },
       "return_reason": { "default": "mdi:text-box-search-outline" },
+      "arrival": { "default": "mdi:account-clock-outline" },
       "house_return_probability": { "default": "mdi:home-percent-outline" },
       "house_next_return_eta": { "default": "mdi:home-clock-outline" },
       "house_next_arrival": { "default": "mdi:home-clock" },

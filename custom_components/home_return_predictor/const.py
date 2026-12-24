@@ -90,6 +90,9 @@ STORAGE_VERSION: Final = 2  # major; 2 = document schema v3 (spec §4.3)
 STORAGE_KEY_PREFIX: Final = DOMAIN
 
 # Entity keys (translation_key == key; unique_id = f"{entry_id}_{person_slug}_{key}")
+# hass.data key: entry ids whose config entry was migrated 1 -> 2 by this start
+MIGRATED_ENTRIES: Final = f"{DOMAIN}_migrated_entries"
+
 KEY_RETURNING: Final = "returning"
 KEY_RETURN_PROBABILITY: Final = "return_probability"
 KEY_RETURN_ETA: Final = "return_eta"
@@ -97,6 +100,7 @@ KEY_MODEL_MATURITY: Final = "model_maturity"
 KEY_RETURN_REASON: Final = "return_reason"
 KEY_MODE: Final = "mode"
 KEY_ON_TRIP: Final = "on_trip"
+KEY_ARRIVAL: Final = "arrival"  # the person's arrival at the arrival quantile
 KEY_HOUSE_RETURN_PROBABILITY: Final = "house_return_probability"
 KEY_HOUSE_NEXT_RETURN_ETA: Final = "house_next_return_eta"
 KEY_HOUSE_SOMEONE_RETURNING: Final = "house_someone_returning"

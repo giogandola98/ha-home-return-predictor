@@ -21,7 +21,13 @@ from homeassistant.components.diagnostics import REDACTED
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
 
-from .const import DIAGNOSTICS_SCORE_RECORDS, SUBENTRY_PERSON
+from .const import (
+    CONFIG_ENTRY_VERSION,
+    DIAGNOSTICS_SCORE_RECORDS,
+    MIGRATED_ENTRIES,
+    STORAGE_VERSION,
+    SUBENTRY_PERSON,
+)
 from .coordinator import HRPConfigEntry
 from .hrp_core.base import Prediction
 from .hrp_core.gps_calibration import calibrations_from_dict
@@ -121,6 +127,37 @@ def _sources(hass: HomeAssistant, calendars: Any, sensors: Any) -> dict[str, str
     return out
 
 
+async def _migration(
+    hass: HomeAssistant, entry: HRPConfigEntry, coordinator: Any
+) -> dict[str, Any]:
+    """The migration log: the store migration of this start (version from/to, the
+    backup written, the warnings), the backups on disk, the config entry migration
+    1 -> 2, and the persons whose stored data was unreadable."""
+    storage = coordinator.storage
+    migrated = storage.migration
+    backups = await storage.async_backups()
+    return {
+        "store": {
+            "version": STORAGE_VERSION,
+            "schema": 3,
+            "migrated_this_start": migrated is not None,
+            "from_version": migrated["from_version"] if migrated else None,
+            "to_version": migrated["to_version"] if migrated else None,
+            "backup_written": migrated["backup"] if migrated else None,
+            "warnings": list(migrated["warnings"]) if migrated else [],
+            "backup_present": bool(backups),
+            "backups": len(backups),
+        },
+        "config_entry": {
+            "version": entry.version,
+            "minor_version": entry.minor_version,
+            "v1_to_v2_done": entry.version >= CONFIG_ENTRY_VERSION,
+            "migrated_this_start": entry.entry_id in hass.data.get(MIGRATED_ENTRIES, ()),
+        },
+        "quarantined_persons": len(coordinator.quarantined),
+    }
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: HRPConfigEntry
 ) -> dict[str, Any]:
@@ -193,6 +230,7 @@ async def async_get_config_entry_diagnostics(
                 "options": dict(entry.options),
                 "subentries": len(subentries),
             },
+            "migration": await _migration(hass, entry, coordinator),
             "home_zone": coordinator.home_zone_id,
             "storage_schema": 3,
             "persons": persons,

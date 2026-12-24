@@ -188,6 +188,9 @@
       },
       "house_expected_absence": {
         "name": "Expected absence"
+      },
+      "arrival": {
+        "name": "Arrival"
       }
     },
     "datetime": {
@@ -280,6 +283,10 @@
     "home_zone_missing": {
       "title": "Home zone {zone} not found",
       "description": "The home zone `{zone}` configured in Homeward does not exist or has no coordinates. Without it, the distance from home cannot be measured, so no GPS evidence is used, and with a home zone other than `zone.home` nobody can be detected at home.\n\nCreate the zone again, or reconfigure Homeward with an existing zone. This warning disappears as soon as the zone has coordinates."
+    },
+    "stored_person_unreadable": {
+      "title": "Stored data of {person} could not be read",
+      "description": "Homeward could not read the stored learning data of {person} (`{entity_id}`). The unreadable data is kept aside in the store file, unchanged, and {person} starts over from the recorder history: the predictions and the maturity are rebuilt from the absences found there.\n\nNothing else is needed. If you have a backup from before the problem, restoring it brings the old data back. You can dismiss this warning."
     }
   }
 }

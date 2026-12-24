@@ -33,6 +33,7 @@ PERSON_ENTITIES = {
     "sensor.{slug}_return_reason": "return_reason",
     "select.{slug}_mode": "mode",
     "binary_sensor.{slug}_on_trip": "on_trip",
+    "sensor.{slug}_arrival": "arrival",
 }
 HOUSE_ENTITIES = {
     "sensor.house_return_probability": "house_return_probability",
@@ -428,6 +429,87 @@ async def test_a_past_announced_return_is_ignored(
     assert hass.states.get("sensor.house_next_arrival").attributes["source"] != "announced"
 
 
+HOUSE_IDS = (
+    "sensor.house_return_probability",
+    "sensor.house_next_return_eta",
+    "binary_sensor.house_someone_returning",
+    "sensor.house_next_arrival",
+    "sensor.house_expected_absence",
+)
+
+
+def _house_states(hass: HomeAssistant) -> dict[str, tuple[str, dict]]:
+    return {e: (hass.states.get(e).state, dict(hass.states.get(e).attributes)) for e in HOUSE_IDS}
+
+
+async def test_an_announced_return_acts_while_learning_and_beyond_the_horizon(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """Task 18 fix round 1 (I1): an announced return 5 h ahead, with the house in
+    learning, is published as a non-advisory return at that time (the house ETA
+    without its 25 % gate, and one ``announced`` candidate), so the VTherm blueprint
+    with "act only in live mode" pre-heats for it; clearing it restores the house
+    entities exactly."""
+    coordinator = loaded_entry.runtime_data
+    for person, name in ((ALICE, "Alice"), (BOB, "Bob")):
+        hass.states.async_set(person, "not_home", person_attrs(name, _offset(5_000), HOME_LON))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    before = _house_states(hass)
+    assert before["sensor.house_next_arrival"][1]["advisory"] is True  # learning
+    persons_before = {
+        e: hass.states.get(e).state for e in hass.states.async_entity_ids() if "alice" in e
+    }
+
+    when = (dt_util.utcnow() + timedelta(hours=5)).replace(microsecond=0)
+    await _announce(hass, when)
+    nxt = hass.states.get("sensor.house_next_arrival")
+    assert dt_util.parse_datetime(nxt.state) == when
+    assert nxt.attributes["advisory"] is False and nxt.attributes["mode"] == "live"
+    assert nxt.attributes["source"] == "announced"
+    eta = hass.states.get("sensor.house_next_return_eta")
+    assert dt_util.parse_datetime(eta.state) == when  # beyond the horizon, no 25 % gate
+    assert eta.attributes["source"] == "announced"
+    assert eta.attributes["announced"] == when.isoformat()
+    assert eta.attributes["candidates"] == [
+        {
+            "person": None,
+            "probability": 100.0,
+            "eta": when.isoformat(),
+            "advisory": False,
+            "source": "announced",
+        }
+    ]
+    # the blueprint's "act only in live mode" reads the returning sensor
+    returning = hass.states.get("binary_sensor.house_someone_returning")
+    assert returning.attributes["mode"] == "live" and returning.attributes["advisory"] is False
+    # the probability within the horizon keeps its meaning
+    assert float(hass.states.get("sensor.house_return_probability").state) == 0
+    # the persons are untouched
+    assert {e: hass.states.get(e).state for e in persons_before} == persons_before
+
+    await coordinator.async_set_announced_return(None)
+    await hass.async_block_till_done()
+    assert _house_states(hass) == before
+
+
+async def test_an_expired_announced_return_restores_the_house(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    coordinator = loaded_entry.runtime_data
+    for person, name in ((ALICE, "Alice"), (BOB, "Bob")):
+        hass.states.async_set(person, "not_home", person_attrs(name, _offset(5_000), HOME_LON))
+    await hass.async_block_till_done()
+    await _announce(hass, dt_util.utcnow() + timedelta(hours=1))
+    assert hass.states.get("sensor.house_next_return_eta").attributes["source"] == "announced"
+    freezer.tick(timedelta(hours=2))
+    await coordinator.async_refresh()
+    eta = hass.states.get("sensor.house_next_return_eta")
+    assert "source" not in eta.attributes and "announced" not in eta.attributes
+    assert all(c["person"] is not None for c in eta.attributes["candidates"])
+    assert eta.attributes["mode"] == "learning"
+
+
 # ------------------------------------------------------------ fix round 1
 async def test_landmarks_of_a_trip_by_the_bound_score_what_was_served(
     hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
@@ -497,3 +579,36 @@ async def test_a_restored_announced_return_still_ahead_is_kept(
     assert await hass.config_entries.async_reload(loaded_entry.entry_id)
     await hass.async_block_till_done()
     assert loaded_entry.runtime_data.announced_return == when
+
+
+async def test_the_person_arrival_sensor(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """Spec §4.11: ``sensor.<p>_arrival``, the person's arrival at the configured
+    quantile, with ``quantiles`` and ``cdf`` like the house's next arrival; its q50 is
+    the person's ETA. Unknown at home."""
+    coordinator = loaded_entry.runtime_data
+    assert hass.states.get("sensor.alice_arrival").state == "unknown"  # at home
+    hass.states.async_set(ALICE, "not_home", person_attrs("Alice", _offset(5_000), HOME_LON))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    state = hass.states.get("sensor.alice_arrival")
+    result = coordinator.data.persons[ALICE]
+    dist, now = result.arrival, result.arrival_now
+    assert dist is not None and now is not None
+    q = coordinator.arrival_quantile
+    expected = now + timedelta(minutes=max(dist.quantile(q), 2.0))
+    assert abs((dt_util.parse_datetime(state.state) - expected).total_seconds()) <= 1
+    attrs = state.attributes
+    assert attrs["quantile"] == q
+    assert set(attrs["quantiles"]) == {"q10", "q25", "q50", "q75", "q90"}
+    eta = result.prediction.eta
+    assert abs((dt_util.parse_datetime(attrs["quantiles"]["q50"]) - eta).total_seconds()) <= 1
+    assert [m for m, _ in attrs["cdf"]] == [15, 30, 60, 90, 120, 180, 240, 360, 480, 720, 1440]
+    assert attrs["cdf"][3][1] == round(dist.cdf(90), 3)
+    assert attrs["source"] == dist.source
+    assert attrs["mode"] == "learning" and attrs["advisory"] is True
+    hass.states.async_set(ALICE, "home", person_attrs("Alice"))
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert hass.states.get("sensor.alice_arrival").state == "unknown"

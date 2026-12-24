@@ -33,6 +33,7 @@ from .const import (
     DEFAULT_HOME_ZONE,
     DOMAIN,
     HOUSE_DEVICE_SLUG,
+    MIGRATED_ENTRIES,
     SERVICE_EXCLUDE_ABSENCES,
     SERVICE_EXPORT_DIAGNOSTICS,
     SERVICE_INCLUDE_ABSENCES,
@@ -216,6 +217,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             minor_version=1,
         )
         _LOGGER.info("Configuration migrated to version 2: %d person subentries", len(persons))
+        # the diagnostics' migration log: migrated by this start
+        hass.data.setdefault(MIGRATED_ENTRIES, set()).add(entry.entry_id)
     return True
 
 

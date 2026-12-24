@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
+    KEY_ARRIVAL,
     KEY_HOUSE_EXPECTED_ABSENCE,
     KEY_HOUSE_NEXT_ARRIVAL,
     KEY_HOUSE_NEXT_RETURN_ETA,
@@ -54,6 +55,7 @@ async def async_setup_entry(
                 ReturnEtaSensor(coordinator, person_id),
                 ModelMaturitySensor(coordinator, person_id),
                 ReturnReasonSensor(coordinator, person_id),
+                PersonArrivalSensor(coordinator, person_id),
             ]
         return entities
 
@@ -277,6 +279,56 @@ def _in_minutes(now: datetime, minutes: float | None) -> datetime | None:
 
 
 MIN_ARRIVAL_MINUTES = 2.0
+
+
+def _distribution_attributes(
+    dist: Any, now: datetime, quantile: float, mode: str, advisory: bool
+) -> dict[str, Any]:
+    """``quantile``, ``mode``, ``advisory``, and with a distribution its ``quantiles``
+    (ISO timestamps), ``cdf`` and ``source`` (shared by the arrival sensors)."""
+    attrs: dict[str, Any] = {"quantile": quantile, "mode": mode, "advisory": advisory}
+    if dist is None or now is None:
+        return attrs
+    attrs["quantiles"] = {
+        f"q{round(q * 100)}": _iso(_in_minutes(now, dist.quantile(q))) for q in QUANTILES
+    }
+    attrs["cdf"] = [[m, round(dist.cdf(m), 3)] for m in CDF_POINTS]
+    attrs["source"] = dist.source
+    return attrs
+
+
+class PersonArrivalSensor(HRPPersonSensor):
+    """The person's arrival home at the configured quantile (spec §4.11): the same
+    distribution as the probability and the ETA (its q50), read like the house's next
+    arrival. Unknown at home."""
+
+    _key_name = KEY_ARRIVAL
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    @property
+    def native_value(self) -> datetime | None:
+        result = self.result
+        if result is None or result.arrival is None or result.arrival_now is None:
+            return None
+        return _in_minutes(
+            result.arrival_now, result.arrival.quantile(self.coordinator.arrival_quantile)
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        result = self.result
+        if result is None:
+            return {}
+        return {
+            **_distribution_attributes(
+                result.arrival,
+                result.arrival_now,
+                self.coordinator.arrival_quantile,
+                result.effective_mode,
+                result.advisory,
+            ),
+            "state_unknown": result.state_unknown,
+        }
 
 
 class HouseNextArrivalSensor(HRPHouseEntity, SensorEntity):

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, HOUSE_DEVICE_SLUG, NAME
 from .coordinator import HouseResult, HRPCoordinator, PersonResult, PersonRuntime
+from .hrp_core.house import ANNOUNCED
 
 
 class HRPEntity(CoordinatorEntity[HRPCoordinator]):
@@ -120,16 +123,25 @@ class HRPHouseEntity(HRPEntity):
             # Per-person returns (probability in %, like the sensors): the blueprint
             # judges each one on its own instead of pairing the combined house
             # probability with the earliest ETA.
-            "candidates": [
-                {
-                    "person": pid,
-                    "probability": round(probability * 100, 1),
-                    "eta": eta.isoformat() if eta else None,
-                    "advisory": self.coordinator.data.persons[pid].advisory,
-                }
-                for pid, probability, eta in house.candidates
-            ],
+            "candidates": [self._candidate(*c) for c in house.candidates],
         }
+        if house.announced is not None:  # the announced return drives the house now
+            attributes["source"] = ANNOUNCED
+            attributes["announced"] = house.announced.isoformat()
         if len(self.coordinator.person_ids) < 2:  # no co-arrival to learn alone
             del attributes["co_arrival"]
         return attributes
+
+    def _candidate(
+        self, pid: str | None, probability: float, eta: datetime | None
+    ) -> dict[str, object]:
+        """One return of the ``candidates`` attribute (probability in %)."""
+        out: dict[str, object] = {
+            "person": pid,
+            "probability": round(probability * 100, 1),
+            "eta": eta.isoformat() if eta else None,
+            "advisory": (False if pid is None else self.coordinator.data.persons[pid].advisory),
+        }
+        if pid is None:  # the announced return (``datetime.house_expected_return``)
+            out["source"] = ANNOUNCED
+        return out

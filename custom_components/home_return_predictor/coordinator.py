@@ -114,7 +114,7 @@ from .hrp_core.maturity import MaturityReport
 from .hrp_core.migrate import from_epoch, person_block, to_epoch
 from .hrp_core.model import GPS_NONE, PersonModel, run_rescore
 from .hrp_core.survival import ArrivalDistribution
-from .repairs import InputDiagnostics
+from .repairs import InputDiagnostics, async_raise_unreadable_person
 from .storage import (
     QUARANTINE_KEY,
     QUARANTINE_MAX_BLOCKS,
@@ -131,6 +131,8 @@ REASON_STATE_UNKNOWN = "state unknown"
 # {"co": CoArrival.to_dict(), "u": horizon, "x": {person: [joint, total]} shift of the
 # exclusions (0.8.0, only when not zero)}: absent while the warm-up is owed
 HOUSE_KEY = "house"
+# The person of the candidate an announced return in force publishes (no person)
+ANNOUNCED_CANDIDATE = None
 OBSERVE_FLUSH_TIMEOUT = 10.0  # seconds to wait for pending observations on unload
 BUFFER_FLUSH_MINUTES = 30  # the open-absence buffer is persisted at most this often
 
@@ -237,6 +239,7 @@ class PersonResult:
     reason: str
     arrival: ArrivalDistribution | None = None  # while away: the served distribution
     left_at: datetime | None = None  # start of the current absence
+    arrival_now: datetime | None = None  # ``arrival`` counts minutes from this update
 
     @property
     def state_unknown(self) -> bool:
@@ -282,7 +285,8 @@ class HouseResult:
     persons_unknown: list[str] = field(default_factory=list)
     # (person, probability 0..1, ETA) of away persons with p >= HOUSE_ETA_MIN_PROBABILITY,
     # sorted by ETA (None last): each return judged on its own (blueprint).
-    candidates: list[tuple[str, float, datetime | None]] = field(default_factory=list)
+    # The person is None for the one candidate of an announced return in force.
+    candidates: list[tuple[str | None, float, datetime | None]] = field(default_factory=list)
     # The house distribution while the house is empty (None when someone is home);
     # minutes count from ``arrival_now``.
     arrival: ArrivalDistribution | None = None
@@ -564,6 +568,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         blocks.append(block)
         del blocks[:-QUARANTINE_MAX_BLOCKS]
         self._mark_changed()
+        async_raise_unreadable_person(self.hass, self.config_entry.entry_id, person_id)
         _LOGGER.error(
             "Stored episodes of %s are unreadable (%s): starting over from the "
             "recorder history; the stored block is kept under %r in the store",
@@ -1250,6 +1255,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                     ),
                     arrival=computed.arrival,
                     left_at=runtime.left_at if is_home is False else None,
+                    arrival_now=now if computed.arrival is not None else None,
                 )
                 if returning and self._should_fire(runtime, now):
                     self._fire_return_event(result)
@@ -1432,7 +1438,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             probability = away_probability
         else:
             probability = None
-        candidates = sorted(
+        candidates: list[tuple[str | None, float, datetime | None]] = sorted(
             (
                 (pid, p.probability, p.eta)
                 for pid, p in away.items()
@@ -1458,6 +1464,15 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             mode_source = returning or known or list(results)
             live = any(results[pid].effective_mode == MODE_LIVE for pid in mode_source)
         mode = MODE_LIVE if live else MODE_LEARNING
+        in_force = announced_minutes is not None and dist is not None
+        if in_force:
+            # The user's announcement, not a model: the house publishes it as a live,
+            # non-advisory return at that time, beyond the horizon and without the
+            # 25 % gate, as one ``announced`` candidate (the persons' own candidates
+            # are not the house distribution any more). Task 18 fix round 1 (I1).
+            mode = MODE_LIVE
+            next_eta, eta_person = announced, None
+            candidates = [(ANNOUNCED_CANDIDATE, 1.0, announced)]
         house_arrival = None if persons_home else dist
         lefts = [r.left_at for r in results.values() if r.is_home is False and r.left_at]
         empty_since = max(lefts) if lefts and not persons_home and not unknown else None
@@ -1479,7 +1494,7 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
             empty_since=empty_since,
             rho=rho,
             together=sorted(sorted(pair) for pair in colocated),
-            announced=announced if announced_minutes is not None and dist is not None else None,
+            announced=announced if in_force else None,
         )
 
     # ------------------------------------------------------------------ storage
@@ -1709,6 +1724,11 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         (``PersonModel.diagnostics``; under the person lock)."""
         runtime = self.persons[person_id]
         return await self._async_model_job(runtime, runtime.model.diagnostics)
+
+    @property
+    def quarantined(self) -> list[str]:
+        """Persons with an unreadable stored block kept aside (``quarantine``)."""
+        return sorted(self._quarantine)
 
     def co_arrival_shift(self, person_id: str) -> tuple[int, int]:
         """(joint, total) the person's exclusions took from the co-arrival counts."""

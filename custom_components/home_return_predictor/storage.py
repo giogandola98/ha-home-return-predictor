@@ -107,8 +107,26 @@ def _write_backup(path: str) -> str:
     return backup
 
 
+def existing_backups(path: str) -> list[str]:
+    """File names of the ``.v1.bak*`` backups next to the store file (executor)."""
+    folder, name = os.path.split(path)
+    try:
+        files = os.listdir(folder or ".")
+    except OSError:
+        return []
+    prefix = name + BACKUP_SUFFIX
+    return sorted(f for f in files if f == prefix or f.startswith(prefix + "."))
+
+
 class HRPStore(Store[StoredData]):
-    """Store with the schema migrations."""
+    """Store with the schema migrations.
+
+    ``migration`` records the migration of this start (diagnostics): the major
+    version migrated from and to, the backup written and the warnings; None when the
+    store needed none.
+    """
+
+    migration: dict[str, Any] | None = None
 
     async def _async_migrate_func(
         self,
@@ -121,6 +139,7 @@ class HRPStore(Store[StoredData]):
             return old_data
         # 1 -> 2: schema 1 (v0.4) -> schema v3. Back up first; a failed backup
         # must not leave the integration without its data.
+        backup: str | None = None
         try:
             backup = await self.hass.async_add_executor_job(_write_backup, self.path)
             _LOGGER.info("Backed up %s to %s", self.key, backup)
@@ -136,6 +155,12 @@ class HRPStore(Store[StoredData]):
         )
         for warning in warnings:
             _LOGGER.warning("Migrating %s: %s", self.key, warning)
+        self.migration = {
+            "from_version": old_major_version,
+            "to_version": STORAGE_VERSION,
+            "backup": os.path.basename(backup) if backup else None,
+            "warnings": list(warnings),
+        }
         return document
 
 
@@ -145,6 +170,15 @@ class HRPStorage:
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         """Initialize the storage for one config entry."""
         self._store = HRPStore(hass, STORAGE_VERSION, f"{STORAGE_KEY_PREFIX}.{entry_id}")
+
+    @property
+    def migration(self) -> dict[str, Any] | None:
+        """The store migration of this start (``HRPStore.migration``)."""
+        return self._store.migration
+
+    async def async_backups(self) -> list[str]:
+        """File names of the ``.v1.bak*`` backups of this store."""
+        return await self._store.hass.async_add_executor_job(existing_backups, self._store.path)
 
     async def async_load(self) -> StoredData:
         """Load stored data, returning an empty document when nothing is stored."""

@@ -363,6 +363,37 @@ async def test_candidates_each_checked_against_schedule(hass: HomeAssistant) -> 
     assert await _run(hass, calls) == "eco"
 
 
+@pytest.mark.parametrize(("preheat", "expected"), [(330, "comfort"), (30, None)])
+async def test_an_announced_return_beyond_the_horizon_pre_heats(
+    hass: HomeAssistant, preheat: int, expected: str | None
+) -> None:
+    """Task 18 fix round 1 (I1): the house as the integration publishes it while
+    ``datetime.house_expected_return`` is in force 5 h ahead: probability 0 within the
+    horizon, mode live, one ``announced`` candidate at 100 % at that time. With the
+    default "act only in live mode" a zone that needs 5.5 h pre-heats now; one that
+    needs 30 min waits for its window (stays frost)."""
+    now = dt_util.now()
+    at = (now + timedelta(hours=5)).isoformat()
+    attr = [
+        {"person": None, "probability": 100.0, "eta": at, "advisory": False, "source": "announced"}
+    ]
+    calls = await _setup(hass, preheat_minutes=preheat)
+    _climate(hass, "frost")
+    hass.states.async_set("zone.home", "0")
+    hass.states.async_set(
+        "sensor.house_return_probability",
+        "0",
+        {"occupied": False, "candidates": attr, "mode": "live", "advisory": False},
+    )
+    hass.states.async_set(
+        "sensor.house_next_return_eta", at, {"candidates": attr, "source": "announced"}
+    )
+    hass.states.async_set(
+        "binary_sensor.house_someone_returning", "off", {"mode": "live", "advisory": False}
+    )
+    assert await _run(hass, calls) == expected
+
+
 # ------------------------------------------- preheat_now sensor and short absences
 # Same cases as tests/model/test_preset_logic.py.
 

@@ -188,6 +188,9 @@
       },
       "house_expected_absence": {
         "name": "Erwartete Abwesenheit"
+      },
+      "arrival": {
+        "name": "Ankunft"
       }
     },
     "datetime": {
@@ -280,6 +283,10 @@
     "home_zone_missing": {
       "title": "Heimzone {zone} nicht gefunden",
       "description": "Die in Homeward konfigurierte Heimzone `{zone}` existiert nicht oder hat keine Koordinaten. Ohne sie lässt sich die Entfernung nach Hause nicht messen, daher wird keine GPS-Information genutzt, und mit einer anderen Zone als `zone.home` kann niemand als zu Hause erkannt werden.\n\nLege die Zone neu an oder konfiguriere Homeward mit einer vorhandenen Zone. Die Warnung verschwindet, sobald die Zone Koordinaten hat."
+    },
+    "stored_person_unreadable": {
+      "title": "Gespeicherte Daten von {person} nicht lesbar",
+      "description": "Homeward konnte die gespeicherten Lerndaten von {person} (`{entity_id}`) nicht lesen. Die unlesbaren Daten werden unverändert in der Speicherdatei beiseitegelegt, und {person} beginnt neu mit dem Verlauf des Recorders: Vorhersagen und Reife werden aus den dort gefundenen Abwesenheiten neu aufgebaut.\n\nSonst ist nichts nötig. Wenn du eine Sicherung von vor dem Problem hast, bringt deren Wiederherstellung die alten Daten zurück. Du kannst diese Warnung ignorieren."
     }
   }
 }

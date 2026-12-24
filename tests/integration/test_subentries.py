@@ -144,6 +144,14 @@ async def test_v1_entry_migrates_to_subentries_with_identical_registries(
     assert persons[ALICE].title == "Alice"
     assert entry.runtime_data.person_ids == [ALICE, BOB]
     after = dump_registries(hass, entry.entry_id)
+    # 0.10.0 adds sensor.<p>_arrival; every entity 0.8.0 had is exactly as it was
+    added = [
+        e
+        for e in after["entities"]
+        if e["entity_id"] in ("sensor.alice_arrival", "sensor.bob_arrival")
+    ]
+    assert sorted(e["entity_id"] for e in added) == ["sensor.alice_arrival", "sensor.bob_arrival"]
+    after["entities"] = [e for e in after["entities"] if e not in added]
     assert after == expected, diff(after, expected)
     assert hass.states.get("sensor.alice_return_probability") is not None
 
