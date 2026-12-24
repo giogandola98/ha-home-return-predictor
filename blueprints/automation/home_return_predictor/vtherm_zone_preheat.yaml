@@ -16,10 +16,12 @@ blueprint:
     setback when the house will be empty only for a few hours.
 
     End of a holiday: set `datetime.house_expected_return` (a Homeward entity).
-    While the house is empty the house probability, house ETA and
-    `sensor.house_next_arrival` follow that time, so this blueprint pre-heats for
-    it with no extra input (when no person away has a return probability of 25 %
-    or more of their own; such a person is judged on their own prediction).
+    While the house is empty and that time lies ahead, Homeward publishes it as a
+    live, non-advisory return at that time (house ETA and one `announced`
+    candidate at 100 %), also while the persons are learning and however far
+    ahead it is. This blueprint then pre-heats from that time minus the pre-heat
+    minutes, with no extra input; with Heatcast, its `preheat_now` (fed by
+    `sensor.house_next_arrival`) decides when.
 
 
     One automation per zone. Disable VTherm's own presence and motion features:

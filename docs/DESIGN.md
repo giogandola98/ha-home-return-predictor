@@ -225,8 +225,17 @@ weights depend only on the departure and are cached per absence.
   distribution, the house distribution is replaced by a **step at the announced
   time**: all the mass at that instant, no tolerance band. Every house number follows
   it (the probability is 1 once it falls within the horizon; the ETA, every quantile
-  and `sensor.house_next_arrival` equal it) and `source` is `announced`. The person
-  predictions are unchanged. It clears itself when someone arrives into the empty
+  and `sensor.house_next_arrival` equal it) and `source` is `announced`. Because it is
+  the user's statement and not a model output, while it is in force the house is
+  **live and non-advisory** whatever the persons' modes, the house ETA is published
+  **without its 25 % gate and beyond the horizon**, and the house `candidates` are
+  replaced by one candidate `{person: null, probability: 100, eta: <time>,
+  source: announced}`. The VTherm blueprint therefore pre-heats from the announced
+  time minus its pre-heat minutes, however long the lead, with "act only in live
+  mode" on; with Heatcast, `preheat_now` fed by `sensor.house_next_arrival` turns on
+  at the announced time minus the zone's warm-up. The person predictions are
+  unchanged. When nothing is announced, the house outputs are exactly those of the
+  model. It clears itself when someone arrives into the empty
   house (or, once past, as soon as someone is home); a past time is not used while the
   house stays empty. It survives a restart unless it went stale (past, or someone came
   home after it was set). No habit
@@ -304,8 +313,8 @@ threshold is applied with an off-hysteresis of 0.05 to the landmark probabilitie
 
 **Maturity (trust)** = the 20th percentile of `Beta(1 + hits, 3 + false alarms)` over
 the last 60 scorable absences: "when it says *returning*, how often is it right,
-stated cautiously". The `Beta(1, 3)` prior is deliberately pessimistic: 10 hits and no
-false alarm give 0.70.
+stated cautiously". The `Beta(1, 3)` prior is deliberately pessimistic: 11 hits and no
+false alarm give 0.72; 10 give 0.699, just short of the default threshold 0.7.
 
 **Coverage** = hits / scorable absences: how many returns it sees coming. Reported, not
 gated. Also exposed: `median_lead_minutes`, `brier_skill` (habit and served, against the
@@ -339,7 +348,7 @@ The counts start from the stored absences on the first start (departure rule onl
 and are then refined live; an exclusion shifts them by what it removes (`house.x`).
 With three or more persons one `ρ` is an approximation.
 
-The house is live when every person away is live; unknown persons are left out and
+The house is live when every person away is live, or while an announced return is in force (§6); unknown persons are left out and
 listed. `house_return_probability`, `house_next_return_eta`, `house_next_arrival` and
 `house_expected_absence` are all read from `F`, or from the announced step (§6).
 
@@ -350,8 +359,7 @@ listed. `house_return_probability`, `house_next_return_eta`, `house_next_arrival
 - Day 0: the distribution is the long-absence tail; the mode is learning; every output
   carries `advisory: true`.
 - The ensemble is the equal-weight average until evidence moves it.
-- With a regular schedule and GPS, live is typically reached after about ten clean
-  hits. Without GPS, or with irregular hours, a person may never go live in `auto`;
+- With a regular schedule and GPS, live is typically reached after 11 clean hits. Without GPS, or with irregular hours, a person may never go live in `auto`;
   forcing `live` is documented.
 - A repair issue (dismissible) is raised when a person has no tracker with coordinates
   (not for a person with GPS use *off*) and when the home zone has no coordinates.
@@ -387,7 +395,10 @@ Per person: `binary_sensor.<p>_returning`, `sensor.<p>_return_probability`,
 `sensor.<p>_return_eta`, `sensor.<p>_model_maturity` (attributes: coverage, hits, false
 alarms, scored absences, observed days, median lead, Brier skill and the 0.4 names),
 `sensor.<p>_return_reason` (with the leading expert and `gps: none/…`),
-`select.<p>_mode`, `binary_sensor.<p>_on_trip`.
+`select.<p>_mode`, `binary_sensor.<p>_on_trip`, `sensor.<p>_arrival` (the person's
+arrival at the configured arrival quantile, with `quantiles`, `cdf`, `quantile`,
+`source`, `mode`, `advisory`, read from the same distribution as the probability and
+the ETA, whose q50 it is; unknown at home).
 
 House: `sensor.house_return_probability`, `sensor.house_next_return_eta`,
 `binary_sensor.house_someone_returning`, `sensor.house_next_arrival` (quantile timestamp
@@ -410,11 +421,19 @@ departure day type of the absence in progress, the rest flag now), `on_trip`, th
 exclusions (excluded absences, records set aside, co-arrival shift), the person
 subentry (its data and the parsed settings); for the house the house result, the
 announced return (value, when set, whether in force), the day-type sources with their
-state now, and the co-arrival counts. Keys named `latitude` or `longitude` are dropped
-wherever they occur, the subentry titles (the persons' friendly names) are redacted,
-and trackers are counted rather than listed.
+state now, and the co-arrival counts; and a **migration log**: the store version and
+schema, whether the store was migrated by this start (from and to which version, the
+backup written, the warnings), whether `.v1.bak` backups are on disk, the config
+entry version and whether its 1 → 2 migration is done (and was done by this start),
+and the number of persons whose stored data was unreadable. Keys named `latitude` or
+`longitude` are dropped wherever they occur, the subentry titles (the persons'
+friendly names) are redacted, and trackers are counted rather than listed. The person
+entity IDs are kept (they say whom each block is about); a user whose entity IDs
+contain a name should edit the file before sharing it.
 
-Repairs: person without a usable tracker; home zone missing or without coordinates.
+Repairs (dismissible warnings): person without a usable tracker; home zone missing or
+without coordinates; stored data of a person unreadable (kept aside in the store's
+`quarantine`, the person starts over from the recorder).
 
 Translations: `strings.json` and `en`, `it`, `fr`, `de` for every entity, option,
 service, repair and exception; `icons.json` for every entity and service.
@@ -424,8 +443,9 @@ the services' strings.
 Blueprints: the VTherm zone blueprint and the presence bridge declare `source_url` and
 `homeassistant.min_version`. A learning-mode prediction carries `advisory: true`, which
 the VTherm blueprint honours by default. The announced return reaches the blueprint
-through the house probability and ETA, which it uses when no person away has a return
-probability of 25 % or more of their own.
+as a live house return with one `announced` candidate (§6). The blueprint has no
+arrival input of its own: the arrival distribution reaches it through Heatcast's
+`preheat_now` sensor, fed by `sensor.house_next_arrival`.
 
 ## 14. Dependencies
 
@@ -511,12 +531,22 @@ computed only with `--timing` (or `--calibration on`) and is **informative while
   and unique IDs never change.
 - **An announced return entity** (`datetime.house_expected_return`) rather than a
   documented helper automation: it is the only way to pre-heat for the end of a
-  holiday, and since the user sets it, the integration still controls nothing.
+  holiday, and since the user sets it, the integration still controls nothing. While
+  in force it makes the house live and non-advisory and is published beyond the
+  horizon: a household still learning, or without GPS, must be able to pre-heat for
+  the end of its holiday.
+- **No `sensor.<p>_model_coverage`.** Coverage stays an attribute of
+  `sensor.<p>_model_maturity`; a separate sensor would repeat it.
+- **No arrival input in the VTherm blueprint.** The arrival distribution reaches it
+  through Heatcast (`preheat_now`, fed by `sensor.house_next_arrival`), which also
+  supplies the zone's warm-up time.
 - **The short-memory half-life replaces the old half-life option** under a new name, in
   observed days; the old value is ignored rather than silently reinterpreted.
 - **Several homes** are several entries, one per zone.
-- **No private-data tooling in the repository.** `scripts/evaluate.py --storage` works
-  on any user's own export and needs no Home Assistant token.
+- **No private data in the repository.** `scripts/evaluate.py --storage` works on any
+  user's own export and needs no Home Assistant token. The developer tools in
+  `scripts/replay/` are kept: they read only the files passed to them as arguments
+  (Home Assistant exports) or generate synthetic data, and none is stored.
 - **The timing calibration ships off** until it is shown not to make the per-person
   Brier worse anywhere; its data is collected meanwhile.
 - **η = 2** for the ensemble (A1, A2, A3 and A8 were better than with 1), and a GPS
