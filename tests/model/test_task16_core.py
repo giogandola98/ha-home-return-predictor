@@ -69,6 +69,41 @@ def test_on_trip_when_home_is_more_than_six_hours_away() -> None:
     assert model.predict(_away(model, left, now, far)).reason["on_trip"] is True
 
 
+def test_on_trip_by_the_bound_does_not_flap_as_the_fix_ages() -> None:
+    """Fix round 1, Minor 1: the bound is judged at the fix time; only a new fix that
+    brings it under 6 h turns the trip off."""
+    left = datetime(2026, 9, 1, 8, tzinfo=UTC)
+    fix_at = left + timedelta(hours=1)
+    far = PositionFix(fix_at, 600_000.0, 15.0)  # 6.7 h at 90 km/h
+    model = PersonModel(CONFIG)
+    _away(model, left, fix_at)
+    for hours in (0, 1, 3, 8):  # no new fix: the age would put the bound under 6 h
+        now = fix_at + timedelta(hours=hours)
+        inp = ModelInput(now=now, is_home=False, left_at=left, fixes=(), last_fix=far)
+        assert model.predict(inp).reason["on_trip"] is True, hours
+    near = PositionFix(fix_at + timedelta(hours=8), 300_000.0, 15.0)
+    now = near.ts + timedelta(minutes=1)
+    inp = ModelInput(now=now, is_home=False, left_at=left, fixes=(near,), last_fix=near)
+    assert model.predict(inp).reason["on_trip"] is False
+
+
+def test_an_include_without_the_stash_owes_the_replay() -> None:
+    """Fix round 1, I1: after a 0.7.0 round trip the stash is gone; include leaves the
+    window to the replay (needs_rescore), which rebuilds the records."""
+    model, now = _scored_model()
+    start, end = now - timedelta(days=3, hours=1), now + timedelta(days=2)
+    model.exclude(start, end)
+    model.rescore()
+    data = model.to_dict()
+    plain = {**data, "scores": {k: v for k, v in data["scores"].items() if k != "x"}}
+    model = PersonModel.from_dict(plain, CONFIG, window=20)
+    model.include(start, end)
+    assert model.needs_rescore()
+    model.rescore()
+    included = {int(e.left_at.timestamp()) for e in model.store.all() if start <= e.left_at < end}
+    assert included <= {r.index for r in model.records()}
+
+
 def test_at_home_is_never_on_trip() -> None:
     model = PersonModel(CONFIG)
     now = datetime(2026, 9, 1, 8, tzinfo=UTC)
@@ -194,8 +229,9 @@ def test_include_after_a_restart_restores_the_previous_values_exactly() -> None:
     assert _state(model) == before
 
 
-def test_a_0_7_0_core_reads_a_store_with_stashed_records() -> None:
-    """The stash is an extra key of ``scores``: the window itself is unchanged."""
+def test_a_block_without_the_stash_keeps_the_same_window() -> None:
+    """The stash is an extra key of ``scores`` (what a 0.7.0 save drops): without it,
+    the window loads unchanged (the cross-version check runs on archived cores)."""
     model, now = _scored_model()
     model.exclude(now - timedelta(days=3, hours=1), now + timedelta(days=2))
     model.rescore()

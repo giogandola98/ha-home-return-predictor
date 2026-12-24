@@ -119,7 +119,8 @@ WARMUP_ABSENCES = 60
 FUSION = "bayes"  # the GPS likelihood ratio on the habit odds, applied as pi
 GPS_NONE = "none"  # reason["gps"] without any fix: habits only (router-based presence)
 # An open absence is on a trip once it lasts the trip hours, or once the feasibility
-# bound puts home further than this (spec §4.5): no landmarks are recorded then.
+# bound (at the time of the last fix) puts home further than this (spec §4.5). Past the
+# trip hours no landmarks are recorded; on a trip by the bound alone they are.
 ON_TRIP_FEASIBILITY_MINUTES = 6 * 60.0
 
 
@@ -362,6 +363,14 @@ class PersonModel:
         if self._is_home is False:
             return self._away_since
         return self._arrival[1] if self._arrival is not None else None
+
+    def last_arrival(self) -> datetime | None:
+        """The latest return home known (UTC): the one waiting for its stay to be
+        confirmed, else the latest stored return; None without any."""
+        if self._arrival is not None:
+            return self._arrival[0]
+        backs = [e.returned_at for e in self._store.all() if e.kind != "x"]
+        return max(backs) if backs else None
 
     @property
     def store(self) -> EpisodeStore:
@@ -692,6 +701,7 @@ class PersonModel:
         if key is not None:
             pi = min(max(posterior(p_habit, self._gps.cells[key]), P_MIN), P_MAX)
         travel_min = min_travel_minutes(feas_distance)
+        travel_at_fix = travel_min  # the bound when the fix was taken (on_trip)
         if travel_min is not None:
             travel_min = max(travel_min - feas_age, 0.0)
         dist = apply_evidence(
@@ -703,8 +713,10 @@ class PersonModel:
         )
         probability = dist.cdf(self.horizon)
         minutes_away = minutes_between(left_at, now)
+        # The bound is judged at the fix time, not aged: an old fix far away keeps the
+        # trip on until a new fix brings home within ON_TRIP_FEASIBILITY_MINUTES.
         on_trip = minutes_away > cfg.trip_absence_hours * 60.0 or (
-            travel_min is not None and travel_min > ON_TRIP_FEASIBILITY_MINUTES
+            travel_at_fix is not None and travel_at_fix > ON_TRIP_FEASIBILITY_MINUTES
         )
 
         def at(minutes: float | None) -> datetime | None:
