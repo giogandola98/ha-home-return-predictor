@@ -8,12 +8,13 @@ old platform and identifier domain; the store is the v0.4 document (schema 1) of
 from __future__ import annotations
 
 import json
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
+from homeassistant.config_entries import SOURCE_USER, ConfigEntryState, ConfigFlow
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
@@ -23,6 +24,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     MockModule,
+    mock_config_flow,
     mock_integration,
     mock_platform,
 )
@@ -48,6 +50,18 @@ from .test_subentries import _seed_registries
 
 STORE_V1 = Path(__file__).resolve().parents[1] / "model" / "fixtures" / "state_v1.json"
 EMPTY_STORE = {"schema": 3, "persons": {}}
+
+
+class _OldFlow(ConfigFlow):
+    """The old integration's config flow (version 1 entries need no migration)."""
+
+    VERSION = 1
+
+
+@pytest.fixture(autouse=True)
+def old_flow() -> Generator[None]:
+    with mock_config_flow(LEGACY_DOMAIN, _OldFlow):
+        yield
 
 
 def _mock_old_integration(hass: HomeAssistant, **module: Any) -> None:
@@ -165,7 +179,8 @@ async def test_import_keeps_entities_devices_and_settings(
     assert {k for k in entities_before if ent_reg.async_get(k).disabled_by} == disabled
     for device_id in devices_after:
         device = dev_reg.async_get(device_id)
-        assert device.config_entries == {new.entry_id}
+        owner = getattr(device, "config_entry_id", None)  # 2026.10: one entry per device
+        assert (owner == new.entry_id) if owner else device.config_entries == {new.entry_id}
         assert {d for d, _ in device.identifiers} == {DOMAIN}
         assert all(i.startswith(new.entry_id) for _, i in device.identifiers)
     assert hass.states.get("sensor.alice_return_probability") is not None

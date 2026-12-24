@@ -24,6 +24,7 @@ An old entry whose home zone already has a Homeward entry is left alone.
 
 from __future__ import annotations
 
+import inspect
 import logging
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -93,6 +94,13 @@ async def async_legacy_installed(hass: HomeAssistant) -> bool:
     return True
 
 
+def _devices_have_one_entry() -> bool:
+    """Home Assistant 2026.10 and later: a device belongs to one config entry, moved
+    with ``new_config_entry_id`` (before: a set of entries, ``add_``/``remove_``)."""
+    params = inspect.signature(dr.DeviceRegistry.async_update_device).parameters
+    return "new_config_entry_id" in params
+
+
 def _rekey(value: str, old_id: str, new_id: str) -> str:
     """Unique IDs and device identifiers start with the entry ID."""
     return new_id + value[len(old_id) :] if value.startswith(old_id) else value
@@ -102,7 +110,14 @@ class _StoreReader(Store[Any]):
     """Reads a store as it is: never migrates nor writes it (the old one stays intact)."""
 
     def __init__(self, hass: HomeAssistant, key: str) -> None:
-        super().__init__(hass, 1, key, max_readable_version=1_000_000)
+        # Home Assistant 2026.10 refuses versions above max_readable_version (default:
+        # the version); 2026.1 has no such check and no such argument
+        extra = (
+            {"max_readable_version": 1_000_000}
+            if "max_readable_version" in inspect.signature(Store.__init__).parameters
+            else {}
+        )
+        super().__init__(hass, 1, key, read_only=True, **extra)
         self.found: tuple[int, int] = (1, 1)
 
     async def _async_migrate_func(
@@ -170,11 +185,15 @@ async def _async_import_one(hass: HomeAssistant, old: ConfigEntry) -> Imported:
 
     dev_reg = dr.async_get(hass)
     devices = dr.async_entries_for_config_entry(dev_reg, old_id)
+    single_entry = _devices_have_one_entry()
     for device in devices:
         identifiers = {
             (DOMAIN, _rekey(ident, old_id, new_id)) if dom == LEGACY_DOMAIN else (dom, ident)
             for dom, ident in device.identifiers
         }
+        if single_entry:
+            dev_reg.async_update_device(device.id, new_identifiers=identifiers)
+            continue
         subentries = device.config_entries_subentries.get(old_id) or {None}
         for number, sub in enumerate(sorted(subentries, key=lambda s: s or "")):
             dev_reg.async_update_device(
@@ -183,8 +202,9 @@ async def _async_import_one(hass: HomeAssistant, old: ConfigEntry) -> Imported:
                 add_config_subentry_id=sub,
                 new_identifiers=identifiers if number == 0 else UNDEFINED,
             )
-        dev_reg.async_update_device(device.id, remove_config_entry_id=old_id)
 
+    # the entities move before the devices drop the old entry: a device losing a config
+    # entry takes that entry's entities with it
     ent_reg = er.async_get(hass)
     entities = er.async_entries_for_config_entry(ent_reg, old_id)
     for entity in entities:
@@ -195,6 +215,15 @@ async def _async_import_one(hass: HomeAssistant, old: ConfigEntry) -> Imported:
             new_config_subentry_id=entity.config_subentry_id,
             new_unique_id=_rekey(entity.unique_id, old_id, new_id),
         )
+    for device in devices:
+        if single_entry:
+            dev_reg.async_update_device(
+                device.id,
+                new_config_entry_id=new_id,
+                new_config_subentry_id=device.config_subentry_id,
+            )
+        else:
+            dev_reg.async_update_device(device.id, remove_config_entry_id=old_id)
 
     await hass.config_entries.async_remove(old_id)
     await hass.config_entries.async_set_disabled_by(new_id, None)
