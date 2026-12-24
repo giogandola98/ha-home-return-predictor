@@ -226,7 +226,7 @@
     },
     "exclude_absences": {
       "name": "Abwesenheiten ausschließen",
-      "description": "Nimmt die in einem Zeitraum begonnenen Abwesenheiten aus dem Lernen heraus (ein Krankenhausaufenthalt, Gäste mit einem Tracker). Sie bleiben gespeichert und können wieder einbezogen werden.",
+      "description": "Nimmt die in einem Zeitraum begonnenen Abwesenheiten aus dem Lernen heraus (ein Krankenhausaufenthalt, Gäste mit einem Tracker). Sie bleiben gespeichert und können wieder einbezogen werden. Eine noch laufende Abwesenheit ist nicht betroffen: nach der Rückkehr der Person erneut aufrufen.",
       "fields": {
         "person": {
           "name": "Person",

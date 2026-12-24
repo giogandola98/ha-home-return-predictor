@@ -249,7 +249,10 @@ weights depend only on the departure and are cached per absence.
 - **Exclusions.** `exclude_absences(person, start, end)` marks the closed absences that
   departed in `[start, end)` as excluded (`k = x`): they are left out of the habits,
   the scores, the maturity and the co-arrival counts, but stay in storage, and their
-  score records are set aside. `include_absences` over the same range puts them back;
+  score records are set aside. An absence still in progress is not affected (it closes
+  later as a normal absence and is learnt), so the service is called again once the
+  person is back; the response's `changed` count shows what was marked.
+  `include_absences` over the same range puts them back;
   scores, maturity and co-arrival share return exactly to their previous values.
 
 ## 7. GPS evidence

@@ -226,7 +226,7 @@
     },
     "exclude_absences": {
       "name": "Exclure des absences",
-      "description": "Retire de l'apprentissage les absences commencées pendant une période (une hospitalisation, des invités utilisant un traceur). Elles restent enregistrées et peuvent être réintégrées.",
+      "description": "Retire de l'apprentissage les absences commencées pendant une période (une hospitalisation, des invités utilisant un traceur). Elles restent enregistrées et peuvent être réintégrées. Une absence encore en cours n'est pas concernée : rappelez-le une fois la personne rentrée.",
       "fields": {
         "person": {
           "name": "Personne",

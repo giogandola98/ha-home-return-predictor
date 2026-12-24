@@ -226,7 +226,7 @@
     },
     "exclude_absences": {
       "name": "Escludi assenze",
-      "description": "Esclude dall'apprendimento le assenze iniziate in un periodo (un ricovero, ospiti che usano un tracker). Restano memorizzate e si possono includere di nuovo.",
+      "description": "Esclude dall'apprendimento le assenze iniziate in un periodo (un ricovero, ospiti che usano un tracker). Restano memorizzate e si possono includere di nuovo. Un'assenza ancora in corso non viene toccata: richiamalo quando la persona è rientrata.",
       "fields": {
         "person": {
           "name": "Persona",

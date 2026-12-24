@@ -226,7 +226,7 @@
     },
     "exclude_absences": {
       "name": "Exclude absences",
-      "description": "Leave the absences that started in a period out of the learning (a hospital stay, guests using a tracker). They stay stored and can be included again.",
+      "description": "Leave the absences that started in a period out of the learning (a hospital stay, guests using a tracker). They stay stored and can be included again. An absence still in progress is not affected: call it again once the person is back.",
       "fields": {
         "person": {
           "name": "Person",

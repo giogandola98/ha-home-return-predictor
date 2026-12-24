@@ -342,7 +342,10 @@ home; the same zone twice is refused), and **Reconfigure** moves an entry to ano
 zone. Each person is a **sub-entry** of the entry: **Add person** adds one, the person's
 ⋮ menu edits or deletes it. Adding, editing or removing a person does not restart the
 others; a removed person's learnt data stays stored and comes back if they are added
-again.
+again. To forget it (someone who left the household), add the person again, call
+`home_return_predictor.reset` for them, then remove them. The person devices are
+listed under the entry, not under the sub-entries; a removed person's device stays
+(unavailable) until you delete it from its device page.
 
 Person settings (one sub-entry each):
 
@@ -424,6 +427,8 @@ Habits cannot tell when a holiday ends. Homeward handles holidays in three ways:
 
 If an absence should not count at all (a hospital stay, guests using a tracker), call
 `exclude_absences` for it; `include_absences` over the same range undoes it exactly.
+Only absences that have ended are affected: an absence still in progress is not
+excluded, so call it again once the person is back.
 
 ---
 
@@ -526,7 +531,7 @@ event per absence may now see two (or more) on such days.
 | `home_return_predictor.retrain` | Rebuilds the model from history (people optional) |
 | `home_return_predictor.reset` | Clears the learnt model for the given people |
 | `home_return_predictor.export_diagnostics` | Writes the diagnostics of each entry to a JSON file in the configuration folder (no coordinates, no friendly names; the person entity ids stay, so if they contain a name, edit the file before sharing it) |
-| `home_return_predictor.exclude_absences` | Leaves the absences of `person` that started in `[start, end)` out of the learning (hospital stay, guests using a tracker); they stay stored |
+| `home_return_predictor.exclude_absences` | Leaves the absences of `person` that started in `[start, end)` out of the learning (hospital stay, guests using a tracker); they stay stored. An absence still in progress is not affected: call it again once the person is back |
 | `home_return_predictor.include_absences` | Undoes an exclusion over the same range: scores, maturity and co-arrival share come back exactly as before |
 
 ---
