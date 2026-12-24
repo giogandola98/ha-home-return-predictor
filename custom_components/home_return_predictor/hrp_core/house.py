@@ -128,9 +128,20 @@ class CoArrivalLearner:
     together: dict[frozenset[str], list[float]] = field(default_factory=dict)
 
     def seen_together(self, pairs: Iterable[frozenset[str]], at: float) -> None:
-        """Pairs found co-located at ``at`` (epoch); kept until counted past."""
+        """Pairs found co-located at ``at`` (epoch); kept until counted past.
+
+        A pair seen now is away now, so its next arrival comes after ``at`` and only
+        the sightings of the last ``COLOCATION_MAX_AGE_MINUTES`` can matter to it:
+        the older ones of that pair are dropped (a long co-located absence grew the
+        list without bound). Accepted loss: one of them came home, stayed, and left
+        again with the other before that earlier arrival was counted; then the
+        co-location before it is forgotten and it may teach rho.
+        """
+        horizon = at - COLOCATION_MAX_AGE_MINUTES * 60.0
         for pair in pairs:
-            self.together.setdefault(pair, []).append(at)
+            seen = [t for t in self.together.get(pair, ()) if t >= horizon]
+            seen.append(at)
+            self.together[pair] = seen
 
     def _colocated(self, pid: str, ts: float) -> bool:
         lookback = COLOCATION_MAX_AGE_MINUTES * 60.0
@@ -341,10 +352,44 @@ def _groups(names: Sequence[str], colocated: Iterable[frozenset[str]]) -> list[l
     return list(groups.values())
 
 
+@dataclass(frozen=True)
+class AnnouncedDistribution(ArrivalDistribution):
+    """The announced return (``datetime.house_expected_return``, spec §4.5): all the
+    mass at ``at_minutes``. ``cdf`` and ``quantile`` are exact (a step, not the grid
+    interpolation), so every quantile, the ETA and the next arrival are the announced
+    time, and the probability is 1 once it falls within the horizon."""
+
+    at_minutes: float = 0.0
+
+    @property
+    def source(self) -> str:
+        return ANNOUNCED
+
+    def cdf(self, minutes: float) -> float:
+        return 1.0 if minutes >= self.at_minutes else 0.0
+
+    def quantile(self, q: float) -> float | None:
+        return 0.0 if q <= 0 else self.at_minutes
+
+
+ANNOUNCED = "announced"
+
+
+def announced_distribution(minutes: float) -> AnnouncedDistribution:
+    """A step at ``minutes`` (> 0) from now: the house distribution of an announced
+    return. The grid values are the step at the next grid point (for ``values``
+    readers); ``cdf``/``quantile`` are exact."""
+    if not minutes > 0 or math.isinf(minutes):
+        raise ValueError("the announced return must lie in the future")
+    values = tuple(1.0 if x >= minutes else 0.0 for x in GRID)
+    return AnnouncedDistribution(_monotone(values), at_minutes=float(minutes))
+
+
 def house_distribution(
     dists: Mapping[str, Distribution],
     rho: float,
     colocated: Iterable[frozenset[str]] = (),
+    announced_minutes: float | None = None,
 ) -> ArrivalDistribution:
     """The house's first-arrival distribution ``(1 - rho) F_ind + rho F_max``.
 
@@ -352,9 +397,15 @@ def house_distribution(
     now). ``colocated``: pairs in the same vehicle; each group of them counts as one
     person with the pointwise maximum of its members. ``rho`` is clamped to [0, 1]
     (NaN: 0). The GPS fields (``source``) are taken over like ``first_arrival``.
+
+    ``announced_minutes``: a return announced that many minutes from now (> 0) while
+    the house is empty replaces the habits and the GPS (``announced_distribution``):
+    it is the one house distribution, so every house number follows it (A16).
     """
     if not dists:
         raise ValueError("house_distribution needs at least one person away")
+    if announced_minutes is not None:
+        return announced_distribution(announced_minutes)
     rho = min(max(rho, 0.0), 1.0) if not math.isnan(rho) else 0.0
     names = sorted(dists)
     units = [

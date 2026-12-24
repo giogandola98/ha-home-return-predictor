@@ -118,6 +118,9 @@ ACTIVE_MODEL = "ensemble"
 WARMUP_ABSENCES = 60
 FUSION = "bayes"  # the GPS likelihood ratio on the habit odds, applied as pi
 GPS_NONE = "none"  # reason["gps"] without any fix: habits only (router-based presence)
+# An open absence is on a trip once it lasts the trip hours, or once the feasibility
+# bound puts home further than this (spec §4.5): no landmarks are recorded then.
+ON_TRIP_FEASIBILITY_MINUTES = 6 * 60.0
 
 
 def shift_label(local_hour: int) -> str:
@@ -284,6 +287,9 @@ class PersonModel:
         self._open = bytearray()  # served bytes of the absence in progress
         self._open_q: list[int] = []  # published q25 (minutes) per landmark, -1 if none
         self._records: dict[int, ScoreRecord] = {}  # last `window` scorable, by index
+        # Records of the excluded absences (``exclude``), by index: put back as they
+        # were by ``include`` (persisted as ``scores.x``).
+        self._stash: dict[int, ScoreRecord] = {}
         self._habit: Predictor | None = None  # habit replay predictor (current weights)
         self._habit_model: tuple[int, Habit] | None = None  # by store version
         # A stored person without a ``gps`` block (migrated from v0.4, D2): its counts
@@ -547,6 +553,52 @@ class PersonModel:
         for index in [i for i in self._records if i not in routine]:
             del self._records[index]
             self._records_version += 1
+        if self._stash:
+            excluded = {int(e.left_at.timestamp()) for e in self._store.all() if e.kind == "x"}
+            self._stash = {i: r for i, r in self._stash.items() if i in excluded}
+
+    def _record_fits(self, rec: ScoreRecord, episodes: dict[int, Episode]) -> bool:
+        """``rec`` belongs to the stored absence of its index (same landmarks)."""
+        ep = episodes.get(rec.index)
+        return ep is not None and len(landmarks(ep.left_at, ep.returned_at, STEP_MIN)) == rec.n
+
+    # ---------------------------------------------------------------- exclusions
+    def exclude(self, start: datetime, end: datetime) -> int:
+        """Exclude the closed absences departing in ``[start, end)`` (spec §4.5).
+
+        They stay stored (kind ``x``) and are ignored everywhere: risk sets, the
+        score window and the maturity (their records are set aside, and an older
+        absence enters the window: ``needs_rescore``), the GPS warm-up. Learnt state
+        is not unlearnt: the ensemble weights and the GPS cells keep what they took
+        from them live. Returns how many were excluded.
+        """
+        n = self._store.exclude(start, end)
+        if n:
+            routine = {int(e.left_at.timestamp()) for e in self._store.routine()}
+            for index in [i for i in self._records if i not in routine]:
+                self._stash[index] = self._records.pop(index)
+            self._records_version += 1
+            self._store_changed()
+        return n
+
+    def include(self, start: datetime, end: datetime) -> int:
+        """Undo ``exclude`` for the absences departing in ``[start, end)``.
+
+        Their records come back as they were (served bytes included) and the window
+        is trimmed again, so including what was excluded restores the previous
+        scores and maturity exactly. Returns how many were included.
+        """
+        n = self._store.include(start, end)
+        if n:
+            routine = {int(e.left_at.timestamp()): e for e in self._store.routine()}
+            for index in [i for i in self._stash if i in routine]:
+                rec = self._stash.pop(index)
+                if self._record_fits(rec, routine):
+                    self._records[index] = rec
+            self._trim_records()
+            self._records_version += 1
+            self._store_changed()
+        return n
 
     # --------------------------------------------------------------- landmarks
     def observe_landmark(
@@ -651,6 +703,9 @@ class PersonModel:
         )
         probability = dist.cdf(self.horizon)
         minutes_away = minutes_between(left_at, now)
+        on_trip = minutes_away > cfg.trip_absence_hours * 60.0 or (
+            travel_min is not None and travel_min > ON_TRIP_FEASIBILITY_MINUTES
+        )
 
         def at(minutes: float | None) -> datetime | None:
             return now + timedelta(minutes=minutes) if minutes is not None else None
@@ -676,6 +731,7 @@ class PersonModel:
             "probability_bayes": round(pi, 4) if pi is not None else None,
             "feasible": travel_min is None or travel_min <= self.horizon,
             "min_travel_minutes": round(travel_min, 1) if travel_min is not None else None,
+            "on_trip": on_trip,
         }
         return Prediction(
             probability=probability,
@@ -915,17 +971,7 @@ class PersonModel:
                     else None
                 ),
             },
-            "scores": {
-                **habit_key,
-                "i": [r.index for r in records],
-                "n": [r.n for r in records],
-                "hb": [r.habit_brier for r in records],
-                "bb": [r.base_brier for r in records],
-                "hp": [_b64(r.habit or b"") for r in records],
-                "p": [_b64(r.served) if r.served is not None else None for r in records],
-                "qh": [r.q25_hits for r in records],
-                "qn": [r.q25_n for r in records],
-            },
+            "scores": {**habit_key, **_records_block(records)},
             "ensemble": self._ensemble.to_dict(),
             "gps": {
                 **self._gps.to_dict(),
@@ -939,6 +985,9 @@ class PersonModel:
                 else None
             ),
         }
+        if self._stash:  # 0.7.0 and older ignore it (and drop it on save)
+            stash = [self._stash[i] for i in sorted(self._stash)]
+            out["scores"]["x"] = _records_block(stash)
         if self._needs_warmup:
             del out["ensemble"]
         return out
@@ -1025,33 +1074,16 @@ class PersonModel:
             return  # another horizon: served bytes describe another target, replay
         key = self._habit_key()
         self._habit_stale = any(block.get(k) != v for k, v in key.items())
-        try:
-            cols = [block[k] for k in ("i", "n", "hb", "bb", "hp", "p")]
-            if len({len(c) for c in cols}) != 1:
-                raise ValueError("score columns differ in length")
-            records = {}
-            for index, n, hb, bb, hp, p in zip(*cols, strict=True):
-                habit, served = _unb64(hp), (_unb64(p) if p is not None else None)
-                if not isinstance(index, int) or not isinstance(n, int) or len(habit) != n:
-                    raise ValueError("bad score record")
-                if served is not None and len(served) != n:
-                    raise ValueError("bad served bytes")
-                records[index] = ScoreRecord(index, n, float(hb), float(bb), served, habit)
-        except (KeyError, TypeError, ValueError):
+        records = _records_of_block(block)
+        if records is None:
             return
-        qh, qn = block.get("qh"), block.get("qn")  # 0.6.0; a 0.5.0 block has none
-        if _int_list(qh, len(records)) and _int_list(qn, len(records)):
-            for (index, rec), hits, n in zip(list(records.items()), qh, qn, strict=True):
-                if 0 <= hits <= n <= rec.n:
-                    records[index] = replace(rec, q25_hits=hits, q25_n=n)
         routine = {int(e.left_at.timestamp()): e for e in self._store.routine()}
-
-        def matches(rec: ScoreRecord) -> bool:
-            ep = routine.get(rec.index)
-            return ep is not None and len(landmarks(ep.left_at, ep.returned_at, STEP_MIN)) == rec.n
-
-        self._records = {i: r for i, r in records.items() if matches(r)}
+        self._records = {i: r for i, r in records.items() if self._record_fits(r, routine)}
         self._trim_records()
+        stash = _records_of_block(block.get("x")) if isinstance(block.get("x"), dict) else None
+        if stash:
+            excluded = {int(e.left_at.timestamp()): e for e in self._store.all() if e.kind == "x"}
+            self._stash = {i: r for i, r in stash.items() if self._record_fits(r, excluded)}
 
     def _load_open(self, block: Any) -> None:
         if not isinstance(block, dict):
@@ -1070,6 +1102,44 @@ class PersonModel:
             q = block.get("q")
             if _int_list(q, None) and len(q) <= len(data):
                 self._open_q = list(q)
+
+
+def _records_block(records: Sequence[ScoreRecord]) -> dict[str, list[Any]]:
+    """The score columns of ``records`` (``scores`` block, and ``scores.x``)."""
+    return {
+        "i": [r.index for r in records],
+        "n": [r.n for r in records],
+        "hb": [r.habit_brier for r in records],
+        "bb": [r.base_brier for r in records],
+        "hp": [_b64(r.habit or b"") for r in records],
+        "p": [_b64(r.served) if r.served is not None else None for r in records],
+        "qh": [r.q25_hits for r in records],
+        "qn": [r.q25_n for r in records],
+    }
+
+
+def _records_of_block(block: dict[str, Any]) -> dict[int, ScoreRecord] | None:
+    """The records of score columns (``_records_block``); None when unreadable."""
+    try:
+        cols = [block[k] for k in ("i", "n", "hb", "bb", "hp", "p")]
+        if len({len(c) for c in cols}) != 1:
+            raise ValueError("score columns differ in length")
+        records = {}
+        for index, n, hb, bb, hp, p in zip(*cols, strict=True):
+            habit, served = _unb64(hp), (_unb64(p) if p is not None else None)
+            if not isinstance(index, int) or not isinstance(n, int) or len(habit) != n:
+                raise ValueError("bad score record")
+            if served is not None and len(served) != n:
+                raise ValueError("bad served bytes")
+            records[index] = ScoreRecord(index, n, float(hb), float(bb), served, habit)
+    except (KeyError, TypeError, ValueError):
+        return None
+    qh, qn = block.get("qh"), block.get("qn")  # 0.6.0; a 0.5.0 block has none
+    if _int_list(qh, len(records)) and _int_list(qn, len(records)):
+        for (index, rec), hits, n in zip(list(records.items()), qh, qn, strict=True):
+            if 0 <= hits <= n <= rec.n:
+                records[index] = replace(rec, q25_hits=hits, q25_n=n)
+    return records
 
 
 def _int_list(value: Any, length: int | None) -> bool:
