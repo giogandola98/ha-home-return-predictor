@@ -251,6 +251,12 @@ Copy `custom_components/home_return_predictor/` to
 Requirements: Home Assistant 2026.1 or later, `recorder` enabled, `person` entities
 with trackers (ideally the Companion app with GPS).
 
+**Upgrading to 0.9.0**: **take a backup first** (Settings → System → Backups). The
+configuration moves to version 2 on the first start, by itself: each person becomes a
+sub-entry, entity ids and unique ids stay. Home Assistant does not load a version 2
+entry in an older release, so going back means restoring that backup. See the
+[0.9.0 release notes](docs/release-0.9.0.md).
+
 **Upgrading to 0.8.0**: nothing to do, see the
 [0.8.0 release notes](docs/release-0.8.0.md) (day-type calendars and workday sensors,
 the on-trip sensor, the announced return `datetime.house_expected_return`, the
@@ -278,14 +284,45 @@ and may differ from before. See the
 
 ## Configuration and options
 
-Settings → Devices & services → Add integration → **Homeward**: choose
-the people and the home zone (default `zone.home`). History is imported from the
-recorder immediately.
+Settings → Devices & services → Add integration → **Homeward**: choose the home zone
+(default `zone.home`) and the people. History is imported from the recorder
+immediately. Each home zone is its own entry (add the integration again for a second
+home; the same zone twice is refused), and **Reconfigure** moves an entry to another
+zone. Each person is a **sub-entry** of the entry: **Add person** adds one, the person's
+⋮ menu edits or deletes it. Adding, editing or removing a person does not restart the
+others; a removed person's learnt data stays stored and comes back if they are added
+again.
 
-Options (Configure):
+Person settings (one sub-entry each):
 
-| Option | Default | Meaning |
+| Setting | Default | Meaning |
 |---|---|---|
+| GPS use | auto | Auto: GPS fixes sharpen the prediction while away. Off: presence history only (no tracker issue is raised) |
+| Personal day-type calendars | — | Extra `calendar.*` that make a day rest for this person only, on top of the home's |
+| Personal workday sensors | — | Extra workday-style `binary_sensor.*` for this person only (off = rest; invertible) |
+| Trip threshold override | — | Hours after which this person's absence is a trip; empty = the home's |
+
+Options (Configure), in two sections:
+
+| Section | Option | Default | Meaning |
+|---|---|---|---|
+| Basic | Horizon | 90 min | Window of the question "will they be back within…?" Changing it re-scores the stored absences by replay (maturity is recomputed, not reset); the learnt habits are kept |
+| Basic | Return threshold | 0.6 | Probability above which `returning` turns on |
+| Basic | Arrival quantile | 0.25 | Quantile of the first arrival published by `sensor.house_next_arrival`. Preheating `L` minutes before it = heating as soon as P(arrival within `L`) reaches this value: lower = warm more often, higher = save more |
+| Basic | Day-type calendars | — | Any number of `calendar.*`: a day with an event at the departure is a rest day for everyone (0.7.0's *Holiday calendar* is the first of them) |
+| Basic | Workday sensors | — | Any number of workday-style `binary_sensor.*`: off = rest day (OR-ed with the calendars; weekends stay rest days) |
+| Basic | Invert workday sensors | off | Read the workday sensors as on = rest day |
+| Advanced | Maturity threshold | 0.7 | Maturity for the automatic switch to live |
+| Advanced | Trip hours | 36 h | Absences longer than this are trips (out of the habits, `on_trip` on); a change applies to the absences that end from then on and replays the scores |
+| Advanced | Update interval | 2 min | Periodic recalculation (in addition to event-driven updates) |
+| Advanced | Short-memory half-life | 30 observed days | Half-life of the short-memory habits (days with a departure; time away does not age them); changing it replays the scores |
+
+Saving the options reloads the entry (nothing learnt is lost). Retired: *Half-life*
+(`half_life_days`, shaped nothing since 0.6.0; dropped by the 0.9.0 migration) and
+*Challenger model* (no longer shown, a stored value is ignored, see
+[below](#challenger-model-retired)).
+
+---|---|---|
 | Return threshold | 0.6 | Probability above which `returning` turns on |
 | Maturity threshold | 0.7 | Maturity for the automatic switch to live |
 | Horizon | 90 min | Window of the question "will they be back within…?" Changing it re-scores the stored absences by replay (maturity is recomputed, not reset); the learnt habits are kept |
