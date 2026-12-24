@@ -459,7 +459,9 @@ arrival input of its own: the arrival distribution reaches it through Heatcast's
 
 ## 14. Dependencies
 
-`manifest.json` has `"requirements": []`. Home Assistant 2026.1 or later (`hacs.json`).
+`manifest.json` has `"requirements": []`. Home Assistant 2026.1 or later (`hacs.json`);
+CI runs the integration and blueprint tests on 2026.1.0 as well as on the current
+release.
 numpy is not used.
 
 ## 15. Validation
