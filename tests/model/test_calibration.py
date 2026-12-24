@@ -1,0 +1,119 @@
+"""Task 16b: per-person timing calibration of the arrival distribution (unit level).
+
+The synthetic person: the model believes the time to the arrival is memoryless,
+exponential with a mean of 30 min, from every landmark; the true arrivals come 20 min
+later than that (an errand-like person whose habits run early). The PIT of a landmark
+is the model's CDF at the true arrival. The calibrated twin has no delay.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import statistics
+
+import pytest
+
+from hrp_core.calibration import (
+    FULL_WEIGHT_ABSENCES,
+    IDENTITY,
+    LEVELS,
+    Calibration,
+    encode_pit,
+    fit_calibration,
+)
+from hrp_core.survival import GRID, Distribution
+
+MEAN, DELAY = 30.0, 20.0
+SEEDS = range(10)
+
+
+def _absence(rng: random.Random, delay: float) -> bytes:
+    duration = delay + rng.expovariate(1.0 / MEAN)
+    pits, t = [], 10.0
+    while t < duration:
+        pits.append(1.0 - math.exp(-(duration - t) / MEAN))
+        t += 10.0
+    return encode_pit(pits)
+
+
+def _coverage(cal: Calibration, absences: list[bytes]) -> list[float]:
+    """Share of the landmarks whose arrival came before the calibrated q_tau."""
+    values = [b / 200 for a in absences for b in a]
+    return [sum(cal(u) < tau for u in values) / len(values) for tau in LEVELS]
+
+
+def test_a_late_person_is_brought_to_the_nominal_coverage_after_30_absences() -> None:
+    raw, calibrated = [], []
+    for seed in SEEDS:
+        rng = random.Random(seed)
+        learnt = fit_calibration(_absence(rng, DELAY) for _ in range(30))
+        fresh = [_absence(rng, DELAY) for _ in range(400)]
+        raw.append(_coverage(IDENTITY, fresh))
+        calibrated.append(_coverage(learnt, fresh))
+    for j, tau in enumerate(LEVELS):
+        before = statistics.mean(c[j] for c in raw)
+        after = statistics.mean(c[j] for c in calibrated)
+        assert after == pytest.approx(tau, abs=0.05), (tau, before, after)
+    # the model really runs early: its q25 covers far fewer arrivals than 25 %
+    assert statistics.mean(c[0] for c in raw) < 0.25 - 0.05
+    # and the calibration helps on most seeds, not only on the mean
+    worse = [
+        s
+        for s, (r, c) in enumerate(zip(raw, calibrated, strict=True))
+        if max(abs(x - t) for x, t in zip(c, LEVELS, strict=True))
+        > max(abs(x - t) for x, t in zip(r, LEVELS, strict=True))
+    ]
+    assert len(worse) <= 1, worse
+
+
+def test_a_calibrated_person_keeps_the_identity() -> None:
+    deviations = []
+    for seed in SEEDS:
+        rng = random.Random(100 + seed)
+        cal = fit_calibration(_absence(rng, 0.0) for _ in range(60))
+        deviations.append(cal.max_deviation())
+    assert statistics.median(deviations) <= 0.02, deviations
+
+
+def test_three_absences_are_near_the_identity() -> None:
+    rng = random.Random(7)
+    cal = fit_calibration(_absence(rng, 3 * DELAY) for _ in range(3))
+    assert cal.weight == pytest.approx(3 / FULL_WEIGHT_ABSENCES)
+    assert cal.max_deviation() <= 0.05
+    full = fit_calibration(_absence(rng, 3 * DELAY) for _ in range(30))
+    assert full.weight == 1.0
+    assert full.max_deviation() > 3 * cal.max_deviation()
+
+
+def test_no_pit_is_the_identity() -> None:
+    assert fit_calibration([]).is_identity
+    assert fit_calibration([None, b""]).is_identity
+    dist = Distribution(tuple(min(x / 600.0, 1.0) for x in GRID))
+    assert IDENTITY.apply(dist) is dist
+
+
+def test_the_map_is_monotone_bounded_and_invertible() -> None:
+    rng = random.Random(3)
+    cal = fit_calibration(_absence(rng, 3 * DELAY) for _ in range(40))
+    assert not cal.is_identity
+    us = [i / 1000 for i in range(1001)]
+    gs = [cal(u) for u in us]
+    assert gs[0] == 0.0 and gs[-1] == 1.0
+    assert all(b > a for a, b in zip(gs[1:-1], gs[2:-1], strict=False))
+    for u in (0.01, 0.2, 0.5, 0.8, 0.99):
+        assert cal.inverse(cal(u)) == pytest.approx(u, abs=1e-9)
+    # a late person: the calibrated CDF is below the raw one at the knots (later)
+    assert all(cal(t) < t for t in LEVELS)
+
+
+def test_the_calibrated_distribution_is_a_distribution() -> None:
+    rng = random.Random(4)
+    cal = fit_calibration(_absence(rng, 3 * DELAY) for _ in range(60))
+    raw = Distribution(tuple(1.0 - math.exp(-x / MEAN) for x in GRID))
+    out = cal.apply(raw)
+    assert out.values[0] == 0.0
+    assert all(b >= a for a, b in zip(out.values, out.values[1:], strict=False))
+    for q in (0.25, 0.5, 0.75):  # the calibrated q is the raw quantile at G^-1(q)
+        assert out.quantile(q) == pytest.approx(raw.quantile(cal.inverse(q)), abs=0.5)
+    assert out.quantile(0.5) > raw.quantile(0.5)  # later
