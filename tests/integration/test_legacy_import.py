@@ -24,6 +24,7 @@ from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     MockModule,
     mock_integration,
+    mock_platform,
 )
 
 from custom_components.homeward.const import (
@@ -47,6 +48,12 @@ from .test_subentries import _seed_registries
 
 STORE_V1 = Path(__file__).resolve().parents[1] / "model" / "fixtures" / "state_v1.json"
 EMPTY_STORE = {"schema": 3, "persons": {}}
+
+
+def _mock_old_integration(hass: HomeAssistant, **module: Any) -> None:
+    """The old integration still installed (a mock with a config flow platform)."""
+    mock_integration(hass, MockModule(LEGACY_DOMAIN, **module))
+    mock_platform(hass, f"{LEGACY_DOMAIN}.config_flow", None)
 
 
 def _legacy_dump() -> dict[str, Any]:
@@ -230,13 +237,8 @@ async def test_loaded_old_entry_is_unloaded_first(
     """With the old integration still installed and running, its entry is unloaded
     before anything moves; afterwards an issue says to remove the old files."""
     unload = AsyncMock(return_value=True)
-    mock_integration(
-        hass,
-        MockModule(
-            LEGACY_DOMAIN,
-            async_setup_entry=AsyncMock(return_value=True),
-            async_unload_entry=unload,
-        ),
+    _mock_old_integration(
+        hass, async_setup_entry=AsyncMock(return_value=True), async_unload_entry=unload
     )
     old = _legacy_entry(hass, [ALICE, BOB])
     assert await hass.config_entries.async_setup(old.entry_id)
@@ -257,13 +259,10 @@ async def test_failed_import_leaves_the_old_entry(
     hass: HomeAssistant, setup_home: None, hass_storage: dict[str, Any]
 ) -> None:
     """An old entry that cannot be unloaded is not imported and stays as it was."""
-    mock_integration(
+    _mock_old_integration(
         hass,
-        MockModule(
-            LEGACY_DOMAIN,
-            async_setup_entry=AsyncMock(return_value=True),
-            async_unload_entry=AsyncMock(return_value=False),
-        ),
+        async_setup_entry=AsyncMock(return_value=True),
+        async_unload_entry=AsyncMock(return_value=False),
     )
     old = _legacy_entry(hass, [ALICE])
     assert await hass.config_entries.async_setup(old.entry_id)
@@ -296,7 +295,7 @@ async def test_issue_while_old_entries_are_left(
 async def test_issues_checked_at_start(hass: HomeAssistant, installed: bool) -> None:
     """``async_setup`` checks the issues once Home Assistant has started."""
     if installed:
-        mock_integration(hass, MockModule(LEGACY_DOMAIN))
+        _mock_old_integration(hass)
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
     assert bool(ir.async_get(hass).async_get_issue(DOMAIN, ISSUE_LEGACY_INSTALLED)) is installed

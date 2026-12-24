@@ -167,13 +167,7 @@ class HomewardConfigFlow(ConfigFlow, domain=DOMAIN):
         While entries of the old name (``home_return_predictor``) are left, offer to
         import them first (:mod:`.legacy`)."""
         if user_input is None and not self._legacy_declined and legacy_entries(self.hass):
-            return self.async_show_menu(
-                step_id="legacy",
-                menu_options=["import_legacy", "new_home"],
-                description_placeholders={
-                    "homes": ", ".join(e.title for e in legacy_entries(self.hass))
-                },
-            )
+            return await self.async_step_legacy()
         errors: dict[str, str] = {}
         if user_input is not None:
             zone = user_input[CONF_HOME_ZONE]
@@ -201,6 +195,16 @@ class HomewardConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
+        )
+
+    async def async_step_legacy(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Import the old setup, or set up a new home."""
+        return self.async_show_menu(
+            step_id="legacy",
+            menu_options=["import_legacy", "new_home"],
+            description_placeholders={
+                "homes": ", ".join(e.title for e in legacy_entries(self.hass))
+            },
         )
 
     async def async_step_import_legacy(
