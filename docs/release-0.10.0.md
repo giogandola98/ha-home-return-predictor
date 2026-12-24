@@ -20,8 +20,13 @@ ahead:
 - every house entity has `mode: live` and `advisory: false` (it is your statement,
   not a model's guess), and `source: announced` with the time in `announced`;
 - `sensor.house_next_return_eta` shows the announced time however far ahead it is;
-- the `candidates` attribute holds one return at 100 % at that time (`person: null`,
-  `source: announced`) instead of the persons' own;
+- the `candidates` attribute holds a return at 100 % at that time (`person: null`,
+  `source: announced`), beside the candidates of the persons in live mode, sorted by
+  ETA; persons still learning, and a person on a trip predicted from habits only, are
+  left out (someone approaching with GPS stays, so an early return still pre-heats);
+- a restart keeps the announced return unless someone came home after the house had
+  emptied with it set (in 0.9.0 any arrival after it was set cleared it, so a
+  return announced at home in the morning was lost on a restart);
 - `sensor.house_return_probability` keeps its meaning (the chance within the horizon).
 
 The VTherm blueprint then pre-heats from the announced time minus the zone's pre-heat

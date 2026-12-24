@@ -397,15 +397,21 @@ Habits cannot tell when a holiday ends. Homeward handles holidays in three ways:
   - every house entity has `mode: live` and `advisory: false`, also while the
     persons are still learning: it is your statement, not a model's guess. The house
     entities also get `source: announced` and `announced` (the time);
-  - the `candidates` attribute holds one return, `{person: null, probability: 100,
-    eta: <the time>, advisory: false, source: announced}`, in place of the persons'
-    own;
+  - the `candidates` attribute holds the announced return, `{person: null,
+    probability: 100, eta: <the time>, advisory: false, source: announced}`, beside
+    the candidates of the persons in live mode, sorted by ETA. Persons still learning
+    are left out, and so is a person on a trip whose prediction comes from habits only
+    (the prediction your announcement replaces); someone on a trip who is approaching
+    with GPS keeps their candidate, so the blueprint can still pre-heat for an early
+    return;
   - `sensor.house_return_probability` keeps its meaning (the chance within the
     horizon): 0 until the time is within the horizon, then 100.
 
   The per-person entities are not changed. The announcement clears itself when
-  someone comes home; a time that has passed is no longer used, and the house numbers
-  go back to the habits exactly as before.
+  someone comes home into the empty house; a time that has passed is no longer used,
+  and the house numbers go back to the habits exactly as before. Set while someone is
+  still home, it waits for the house to empty, and a restart keeps it unless someone
+  came home after the house had emptied with it set.
 
   Pre-heating for it:
   - **VTherm blueprint alone**: with the default "act only in live mode" it pre-heats
@@ -456,7 +462,7 @@ House:
 | Entity | Content |
 |---|---|
 | `sensor.house_return_probability` | % that at least one away person is home within the horizon, read from the house distribution; **100 when someone is home** |
-| `sensor.house_next_return_eta` | Median of the house distribution (the time by which the first person away is home with 50 %), shown when its probability within the horizon is ≥ 25% (attribute `eta_person`: the person most likely home by then), so the blueprint can also use the "medium probability" band |
+| `sensor.house_next_return_eta` | Median of the house distribution (the time by which the first person away is home with 50 %), shown when its probability within the horizon is ≥ 25% (attribute `eta_person`: the person most likely home by then), so the blueprint can also use the "medium probability" band. While an announced return is in force it shows the announced time, without the 25 % gate and however far ahead |
 | `binary_sensor.house_someone_returning` | On when at least one person is returning |
 | `sensor.house_next_arrival` | Timestamp of the first arrival home at the configured quantile (default q25), recomputed at every update and always in the future while the house is empty; `unknown` with someone home or without habits. No probability gate and no 90-min horizon: built for preheating (e.g. as `arrival_sensor` of Heatcast) |
 | `sensor.house_expected_absence` | Median remaining time with the house empty (hours); `unknown` with someone home |
@@ -469,7 +475,11 @@ share `ρ` of joint returns; only with two or more persons), `together` (lists o
 `candidates` (the binary sensor also `returning_names`). `candidates` is the list of away people with
 probability ≥ 25%, sorted by ETA: `[{person, probability, eta, advisory}]` with
 `probability` in **%** (like the sensors), `eta` in ISO 8601 (or `null`) and
-`advisory` of that person's prediction.
+`advisory` of that person's prediction. While an announced return is in force the
+list also holds the announced return (`person: null`, `probability: 100`,
+`source: announced`, whatever its distance) and keeps only the people in live mode who
+are not on a habit-only trip (see
+[Holidays and the announced return](#holidays-and-the-announced-return)).
 
 `sensor.house_next_arrival` has its own attributes: `quantiles` (`q10` … `q90`, ISO
 timestamps), `cdf` (`[minutes, P(first arrival within minutes)]` at 15, 30, 60, 90, 120,
@@ -876,9 +886,11 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
 - Without GPS the model uses habits only (the reason shows `gps: none`) and a repair
   issue says so (dismissible); see [Households without GPS](#households-without-gps).
   A home zone without coordinates raises a repair issue too.
-- While an announced return is in force the house ignores the persons' own
-  predictions: someone coming home earlier than announced is seen when they arrive,
-  not before (their own entities still show their prediction).
+- While an announced return is in force the house distribution, ETA and next arrival
+  follow the announcement only. Someone coming home earlier than announced is seen in
+  `candidates` only if they are in live mode and not on a trip predicted from habits
+  only (for example, approaching with GPS); otherwise they are seen when they arrive
+  (their own entities still show their prediction).
 - The first returns after a radical change of habits (new job, new hours) are poorly
   predicted: the short-memory experts take over within a few weeks, and the ensemble
   lags them a little (in the synthetic "return time moves 2.5 h" scenario, weeks 7–12

@@ -228,17 +228,23 @@ weights depend only on the departure and are cached per absence.
   and `sensor.house_next_arrival` equal it) and `source` is `announced`. Because it is
   the user's statement and not a model output, while it is in force the house is
   **live and non-advisory** whatever the persons' modes, the house ETA is published
-  **without its 25 % gate and beyond the horizon**, and the house `candidates` are
-  replaced by one candidate `{person: null, probability: 100, eta: <time>,
-  source: announced}`. The VTherm blueprint therefore pre-heats from the announced
+  **without its 25 % gate and beyond the horizon**, and the house `candidates` hold
+  the announced candidate `{person: null, probability: 100, eta: <time>,
+  source: announced}` beside the candidates of the live persons, sorted by ETA. A
+  learning person is left out (the forced house `live` must not let a learning
+  prediction past "act only in live mode"), and so is a live person on a trip whose
+  distribution has `source: habit`: that long-absence tail is the prediction the
+  announcement overrides. A person approaching with GPS keeps their candidate. The VTherm blueprint therefore pre-heats from the announced
   time minus its pre-heat minutes, however long the lead, with "act only in live
   mode" on; with Heatcast, `preheat_now` fed by `sensor.house_next_arrival` turns on
   at the announced time minus the zone's warm-up. The person predictions are
   unchanged. When nothing is announced, the house outputs are exactly those of the
   model. It clears itself when someone arrives into the empty
   house (or, once past, as soon as someone is home); a past time is not used while the
-  house stays empty. It survives a restart unless it went stale (past, or someone came
-  home after it was set). No habit
+  house stays empty. It is *armed* by the first update that sees it with the house
+  empty (`armed_at`, restored with it); it survives a restart unless it went stale
+  (past, or someone came home after it was armed). Never armed, it is kept, as the
+  live rule keeps it while the house has not emptied. No habit
   model can predict the end of a holiday; this entity is the way to pre-heat for it.
 - **Exclusions.** `exclude_absences(person, start, end)` marks the closed absences that
   departed in `[start, end)` as excluded (`k = x`): they are left out of the habits,
@@ -443,7 +449,8 @@ the services' strings.
 Blueprints: the VTherm zone blueprint and the presence bridge declare `source_url` and
 `homeassistant.min_version`. A learning-mode prediction carries `advisory: true`, which
 the VTherm blueprint honours by default. The announced return reaches the blueprint
-as a live house return with one `announced` candidate (§6). The blueprint has no
+as a live house return with an `announced` candidate beside the live persons' own
+(§6). The blueprint has no
 arrival input of its own: the arrival distribution reaches it through Heatcast's
 `preheat_now` sensor, fed by `sensor.house_next_arrival`.
 
