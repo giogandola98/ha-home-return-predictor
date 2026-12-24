@@ -824,11 +824,26 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
         self._co.seen_together(pairs, now.timestamp())
         return pairs
 
+    async def _async_co_rows(self, runtime: PersonRuntime) -> tuple[list[Row], float | None] | None:
+        """The co-arrival rows of a person whose update failed (None: unreadable, or
+        owed to the warm-up): the stored absences do not depend on the prediction."""
+        if self._co_warm_owed or self._co.until is None:
+            return None
+        try:
+            return await self._async_model_job(runtime, _co_rows, runtime.model, self._co.until)
+        except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+            return None
+
     @callback
     def _co_advance(self, inputs: dict[str, tuple[list[Row], float | None]], now: datetime) -> None:
-        """Count the first arrivals the closed absences now settle (O(episodes))."""
-        if self._co_warm_owed or set(inputs) != set(self.persons):
-            return  # owed to the warm-up, or a person's absences are unknown this time
+        """Count the first arrivals the closed absences now settle (O(episodes)).
+
+        A person whose absences are unknown this time (their update and their rows
+        failed) is left out of this step only: the others' counting goes on, as if
+        that person were not part of the house meanwhile.
+        """
+        if self._co_warm_owed or not inputs:
+            return  # owed to the warm-up
         until = settled_until(now.timestamp(), (unclosed for _rows, unclosed in inputs.values()))
         if self._co.until is not None and until <= self._co.until:
             return
@@ -977,6 +992,8 @@ class HRPCoordinator(DataUpdateCoordinator[HRPData]):
                     if runtime.last_error != str(err):
                         runtime.last_error = str(err)
                         _LOGGER.warning("Prediction failed for %s: %s", person_id, err)
+                    if (rows := await self._async_co_rows(runtime)) is not None:
+                        co_inputs[person_id] = rows  # the store still counts
                     continue
                 if runtime.last_error is not None:
                     _LOGGER.info("Prediction for %s works again", person_id)
