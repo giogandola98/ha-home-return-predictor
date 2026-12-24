@@ -1,8 +1,9 @@
 # Homeward — design
 
-This document describes how Homeward (integration domain `home_return_predictor`)
+This document describes how Homeward (integration domain `homeward`; until 0.10 the
+integration was called Home Return Predictor, domain `home_return_predictor`)
 predicts returns home, what it stores, how it scores itself and how it is validated.
-It describes release 0.10.0. Where this document and the code disagree, the code is
+It describes release 1.0.0. Where this document and the code disagree, the code is
 right and this document is out of date.
 
 Contents
@@ -101,7 +102,7 @@ fixes to the models, persists the store and exposes entities.
 
 ## 4. Data model and storage
 
-One `Store` file per config entry, `.storage/home_return_predictor.<entry_id>`, Store
+One `Store` file per config entry, `.storage/homeward.<entry_id>`, Store
 major version 2, document `schema: 3`.
 
 ```jsonc
@@ -156,7 +157,7 @@ Writes happen at presence transitions, at episode close, on option and mode chan
 and at most every 30 min for the open-absence buffer.
 
 **Migration from 0.4.x (schema 1 → 3).** Before anything is changed the old file is
-copied to `home_return_predictor.<entry_id>.v1.bak` (`.v1.bak.2`, … on later
+copied to `<store key>.v1.bak` (`.v1.bak.2`, … on later
 upgrades). Episodes and trips merge into one list; the kind is recomputed from the
 duration and the day type from the stored holiday flag and the weekday. Mode, presence
 and the bootstrap flag carry over; persons no longer configured are migrated too. The
@@ -414,7 +415,8 @@ House: `sensor.house_return_probability`, `sensor.house_next_return_eta`,
 with `quantiles`, `cdf`, `source` = `habit` / `gps` / `announced`),
 `sensor.house_expected_absence`, `datetime.house_expected_return`.
 
-Event `home_return_predictor_return_detected` on the rising edge of `returning`,
+Event `homeward_return_detected` (and, until 2.0, the same event under the old name
+`home_return_predictor_return_detected`) on the rising edge of `returning`,
 re-armed after 30 min below the threshold within the same absence.
 
 Services: `retrain` (merge recorder history, rebuild scores), `reset`,
@@ -490,7 +492,7 @@ tracker outage, departure shift, return shift with unchanged departure, no GPS, 
 driving far away, DST change, absence across midnight, unpredictable.
 
 **Real data.** `scripts/evaluate.py --storage <file>` reads an exported
-`.storage/home_return_predictor.<entry_id>` of any release and prints the same report
+`.storage/homeward.<entry_id>` of any release and prints the same report
 for that household. The data stays on the user's machine; only aggregate tables
 should be shared.
 
@@ -625,3 +627,18 @@ No vendor documents a probabilistic arrival predictor; all are geofence- or
 distance-driven with a learnt thermal lead time. No paper dedicated to vacation
 handling was found; the literature's practice is a sliding window or a separate
 long-absence process.
+
+## Import of the old name (1.0)
+
+1.0 renamed the domain `home_return_predictor` to `homeward`. Home Assistant sets up a
+custom integration only when it has a config entry, so Homeward cannot pick the old
+entries up on its own at start: the user flow offers the import while old entries
+exist (`legacy.py`), and a repair issue points there when Homeward runs beside an old
+entry of another zone. Per old entry: unload it; add a disabled Homeward entry with the
+same data, options, versions, unique ID and subentries (same subentry IDs); copy the
+store to the new key at its stored version (it is never rewritten under the old key);
+move every device and entity of the old entry to the new one (entity IDs and registry
+IDs unchanged, the entry ID inside unique IDs and device identifiers replaced); remove
+the old entry; enable the new one, which runs the usual entry and store migrations.
+An entry that cannot be unloaded is left as it was. A second repair issue asks to remove
+the old integration's files once nothing is left to import.

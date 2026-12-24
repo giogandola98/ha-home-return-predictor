@@ -12,14 +12,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.const import (
+from custom_components.homeward.const import (
     CONF_ARRIVAL_QUANTILE,
     CONF_HOME_ZONE,
     CONF_PERSONS,
     DOMAIN,
 )
-from custom_components.home_return_predictor.hrp_core.base import PresenceTransition
-from custom_components.home_return_predictor.hrp_core.house import house_distribution
+from custom_components.homeward.hrp_core.base import PresenceTransition
+from custom_components.homeward.hrp_core.house import house_distribution
 
 from .conftest import ALICE, BOB, HOME_LAT, HOME_LON, person_attrs
 
@@ -337,7 +337,7 @@ async def test_co_arrival_is_warmed_from_the_stored_absences(
     )
     entry.add_to_hass(hass)
     with patch(
-        "custom_components.home_return_predictor.coordinator.async_load_person_history",
+        "custom_components.homeward.coordinator.async_load_person_history",
         side_effect=_history,
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -356,7 +356,7 @@ async def test_coordinates_never_reach_store_or_diagnostics(
     freezer: FrozenDateTimeFactory,
     hass_storage: dict,
 ) -> None:
-    from custom_components.home_return_predictor.diagnostics import (
+    from custom_components.homeward.diagnostics import (
         async_get_config_entry_diagnostics,
     )
 
@@ -392,8 +392,8 @@ async def test_a_live_co_arrival_during_the_warm_up_is_kept(
     meanwhile is added on top of the count instead of being lost."""
     import threading
 
-    from custom_components.home_return_predictor import coordinator as module
-    from custom_components.home_return_predictor.hrp_core.house import (
+    from custom_components.homeward import coordinator as module
+    from custom_components.homeward.hrp_core.house import (
         CoArrival,
         CoArrivalLearner,
     )
@@ -451,7 +451,7 @@ async def test_a_presence_flap_of_the_first_arrival_is_one_observation(
 ) -> None:
     """I2: Alice comes home, flaps out and in again, Bob arrives: one joint arrival,
     the same count the warm-up gets from the stored absences."""
-    from custom_components.home_return_predictor.coordinator import _warm_co_arrival
+    from custom_components.homeward.coordinator import _warm_co_arrival
 
     entry = await _plain_setup(hass, [ALICE, BOB])
     coordinator = entry.runtime_data
@@ -520,7 +520,7 @@ async def test_a_failing_colocation_test_does_not_fail_the_update(
 ) -> None:
     import logging
 
-    from custom_components.home_return_predictor import coordinator as module
+    from custom_components.homeward import coordinator as module
 
     entry = await _plain_setup(hass, [ALICE, BOB])
     coordinator = entry.runtime_data

@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.diagnostics import (
+from custom_components.homeward.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 

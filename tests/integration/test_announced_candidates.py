@@ -10,14 +10,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from custom_components.home_return_predictor.coordinator import (
+from custom_components.homeward.coordinator import (
     ANNOUNCED_CANDIDATE,
     HRPCoordinator,
     PersonResult,
 )
-from custom_components.home_return_predictor.hrp_core.base import Prediction
-from custom_components.home_return_predictor.hrp_core.maturity import MaturityReport
-from custom_components.home_return_predictor.hrp_core.survival import (
+from custom_components.homeward.hrp_core.base import Prediction
+from custom_components.homeward.hrp_core.maturity import MaturityReport
+from custom_components.homeward.hrp_core.survival import (
     GRID,
     ArrivalDistribution,
 )

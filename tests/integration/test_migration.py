@@ -16,13 +16,13 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.const import (
+from custom_components.homeward.const import (
     CONF_HOME_ZONE,
     CONF_PERSONS,
     DOMAIN,
     STORAGE_VERSION,
 )
-from custom_components.home_return_predictor.diagnostics import (
+from custom_components.homeward.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 
@@ -189,7 +189,7 @@ async def test_failed_backup_logs_and_still_migrates(
     with (
         caplog.at_level(logging.WARNING),
         patch(
-            "custom_components.home_return_predictor.storage._write_backup",
+            "custom_components.homeward.storage._write_backup",
             side_effect=OSError("disk full"),
         ),
     ):
@@ -248,7 +248,7 @@ async def test_migrated_person_warms_gps_counts_from_the_recorder_without_retrai
 ) -> None:
     """D2 drops the v0.4 counts; setup bootstraps the person (bootstrapped stays true)
     and the recorder fixes warm the fresh counts (spec §4.3 step 4)."""
-    from custom_components.home_return_predictor.hrp_core.synthetic import (
+    from custom_components.homeward.hrp_core.synthetic import (
         fixed_schedule_person,
     )
 
@@ -261,7 +261,7 @@ async def test_migrated_person_warms_gps_counts_from_the_recorder_without_retrai
     freezer.move_to(v1_left_at + timedelta(hours=1))
     hass.states.async_set(A, "not_home", person_attrs("A", AWAY_LAT, HOME_LON))
     with patch(
-        "custom_components.home_return_predictor.coordinator.async_load_person_history",
+        "custom_components.homeward.coordinator.async_load_person_history",
         return_value=recorded,
     ) as history:
         entry = await _setup(hass)
@@ -365,9 +365,9 @@ async def test_first_start_rescore_runs_after_setup_in_the_background(
 ) -> None:
     """M2: the replay of the maturity window (seconds at 2000 episodes) does not hold up
     the setup; the entities show the loaded state meanwhile, then the rebuilt one."""
-    from custom_components.home_return_predictor.hrp_core.base import ModelConfig
-    from custom_components.home_return_predictor.hrp_core.model import PersonModel
-    from custom_components.home_return_predictor.hrp_core.synthetic import (
+    from custom_components.homeward.hrp_core.base import ModelConfig
+    from custom_components.homeward.hrp_core.model import PersonModel
+    from custom_components.homeward.hrp_core.synthetic import (
         DEFAULT_TZ,
         fixed_schedule_person,
         replay_online,
@@ -394,7 +394,7 @@ async def test_first_start_rescore_runs_after_setup_in_the_background(
 
     from homeassistant.config_entries import ConfigEntryState
 
-    from custom_components.home_return_predictor.hrp_core import model as model_module
+    from custom_components.homeward.hrp_core import model as model_module
 
     seen: list[tuple[bool, bool]] = []  # (setup finished meanwhile, records still stale)
     real = model_module.run_rescore
@@ -415,7 +415,7 @@ async def test_first_start_rescore_runs_after_setup_in_the_background(
         return hass.config_entries.async_entries(DOMAIN)[0].runtime_data.persons[A].model
 
     # a plain function (a Mock would run inline: the test harness's executor shortcut)
-    with patch("custom_components.home_return_predictor.coordinator.run_rescore", new=slow):
+    with patch("custom_components.homeward.coordinator.run_rescore", new=slow):
         entry = await _setup(hass)
         await entry.runtime_data.async_wait_rescore()
         await hass.async_block_till_done()

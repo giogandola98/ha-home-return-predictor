@@ -9,4 +9,5 @@ htmlcov/
 .DS_Store
 logs/
 *.log
+homeward_diagnostics_*.json
 home_return_predictor_diagnostics_*.json

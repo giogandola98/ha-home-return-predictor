@@ -5,11 +5,11 @@ Standalone: needs no Home Assistant. Usage::
 
     python scripts/evaluate.py --scenario all              # synthetic scenarios, seeds 1-3
     python scripts/evaluate.py --scenario office --seeds 1 2
-    python scripts/evaluate.py --storage home_return_predictor.<entry_id> --tz Europe/Rome
+    python scripts/evaluate.py --storage homeward.<entry_id> --tz Europe/Rome
     python scripts/evaluate.py --scenario all --check baseline thresholds  # CI gates
     python scripts/evaluate.py --scenario all --timing     # + timing-calibration coverage
 
-``--storage`` reads an exported ``.storage/home_return_predictor.<entry_id>`` file of
+``--storage`` reads an exported ``.storage/homeward.<entry_id>`` file of
 any release (schema 1 of v0.4, schema 3 from 0.5.0 on); your own data stays on your
 machine. ``homeward`` is the production habit model (the expert ensemble), ``v0.4`` the
 frozen prior of the last 0.4 release. See ``hrp_core/evaluation.py`` for the protocol.
@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # append, never insert first: its datetime.py and select.py would shadow the stdlib
-sys.path.append(str(ROOT / "custom_components" / "home_return_predictor"))
+sys.path.append(str(ROOT / "custom_components" / "homeward"))
 sys.path.insert(0, str(ROOT / "tests" / "model"))  # the frozen v0.4 prior lives there
 
 import legacy_prior  # noqa: E402

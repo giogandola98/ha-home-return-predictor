@@ -15,13 +15,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.const import DOMAIN
-from custom_components.home_return_predictor.history import HistoryLoadError
-from custom_components.home_return_predictor.hrp_core.base import PresenceTransition
+from custom_components.homeward.const import DOMAIN
+from custom_components.homeward.history import HistoryLoadError
+from custom_components.homeward.hrp_core.base import PresenceTransition
 
 from .conftest import ALICE
 
-COORD = "custom_components.home_return_predictor.coordinator"
+COORD = "custom_components.homeward.coordinator"
 
 
 def _history() -> tuple[list[PresenceTransition], list]:

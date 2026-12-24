@@ -1,6 +1,6 @@
 """Reference implementation of the VTherm zone pre-heat blueprint decision.
 
-The blueprint ``blueprints/automation/home_return_predictor/vtherm_zone_preheat.yaml``
+The blueprint ``blueprints/automation/homeward/vtherm_zone_preheat.yaml``
 implements exactly this logic in Jinja (its ``variables`` block references the
 functions below step by step). This module exists so the decision table can be unit
 tested; it is pure standard-library Python and never imports Home Assistant.

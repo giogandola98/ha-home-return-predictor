@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Final
 
-DOMAIN: Final = "home_return_predictor"
+DOMAIN: Final = "homeward"
 NAME: Final = "Homeward"
 
 # Config entry (version 2: one entry per home zone, one ``person`` subentry per person)
@@ -76,6 +76,9 @@ MODES: Final = [MODE_AUTO, MODE_LEARNING, MODE_LIVE]
 
 # Event
 EVENT_RETURN_DETECTED: Final = f"{DOMAIN}_return_detected"
+# The same event under the name of Home Return Predictor (until 0.10), for the automations
+# written then; fired beside the new one until 2.0.
+LEGACY_EVENT_RETURN_DETECTED: Final = "home_return_predictor_return_detected"
 EVENT_REARM_MINUTES: Final = 30  # below the threshold this long -> the event fires again
 
 # Services

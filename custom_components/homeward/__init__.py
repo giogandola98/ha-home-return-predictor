@@ -1,4 +1,4 @@
-"""Home Return Predictor: predicts who is coming home, when, and how sure it is."""
+"""Homeward: predicts who is coming home, when, and how sure it is."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.json import ExtendedJSONEncoder
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -48,6 +49,7 @@ from .const import (
 )
 from .coordinator import HRPConfigEntry, HRPCoordinator, person_configs
 from .diagnostics import async_get_config_entry_diagnostics
+from .legacy import async_update_legacy_issues
 from .repairs import async_delete_entry_issues
 
 _LOGGER = logging.getLogger(__name__)
@@ -73,7 +75,11 @@ RANGE_SCHEMA = vol.Schema(
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register services (once, independent of config entries)."""
+    """Register services (once, independent of config entries).
+
+    Once Home Assistant has started, raise the issues about the old name
+    (``home_return_predictor``): entries left to import, files left to remove."""
+    async_at_started(hass, async_update_legacy_issues)
 
     def _entries() -> list[HRPConfigEntry]:
         entries: list[HRPConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)

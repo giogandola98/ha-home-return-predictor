@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.home_return_predictor.const import CONF_HOME_ZONE, CONF_PERSONS, DOMAIN
+from custom_components.homeward.const import CONF_HOME_ZONE, CONF_PERSONS, DOMAIN
 
 from .conftest import ALICE, BOB  # type: ignore[import-not-found]
 from .registry_dump import dump_registries  # type: ignore[import-not-found]

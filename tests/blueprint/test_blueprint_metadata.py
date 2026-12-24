@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-FOLDER = Path(__file__).resolve().parents[2] / "blueprints/automation/home_return_predictor"
+FOLDER = Path(__file__).resolve().parents[2] / "blueprints/automation/homeward"
 REPO_URL = "https://github.com/giogandola98/ha-homeward/blob/main/"
 BLUEPRINTS = sorted(FOLDER.glob("*.yaml"))
 
@@ -46,3 +46,14 @@ def test_min_version_is_declared(path: Path) -> None:
 def test_vtherm_blueprint_documents_the_announced_return() -> None:
     description = _meta(FOLDER / "vtherm_zone_preheat.yaml")["description"]
     assert "datetime.house_expected_return" in description
+
+
+LEGACY_FOLDER = FOLDER.parent / "home_return_predictor"
+
+
+@pytest.mark.parametrize("path", BLUEPRINTS, ids=lambda p: p.name)
+def test_old_folder_publishes_the_same_file(path: Path) -> None:
+    """Blueprints imported before 1.0 point at the old folder (their source URL): it
+    keeps serving the same files, whose source URL leads to the new folder."""
+    assert (LEGACY_FOLDER / path.name).read_bytes() == path.read_bytes()
+    assert sorted(p.name for p in LEGACY_FOLDER.glob("*.yaml")) == [p.name for p in BLUEPRINTS]

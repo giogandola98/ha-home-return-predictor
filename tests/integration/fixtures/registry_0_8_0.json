@@ -14,7 +14,7 @@
    "hw_version": null,
    "identifiers": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_alice"
     ]
    ],
@@ -42,7 +42,7 @@
    "hw_version": null,
    "identifiers": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_bob"
     ]
    ],
@@ -70,7 +70,7 @@
    "hw_version": null,
    "identifiers": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_house"
     ]
    ],
@@ -103,7 +103,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_alice"
     ]
    ],
@@ -123,7 +123,7 @@
    "original_icon": null,
    "original_name": "Mode",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "alice_mode",
    "supported_features": 0,
@@ -144,7 +144,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_alice"
     ]
    ],
@@ -168,7 +168,7 @@
    "original_icon": null,
    "original_name": "Model maturity",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "alice_model_maturity",
    "supported_features": 0,
@@ -187,7 +187,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_alice"
     ]
    ],
@@ -207,7 +207,7 @@
    "original_icon": null,
    "original_name": "On trip",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "alice_on_trip",
    "supported_features": 0,
@@ -226,7 +226,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_alice"
     ]
    ],
@@ -246,7 +246,7 @@
    "original_icon": null,
    "original_name": "Return ETA",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "alice_return_eta",
    "supported_features": 0,
@@ -267,7 +267,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_alice"
     ]
    ],
@@ -291,7 +291,7 @@
    "original_icon": null,
    "original_name": "Return probability",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "alice_return_probability",
    "supported_features": 0,
@@ -310,7 +310,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_alice"
     ]
    ],
@@ -330,7 +330,7 @@
    "original_icon": null,
    "original_name": "Return reason",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "alice_return_reason",
    "supported_features": 0,
@@ -349,7 +349,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_alice"
     ]
    ],
@@ -369,7 +369,7 @@
    "original_icon": null,
    "original_name": "Returning",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "alice_returning",
    "supported_features": 0,
@@ -394,7 +394,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_bob"
     ]
    ],
@@ -414,7 +414,7 @@
    "original_icon": null,
    "original_name": "Mode",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "bob_mode",
    "supported_features": 0,
@@ -435,7 +435,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_bob"
     ]
    ],
@@ -459,7 +459,7 @@
    "original_icon": null,
    "original_name": "Model maturity",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "bob_model_maturity",
    "supported_features": 0,
@@ -478,7 +478,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_bob"
     ]
    ],
@@ -498,7 +498,7 @@
    "original_icon": null,
    "original_name": "On trip",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "bob_on_trip",
    "supported_features": 0,
@@ -517,7 +517,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_bob"
     ]
    ],
@@ -537,7 +537,7 @@
    "original_icon": null,
    "original_name": "Return ETA",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "bob_return_eta",
    "supported_features": 0,
@@ -558,7 +558,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_bob"
     ]
    ],
@@ -582,7 +582,7 @@
    "original_icon": null,
    "original_name": "Return probability",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "bob_return_probability",
    "supported_features": 0,
@@ -601,7 +601,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_bob"
     ]
    ],
@@ -621,7 +621,7 @@
    "original_icon": null,
    "original_name": "Return reason",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "bob_return_reason",
    "supported_features": 0,
@@ -640,7 +640,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_bob"
     ]
    ],
@@ -660,7 +660,7 @@
    "original_icon": null,
    "original_name": "Returning",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "bob_returning",
    "supported_features": 0,
@@ -679,7 +679,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_house"
     ]
    ],
@@ -703,7 +703,7 @@
    "original_icon": null,
    "original_name": "Expected absence",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "house_expected_absence",
    "supported_features": 0,
@@ -722,7 +722,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_house"
     ]
    ],
@@ -742,7 +742,7 @@
    "original_icon": null,
    "original_name": "Expected return",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "house_expected_return",
    "supported_features": 0,
@@ -761,7 +761,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_house"
     ]
    ],
@@ -781,7 +781,7 @@
    "original_icon": null,
    "original_name": "Next arrival",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "house_next_arrival",
    "supported_features": 0,
@@ -800,7 +800,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_house"
     ]
    ],
@@ -820,7 +820,7 @@
    "original_icon": null,
    "original_name": "Next return ETA",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "house_next_return_eta",
    "supported_features": 0,
@@ -841,7 +841,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_house"
     ]
    ],
@@ -865,7 +865,7 @@
    "original_icon": null,
    "original_name": "Return probability",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "house_return_probability",
    "supported_features": 0,
@@ -884,7 +884,7 @@
    "config_subentry_id": null,
    "device": [
     [
-     "home_return_predictor",
+     "homeward",
      "<ENTRY>_house"
     ]
    ],
@@ -904,7 +904,7 @@
    "original_icon": null,
    "original_name": "Someone returning",
    "original_name_unprefixed": null,
-   "platform": "home_return_predictor",
+   "platform": "homeward",
    "previous_unique_id": null,
    "suggested_object_id": "house_someone_returning",
    "supported_features": 0,

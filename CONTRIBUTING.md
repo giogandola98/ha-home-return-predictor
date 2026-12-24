@@ -31,8 +31,8 @@ pip install -r requirements_test.txt
 
 ## Architecture
 
-- `custom_components/home_return_predictor/hrp_core/` is the **core package**: the model, with no Home Assistant imports. The core is pure standard-library Python (numpy is optional and detected at runtime). It is unit-tested on its own and must stay importable without HA.
-- The rest of `custom_components/home_return_predictor/` is the **Home Assistant glue**: config flow, coordinator, entities, storage, diagnostics, services and `strings.json`. Keep logic out of it; call into the core.
+- `custom_components/homeward/hrp_core/` is the **core package**: the model, with no Home Assistant imports. The core is pure standard-library Python (numpy is optional and detected at runtime). It is unit-tested on its own and must stay importable without HA.
+- The rest of `custom_components/homeward/` is the **Home Assistant glue**: config flow, coordinator, entities, storage, diagnostics, services and `strings.json`. Keep logic out of it; call into the core.
 - Put new modelling or decision logic in the core, with a pure test in `tests/model`. Do not add dependencies to the core without discussing it first.
 
 ## Tests, lint and the baseline gate
@@ -64,7 +64,7 @@ PR and explain why the new behaviour is better or acceptable.
 
 - ruff with the settings in `pyproject.toml` (line length 100, rules E, F, W, I, UP, B, SIM). Run `ruff format .` before committing.
 - Type hints on new code; docstrings for non-obvious logic; comments explain *why*.
-- Entity names, services and options are user-facing: avoid breaking them. The integration domain (`home_return_predictor`) is planned to become `homeward` at 1.0, with a migration, so do not hard-code it in new places unnecessarily; use the constant in `const.py`.
+- Entity names, services and options are user-facing: avoid breaking them. Use the `DOMAIN` constant of `const.py` rather than the literal `homeward`; the old name `home_return_predictor` appears only in `legacy.py` (the import), the legacy event and the old blueprint folder.
 
 ## Commits and pull requests
 
@@ -76,7 +76,7 @@ PR and explain why the new behaviour is better or acceptable.
 
 ## Translations
 
-User-facing text lives in `custom_components/home_return_predictor/strings.json` (English source) and `custom_components/home_return_predictor/translations/<lang>.json`. Currently: de, en, fr, it. Keys must match `strings.json` exactly in every file; only the values change. To add a language, copy `en.json` to `<lang>.json` and translate the values; keep placeholders such as `{name}` untouched.
+User-facing text lives in `custom_components/homeward/strings.json` (English source) and `custom_components/homeward/translations/<lang>.json`. Currently: de, en, fr, it. Keys must match `strings.json` exactly in every file; only the values change. To add a language, copy `en.json` to `<lang>.json` and translate the values; keep placeholders such as `{name}` untouched.
 
 ## Privacy
 

@@ -178,7 +178,7 @@ views:
             icon: mdi:database-refresh
             tap_action:
               action: perform-action
-              perform_action: home_return_predictor.retrain
+              perform_action: homeward.retrain
               confirmation:
                 text: Re-read recorder history? (episodes already learnt are kept)
           - type: button
@@ -186,13 +186,13 @@ views:
             icon: mdi:file-export
             tap_action:
               action: perform-action
-              perform_action: home_return_predictor.export_diagnostics
+              perform_action: homeward.export_diagnostics
           - type: button
             name: Reset PERSON_A
             icon: mdi:restore-alert
             tap_action:
               action: perform-action
-              perform_action: home_return_predictor.reset
+              perform_action: homeward.reset
               data:
                 person: person.PERSON_A
               confirmation:
@@ -202,7 +202,7 @@ views:
             icon: mdi:restore-alert
             tap_action:
               action: perform-action
-              perform_action: home_return_predictor.reset
+              perform_action: homeward.reset
               data:
                 person: person.PERSON_B
               confirmation:

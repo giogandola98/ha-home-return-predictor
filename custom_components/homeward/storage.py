@@ -1,6 +1,6 @@
 """Persistent storage of the learnt state.
 
-Stored document (``.storage/home_return_predictor.<entry_id>``, ``Store`` major
+Stored document (``.storage/homeward.<entry_id>``, ``Store`` major
 version 2, document schema v3, spec §4.3)::
 
     {

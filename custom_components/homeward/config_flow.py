@@ -69,6 +69,7 @@ from .const import (
     NAME,
     SUBENTRY_PERSON,
 )
+from .legacy import async_import_legacy, legacy_entries
 
 PERSONS_SELECTOR = EntitySelector(EntitySelectorConfig(domain="person", multiple=True))
 ZONE_SELECTOR = EntitySelector(EntitySelectorConfig(domain="zone"))
@@ -152,14 +153,27 @@ def _person_settings_schema() -> vol.Schema:
     )
 
 
-class HomeReturnPredictorConfigFlow(ConfigFlow, domain=DOMAIN):
+class HomewardConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up one home zone and its persons."""
 
     VERSION = CONFIG_ENTRY_VERSION
     MINOR_VERSION = 1
 
+    _legacy_declined = False
+
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Pick the home zone and the persons (one subentry each)."""
+        """Pick the home zone and the persons (one subentry each).
+
+        While entries of the old name (``home_return_predictor``) are left, offer to
+        import them first (:mod:`.legacy`)."""
+        if user_input is None and not self._legacy_declined and legacy_entries(self.hass):
+            return self.async_show_menu(
+                step_id="legacy",
+                menu_options=["import_legacy", "new_home"],
+                description_placeholders={
+                    "homes": ", ".join(e.title for e in legacy_entries(self.hass))
+                },
+            )
         errors: dict[str, str] = {}
         if user_input is not None:
             zone = user_input[CONF_HOME_ZONE]
@@ -188,6 +202,25 @@ class HomeReturnPredictorConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
         )
+
+    async def async_step_import_legacy(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Import the Home Return Predictor entries: settings, entities, learnt data."""
+        imported = await async_import_legacy(self.hass)
+        if not imported:
+            return self.async_abort(reason="legacy_import_failed")
+        return self.async_abort(
+            reason="legacy_imported",
+            description_placeholders={"homes": ", ".join(i.title for i in imported)},
+        )
+
+    async def async_step_new_home(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Set up a new home instead of importing."""
+        self._legacy_declined = True
+        return await self.async_step_user()
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
@@ -221,9 +254,9 @@ class HomeReturnPredictorConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> HomeReturnPredictorOptionsFlow:
+    def async_get_options_flow(config_entry: ConfigEntry) -> HomewardOptionsFlow:
         """Return the options flow."""
-        return HomeReturnPredictorOptionsFlow()
+        return HomewardOptionsFlow()
 
 
 def zone_name(hass: HomeAssistant, zone_id: str) -> str:
@@ -241,7 +274,7 @@ def current_options(options: Mapping[str, Any]) -> dict[str, Any]:
     return current
 
 
-class HomeReturnPredictorOptionsFlow(OptionsFlow):
+class HomewardOptionsFlow(OptionsFlow):
     """House settings: a Basic section and a collapsed Advanced one.
 
     Saved flat; the entry's update listener reloads the entry when they changed.

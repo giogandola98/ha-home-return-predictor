@@ -11,7 +11,7 @@ from types import ModuleType
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-FOLDER = REPO / "custom_components" / "home_return_predictor"
+FOLDER = REPO / "custom_components" / "homeward"
 
 
 def _script() -> ModuleType:

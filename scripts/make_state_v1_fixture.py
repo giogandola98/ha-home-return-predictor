@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # append, never insert first: its datetime.py and select.py would shadow the stdlib
-sys.path.append(str(ROOT / "custom_components" / "home_return_predictor"))
+sys.path.append(str(ROOT / "custom_components" / "homeward"))
 
 from hrp_core import ModelConfig, PresenceTransition  # noqa: E402
 
@@ -48,7 +48,7 @@ from hrp_core.synthetic import (  # noqa: E402
 
 OUT = ROOT / "tests" / "model" / "fixtures" / "state_v1.json"
 ENTRY_ID = "fixture_entry"
-STORE_KEY = f"home_return_predictor.{ENTRY_ID}"
+STORE_KEY = f"homeward.{ENTRY_ID}"
 
 
 def _person_a() -> dict:

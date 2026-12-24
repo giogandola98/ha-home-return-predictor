@@ -246,7 +246,7 @@ def _storage(tmp_path: Path) -> Path:
     eps = _with_trip()
     doc = {
         "version": 1,
-        "key": "home_return_predictor.test",
+        "key": "homeward.test",
         "data": {
             "schema": 1,
             "persons": {
@@ -415,7 +415,7 @@ def _storage_v3(tmp_path: Path) -> Path:
             },
         },
     }
-    path = tmp_path / "home_return_predictor.v3"
+    path = tmp_path / "homeward.v3"
     path.write_text(json.dumps(doc), encoding="utf-8")
     return path
 
