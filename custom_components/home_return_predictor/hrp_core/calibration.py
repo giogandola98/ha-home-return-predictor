@@ -191,11 +191,14 @@ def _bounded(knots: Sequence[float], levels: Sequence[float]) -> tuple[float, ..
     return tuple(_sigmoid(x) for x in xs)
 
 
-def fit_calibration(pits: Iterable[bytes | None]) -> Calibration:
-    """The calibration learnt from the PIT bytes of scored absences (None, b"": none)."""
+def fit_calibration(pits: Iterable[bytes | None], *, enabled: bool | None = None) -> Calibration:
+    """The calibration learnt from the PIT bytes of scored absences (None, b"": none).
+
+    ``enabled`` overrides ``ENABLED`` (the evaluation measures the map while it is off).
+    """
     data = [p for p in pits if p]
     landmarks = sum(map(len, data))
-    if not ENABLED or not data:
+    if not (ENABLED if enabled is None else enabled) or not data:
         return Calibration(absences=len(data), landmarks=landmarks)
     weight = min(1.0, len(data) / FULL_WEIGHT_ABSENCES)
     counts = [0] * (PIT_SCALE + 1)

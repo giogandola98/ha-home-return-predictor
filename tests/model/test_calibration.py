@@ -14,6 +14,7 @@ import statistics
 
 import pytest
 
+from hrp_core import calibration as calibration_module
 from hrp_core.calibration import (
     FULL_WEIGHT_ABSENCES,
     IDENTITY,
@@ -25,6 +26,14 @@ from hrp_core.calibration import (
 from hrp_core.survival import GRID, Distribution
 
 MEAN, DELAY = 30.0, 20.0
+
+
+@pytest.fixture(autouse=True)
+def _enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The map is off by default (``calibration.ENABLED``); these tests switch it on."""
+    monkeypatch.setattr(calibration_module, "ENABLED", True)
+
+
 SEEDS = range(10)
 
 
@@ -117,3 +126,26 @@ def test_the_calibrated_distribution_is_a_distribution() -> None:
     for q in (0.25, 0.5, 0.75):  # the calibrated q is the raw quantile at G^-1(q)
         assert out.quantile(q) == pytest.approx(raw.quantile(cal.inverse(q)), abs=0.5)
     assert out.quantile(0.5) > raw.quantile(0.5)  # later
+
+
+def test_the_evaluation_measures_the_coverage_with_and_without_the_map() -> None:
+    from datetime import UTC
+
+    from hrp_core.evaluation import Homeward, timing_checks, timing_coverage
+
+    homeward = Homeward(tz=UTC)
+    rng = random.Random(11)
+    homeward._pits = [_absence(rng, DELAY) for _ in range(200)]  # noqa: SLF001
+    cov = timing_coverage(homeward, skip=15)
+    raw, cal = cov.coverage(False), cov.coverage(True)
+    assert raw[0] < 0.25 - 0.05  # the model runs early
+    # prequential and conservative: never further, q25 closer
+    assert all(abs(c - t) <= abs(r - t) for r, c, t in zip(raw, cal, LEVELS, strict=True))
+    assert abs(cal[0] - 0.25) < abs(raw[0] - 0.25) - 0.01
+    assert all(c.ok for c in timing_checks(cov))
+    # measured with the map on even while the served one is off
+    calibration_module.ENABLED = False
+    try:
+        assert timing_coverage(homeward, skip=15) == cov
+    finally:
+        calibration_module.ENABLED = True

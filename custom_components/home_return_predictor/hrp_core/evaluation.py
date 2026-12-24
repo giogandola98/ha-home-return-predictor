@@ -40,11 +40,13 @@ from .baseline import (
     is_trip,
     split_trips,
 )
+from .calibration import IDENTITY, LEVELS, PIT_SCALE, Calibration, fit_calibration
 from .daytype import day_type
 from .ensemble import Ensemble
 from .episodes import MIN_HOME_STAY_MINUTES, EpisodeStore, build_episodes, minutes_between
 from .experts import EXPERTS, Situation
-from .habit import Habit, expert_losses, to_episodes
+from .habit import Habit, arrival_pits, expert_losses, to_episodes
+from .maturity import DEFAULT_WINDOW
 from .types import Episode as StoredEpisode
 
 # ``Episode`` is the stored absence of the evaluation (``AbsenceEpisode``).
@@ -358,6 +360,11 @@ class Homeward:
     experts' log losses at its landmarks (``habit.expert_losses``, the production
     10-min landmarks whatever the replay step). A pure function of the history: the
     updates are cached and extended while the replay's histories grow.
+
+    The timing calibration (``calibration``) is learnt as ``PersonModel`` learns it:
+    the PIT of each scorable routine absence at its production landmarks, under the
+    habits and weights before it, the last ``window`` of them; the probability served
+    is ``G(F(horizon))``.
     """
 
     def __init__(
@@ -371,6 +378,8 @@ class Homeward:
         self.horizon_min, self.trip_hours = horizon_min, trip_hours
         self._done: list[tuple[datetime, datetime]] = []  # learnt absences, return order
         self._ensemble = Ensemble.equal(len(EXPERTS))
+        self._pits: list[bytes] = []  # PIT bytes of the scorable ones, return order
+        self.window = DEFAULT_WINDOW
         self._cache = _HistoryCache(self._build)
 
     def _learn(self, episodes: list[StoredEpisode]) -> None:
@@ -378,28 +387,36 @@ class Homeward:
         ordered = sorted(episodes, key=lambda e: (e.returned_at, e.left_at))
         keys = [(e.left_at, e.returned_at) for e in ordered]
         if keys[: len(self._done)] != self._done:  # not an extension: start over
-            self._done, self._ensemble = [], Ensemble.equal(len(EXPERTS))
+            self._done, self._ensemble, self._pits = [], Ensemble.equal(len(EXPERTS)), []
         for ep in ordered[len(self._done) :]:
             if ep.kind == "e":
                 past = [e for e in ordered if e.returned_at <= ep.left_at]
-                losses, n = expert_losses(Habit(past, self.tz), ep, self.horizon_min)
+                habit = Habit(past, self.tz)
+                if minutes_between(ep.left_at, ep.returned_at) > self.horizon_min:
+                    self._pits.append(arrival_pits(habit, ep, self._ensemble.weights))
+                losses, n = expert_losses(habit, ep, self.horizon_min)
                 if n:
                     self._ensemble.update(losses, n)
             self._done.append((ep.left_at, ep.returned_at))
 
-    def _build(self, history: Sequence[Episode]) -> tuple[Habit, tuple[float, ...]]:
+    def _build(self, history: Sequence[Episode]) -> tuple[Habit, tuple[float, ...], Calibration]:
         episodes = to_episodes(history, self.tz, trip_hours=self.trip_hours)
         self._learn(episodes)
-        return Habit(episodes, self.tz), tuple(self._ensemble.weights)
+        calibration = fit_calibration(self._pits[-self.window :] if self.window > 0 else [])
+        return Habit(episodes, self.tz), tuple(self._ensemble.weights), calibration
 
     def weights(self, history: Sequence[Episode]) -> tuple[float, ...]:
         """The ensemble weights after learning from ``history``."""
         return self._cache.get(history)[1]
 
+    def calibration(self, history: Sequence[Episode]) -> Calibration:
+        """The timing calibration after learning from ``history``."""
+        return self._cache.get(history)[2]
+
     def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
-        habit, weights = self._cache.get(history)
+        habit, weights, calibration = self._cache.get(history)
         s = Situation(left_at, now, day_type(left_at, self.tz))
-        return habit.probability(s, weights, self.horizon_min)
+        return calibration(habit.probability(s, weights, self.horizon_min))
 
 
 class Upgraded(Homeward):
@@ -444,12 +461,14 @@ class Upgraded(Homeward):
 
     def _build_upgraded(
         self, history: Sequence[Episode], after_cutoff: bool
-    ) -> tuple[Habit, tuple[float, ...]]:
+    ) -> tuple[Habit, tuple[float, ...], Calibration]:
+        """The upgrade catch-up compares the weights only: no timing calibration."""
         episodes = to_episodes(history, self.tz, trip_hours=self.trip_hours)
         if not after_cutoff:
-            return Habit(episodes, self.tz), tuple(Ensemble.equal(len(EXPERTS)).weights)
+            equal = tuple(Ensemble.equal(len(EXPERTS)).weights)
+            return Habit(episodes, self.tz), equal, IDENTITY
         self._learn_upgraded(episodes)
-        return Habit(episodes, self.tz), tuple(self._ensemble.weights)
+        return Habit(episodes, self.tz), tuple(self._ensemble.weights), IDENTITY
 
     def weights(  # type: ignore[override]
         self, history: Sequence[Episode], after_cutoff: bool = True
@@ -457,7 +476,7 @@ class Upgraded(Homeward):
         return self._cache.get(history, after_cutoff)[1]
 
     def __call__(self, history: Sequence[Episode], left_at: datetime, now: datetime) -> float:
-        habit, weights = self._cache.get(history, left_at >= self.cutoff)
+        habit, weights, _ = self._cache.get(history, left_at >= self.cutoff)
         s = Situation(left_at, now, day_type(left_at, self.tz))
         return habit.probability(s, weights, self.horizon_min)
 
@@ -696,6 +715,63 @@ def _stored_episode(ep: StoredEpisode, tz: tzinfo) -> Episode:
         weekday=weekday,
         is_holiday=ep.day_type == "r" and weekday < 5,
     )
+
+
+# ------------------------------------------------------- timing coverage (16b)
+@dataclass
+class TimingCoverage:
+    """Landmarks whose arrival came before the habits' ``q_tau`` (``LEVELS``), raw and
+    with the timing calibration in force (``Homeward``), over scorable absences."""
+
+    landmarks: int = 0
+    raw: tuple[float, ...] = (0.0,) * len(LEVELS)
+    calibrated: tuple[float, ...] = (0.0,) * len(LEVELS)
+
+    def coverage(self, calibrated: bool) -> list[float]:
+        hits = self.calibrated if calibrated else self.raw
+        return [h / self.landmarks if self.landmarks else math.nan for h in hits]
+
+    def __add__(self, other: TimingCoverage) -> TimingCoverage:
+        return TimingCoverage(
+            self.landmarks + other.landmarks,
+            tuple(a + b for a, b in zip(self.raw, other.raw, strict=True)),
+            tuple(a + b for a, b in zip(self.calibrated, other.calibrated, strict=True)),
+        )
+
+
+def timing_coverage(homeward: Homeward, skip: int = DEFAULT_WARMUP) -> TimingCoverage:
+    """Prequential coverage of a replayed ``Homeward``: each scorable absence's PITs
+    against the calibration learnt from the ones before it (the first ``skip`` are
+    only learnt from). A PIT byte on a level counts half, as ``calibration`` counts.
+    The map is measured whether ``calibration.ENABLED`` is on or not."""
+    pits = homeward._pits  # noqa: SLF001  (the replay's own record)
+    raw = [0.0] * len(LEVELS)
+    cal_hits = [0.0] * len(LEVELS)
+    n = 0
+    for k, data in enumerate(pits):
+        if k < skip:
+            continue
+        cal = fit_calibration(pits[max(k - homeward.window, 0) : k], enabled=True)
+        for b in data:
+            u = b / PIT_SCALE
+            n += 1
+            for j, tau in enumerate(LEVELS):
+                raw[j] += 1.0 if u < tau else 0.5 if u == tau else 0.0
+                g = cal(u)
+                cal_hits[j] += 1.0 if g < tau else 0.5 if g == tau else 0.0
+    return TimingCoverage(n, tuple(raw), tuple(cal_hits))
+
+
+def timing_checks(total: TimingCoverage, scope: str = "pooled") -> list[Check]:
+    """CAL (Task 16b): per level, the calibrated coverage is no further from the
+    level than the raw one (no margin), pooled over the scenarios. A gate only while
+    the calibration is served (``evaluate.py --calibration on``)."""
+    out = []
+    for tau, raw, cal in zip(LEVELS, total.coverage(False), total.coverage(True), strict=True):
+        limit = abs(raw - tau)
+        ok = total.landmarks > 0 and abs(cal - tau) <= limit
+        out.append(Check("CAL", f"{scope} q{round(tau * 100)} cov", cal, raw, limit, ok))
+    return out
 
 
 # ------------------------------------------------------------- full model replay
