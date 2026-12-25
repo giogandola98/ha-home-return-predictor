@@ -18,7 +18,7 @@
           - entity: sensor.house_next_return_eta
             name: Next return (90-min ETA)
             format: time
-          # With Heatcast: the arrival quantile it pre-heats for, and the
+          # With Roomcast: the arrival quantile it pre-heats for, and the
           # expected empty time that picks the setback depth.
           - entity: sensor.house_next_arrival
             name: Next arrival (q25)

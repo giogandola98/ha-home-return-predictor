@@ -11,7 +11,7 @@ blueprint:
     person's ETA, judged on that person's own probability, only if the zone
     schedule is active at the expected arrival).
     With someone at home a predicted return can only *upgrade* a zone.
-    Optional (Heatcast): a `preheat_now` sensor decides *when* to pre-heat
+    Optional (Roomcast): a `preheat_now` sensor decides *when* to pre-heat
     instead of probability and ETA, and an expected-absence sensor avoids the deep
     setback when the house will be empty only for a few hours.
 
@@ -20,7 +20,7 @@ blueprint:
     live, non-advisory return at that time (house ETA and one `announced`
     candidate at 100 %), also while the persons are learning and however far
     ahead it is. This blueprint then pre-heats from that time minus the pre-heat
-    minutes, with no extra input; with Heatcast, its `preheat_now` (fed by
+    minutes, with no extra input; with Roomcast, its `preheat_now` (fed by
     `sensor.house_next_arrival`) decides when.
 
 
@@ -133,7 +133,7 @@ blueprint:
           name: Pre-heat-now sensor (optional)
           description: >
             binary_sensor that is `on` when this zone must start pre-heating, e.g.
-            Heatcast `binary_sensor.<zone>_preheat_now` fed by
+            Roomcast `binary_sensor.<zone>_preheat_now` fed by
             `sensor.house_next_arrival`. When set, the predicted return is `on` ->
             comfort (if the zone schedule is active at its `arrival_at_latch` /
             `arrival` attribute), `off` -> no return; probability, ETA and pre-heat
@@ -188,7 +188,7 @@ blueprint:
         preheat_sensor:
           name: Pre-heat minutes sensor (optional)
           description: >
-            Sensor giving the needed minutes, e.g. Heatcast
+            Sensor giving the needed minutes, e.g. Roomcast
             `sensor.<zone>_preheat_minutes` or Ecronika ha-preheat
             `sensor.<zone>_predicted_duration`. Used when numeric, otherwise the
             fixed value above is used.
