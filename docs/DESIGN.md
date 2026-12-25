@@ -37,7 +37,7 @@ day-type calendars, workday sensors and GPS trackers. For each person and for th
 house it publishes the probability of a return within a horizon (default 90 min), an
 ETA, the arrival-time distribution, and a reliability score (maturity) that moves the
 person from *learning* to *live*. It controls nothing. The bundled blueprint acts on
-Versatile Thermostat presets; a thermal integration (for example Heatcast) can supply
+Versatile Thermostat presets; a thermal integration (for example Roomcast) can supply
 the warm-up minutes.
 
 Requirements:
@@ -237,7 +237,7 @@ weights depend only on the departure and are cached per absence.
   distribution has `source: habit`: that long-absence tail is the prediction the
   announcement overrides. A person approaching with GPS keeps their candidate. The VTherm blueprint therefore pre-heats from the announced
   time minus its pre-heat minutes, however long the lead, with "act only in live
-  mode" on; with Heatcast, `preheat_now` fed by `sensor.house_next_arrival` turns on
+  mode" on; with Roomcast, `preheat_now` fed by `sensor.house_next_arrival` turns on
   at the announced time minus the zone's warm-up. The person predictions are
   unchanged. When nothing is announced, the house outputs are exactly those of the
   model. It clears itself when someone arrives into the empty
@@ -456,7 +456,7 @@ Blueprints: the VTherm zone blueprint and the presence bridge declare `source_ur
 the VTherm blueprint honours by default. The announced return reaches the blueprint
 as a live house return with an `announced` candidate beside the live persons' own
 (§6). The blueprint has no
-arrival input of its own: the arrival distribution reaches it through Heatcast's
+arrival input of its own: the arrival distribution reaches it through Roomcast's
 `preheat_now` sensor, fed by `sensor.house_next_arrival`.
 
 ## 14. Dependencies
@@ -552,7 +552,7 @@ computed only with `--timing` (or `--calibration on`) and is **informative while
 - **No `sensor.<p>_model_coverage`.** Coverage stays an attribute of
   `sensor.<p>_model_maturity`; a separate sensor would repeat it.
 - **No arrival input in the VTherm blueprint.** The arrival distribution reaches it
-  through Heatcast (`preheat_now`, fed by `sensor.house_next_arrival`), which also
+  through Roomcast (`preheat_now`, fed by `sensor.house_next_arrival`), which also
   supplies the zone's warm-up time.
 - **The short-memory half-life replaces the old half-life option** under a new name, in
   observed days; the old value is ignored rather than silently reinterpreted.
